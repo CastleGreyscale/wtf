@@ -1,0 +1,52 @@
+/**
+ * CUSS shared base — the look FUK and DAMMIT (and later WTF's web UI) share.
+ *
+ * App-agnostic on purpose: only semantic tokens, never an app's colour names,
+ * so each app keeps its own accent (FUK purple, DAMMIT teal)
+ * in its variables.css and still gets the same type scale, density and
+ * controls. Apps keep a copy at src/styles/cuss/base.css (Vite can't reach
+ * the vendored package); each app's tests check the copy matches this file.
+ *
+ * Tokens it expects: --font-sans, --font-mono, --font-size-*, --color-text,
+ * --color-text-secondary, --color-background, --color-border-light,
+ * --color-selection, --color-gray-700.
+ */
+
+body {
+  font-family: var(--font-sans);
+  font-size: var(--font-size-base);
+  line-height: 1.4;
+  color: var(--color-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Form controls don't inherit type by default; without this every native
+   button and input renders in the browser's 13.33px system font. */
+button, input, select, textarea { font: inherit; }
+button { color: inherit; }
+
+::selection { background: var(--color-selection); }
+
+/* Scrollbars: thin, dark, inset from their track — the same everywhere,
+   instead of styled in a few panels and system-default in the rest. */
+* { scrollbar-width: thin; scrollbar-color: var(--color-gray-700) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb {
+  background: var(--color-gray-700);
+  border-radius: 10px;
+  border: 2px solid var(--color-background);
+}
+::-webkit-scrollbar-track { background: transparent; }
+
+code, kbd, samp, pre { font-family: var(--font-mono); }
+
+kbd {
+  font-size: var(--font-size-xs);
+  padding: 1px var(--spacing-xs);
+  margin: 0 var(--spacing-2xs);
+  border: 1px solid var(--color-border-light);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  color: var(--color-text-secondary);
+}

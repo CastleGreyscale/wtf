@@ -1,0 +1,88 @@
+/**
+ * WTF UI — design tokens.
+ * Same token names and values as FUK's and DAMMIT's variables.css; only the
+ * accent differs (orange here, purple in FUK, teal in DAMMIT) so the sibling
+ * apps are easy to tell apart. cuss/base.css builds on these.
+ *
+ * WTF judges images by eye, so: grays are neutral (zero chroma) and image
+ * wells (thumbnails, the preview) are dark gray, never black, so true black
+ * in a frame stays distinguishable from the UI around it.
+ */
+:root {
+  /* Primary — Orange */
+  --color-primary-300: #fdba74;
+  --color-primary-400: #fb923c;
+  --color-primary-500: #f97316;
+  --color-primary-600: #ea580c;
+  --color-primary-700: #c2410c;
+  --color-primary-900: #7c2d12;
+
+  /* Neutral — no tint. */
+  --color-gray-100: #f5f5f5;
+  --color-gray-200: #e5e5e5;
+  --color-gray-300: #d4d4d4;
+  --color-gray-400: #a3a3a3;
+  --color-gray-500: #737373;
+  --color-gray-600: #525252;
+  --color-gray-700: #404040;
+  --color-gray-800: #262626;
+  --color-gray-850: #1f1f1f;
+  --color-gray-900: #171717;
+  --color-gray-950: #0a0a0a;
+
+  --color-error-400: #f87171;
+  --color-error-500: #ef4444;
+
+  /* Semantic */
+  --color-background: #1c1c1c;   /* app chrome */
+  --color-well: #161616;         /* the browsing area */
+  --color-surface: #252525;      /* panels */
+  --color-surface-2: #2c2c2c;
+  --color-surface-hover: #353535;
+  --color-border: #343434;
+  --color-border-light: #454545;
+  --color-text: #d2d2d2;
+  --color-text-secondary: #9b9b9b;
+  --color-text-muted: #777777;
+  --color-accent: var(--color-primary-400);
+  --color-accent-strong: var(--color-primary-500);
+  --color-accent-dim: rgba(251, 146, 60, 0.14);
+  --color-selection: rgba(251, 146, 60, 0.12);
+
+  /* Image wells: dark gray, not black (see the note at the top). */
+  --color-image-well: #2b2b2b;
+  --color-image-well-border: #363636;
+
+  /* Spacing scale (as FUK and DAMMIT). */
+  --spacing-2xs: 0.125rem;  /* 2px */
+  --spacing-xs: 0.25rem;    /* 4px */
+  --spacing-xs-sm: 0.375rem;/* 6px */
+  --spacing-sm: 0.5rem;     /* 8px */
+  --spacing-md: 0.75rem;    /* 12px */
+  --spacing-lg: 1rem;       /* 16px */
+  --spacing-xl: 1.5rem;     /* 24px */
+
+  /* Type. Inter is bundled (@fontsource-variable/inter, main.jsx). */
+  --font-sans: "Inter Variable", Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, Ubuntu, Cantarell, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 0.59375rem;  /* 9.5px */
+  --font-size-xs: 0.65625rem;   /* 10.5px */
+  --font-size-sm: 0.6875rem;    /* 11px */
+  --font-size-base: 0.75rem;    /* 12px */
+  --font-size-md: 0.875rem;     /* 14px */
+  --font-size-lg: 1rem;         /* 16px */
+
+  --radius-sm: 2px;
+  --radius-md: 2px;
+  --radius-lg: 3px;
+
+  --input-bg: #161616;
+  --input-border: #3c3c3c;
+
+  /* Layout */
+  --header-h: 38px;
+  --footer-h: 28px;
+  --sidebar-w: 200px;
+  --detail-w: 340px;
+}
