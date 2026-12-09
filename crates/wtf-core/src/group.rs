@@ -1,0 +1,302 @@
+//! Incremental grouping of directory entries into items.
+//!
+//! Entries arrive in readdir order, in batches. Each item owns a stable slot
+//! (append-only), so the UI can mirror the list by position: new slots are
+//! appended, and a sequence that gains frames is re-sent as an update to its
+//! existing slot. A frame file starts life as a plain-file item and becomes a
+//! sequence when its second frame shows up.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use crate::item::{Item, ItemKind, Sequence};
+use crate::seq::{self, parse_frame};
+
+#[derive(Hash, PartialEq, Eq)]
+struct SeqKey {
+    prefix: String,
+    padding: usize,
+    ext: String,
+}
+
+struct SeqSlot {
+    prefix: String,
+    ext: String,
+    padding: usize,
+    frames: Vec<u64>,
+    /// Frames were added since this slot was last sent to the UI.
+    dirty: bool,
+}
+
+enum Slot {
+    Plain(Item),
+    Seq(SeqSlot),
+}
+
+/// Counts for a finished listing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ListingStats {
+    pub entries: usize,
+    pub items: usize,
+    pub dirs: usize,
+    pub files: usize,
+    pub sequences: usize,
+    /// Frame files folded into sequences.
+    pub frames: usize,
+}
+
+/// Changes since the last flush, ready to send to the UI.
+#[derive(Debug, Default)]
+pub struct Flush {
+    /// Slot index of `added[0]`; added slots are contiguous.
+    pub start: usize,
+    pub added: Vec<Item>,
+    /// Existing slots whose item changed.
+    pub updated: Vec<(usize, Item)>,
+}
+
+impl Flush {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.updated.is_empty()
+    }
+}
+
+pub struct Grouper {
+    dir: PathBuf,
+    slots: Vec<Slot>,
+    seqs: HashMap<SeqKey, usize>,
+    /// Slots below this index have been sent; the rest are new.
+    flushed: usize,
+    /// Sent sequence slots that gained frames since.
+    touched: Vec<usize>,
+    entries: usize,
+}
+
+impl Grouper {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            slots: Vec::new(),
+            seqs: HashMap::new(),
+            flushed: 0,
+            touched: Vec::new(),
+            entries: 0,
+        }
+    }
+
+    pub fn push_dir(&mut self, name: String, path: PathBuf) {
+        self.entries += 1;
+        let hidden = name.starts_with('.');
+        self.slots.push(Slot::Plain(Item { name, path, kind: ItemKind::Dir, hidden }));
+    }
+
+    /// Add a file. `path` is passed separately so non-UTF-8 names (shown
+    /// lossily in `name`) still point at the real file; those never group.
+    pub fn push_file(&mut self, name: String, path: PathBuf, utf8: bool) {
+        self.entries += 1;
+        let frame = if utf8 { parse_frame(&name) } else { None };
+        let Some(f) = frame else {
+            let hidden = name.starts_with('.');
+            self.slots.push(Slot::Plain(Item { name, path, kind: ItemKind::File, hidden }));
+            return;
+        };
+
+        let key = SeqKey { prefix: f.prefix.to_owned(), padding: f.padding(), ext: f.ext.to_owned() };
+        let frame = f.frame();
+        if let Some(&slot) = self.seqs.get(&key) {
+            let Slot::Seq(s) = &mut self.slots[slot] else { unreachable!("seq index points at a seq") };
+            s.frames.push(frame);
+            if slot < self.flushed && !s.dirty {
+                s.dirty = true;
+                self.touched.push(slot);
+            }
+        } else {
+            self.seqs.insert(key, self.slots.len());
+            self.slots.push(Slot::Seq(SeqSlot {
+                prefix: f.prefix.to_owned(),
+                ext: f.ext.to_owned(),
+                padding: f.padding(),
+                frames: vec![frame],
+                dirty: false,
+            }));
+        }
+    }
+
+    /// Everything new or changed since the last flush.
+    pub fn flush(&mut self) -> Flush {
+        let start = self.flushed;
+        let mut touched = std::mem::take(&mut self.touched);
+        touched.sort_unstable();
+        let updated = touched
+            .into_iter()
+            .map(|slot| {
+                if let Slot::Seq(s) = &mut self.slots[slot] {
+                    s.dirty = false;
+                }
+                (slot, self.build(slot))
+            })
+            .collect();
+        let added = (start..self.slots.len()).map(|slot| self.build(slot)).collect();
+        self.flushed = self.slots.len();
+        Flush { start, added, updated }
+    }
+
+    pub fn stats(&self) -> ListingStats {
+        let mut st = ListingStats { entries: self.entries, items: self.slots.len(), ..Default::default() };
+        for slot in &self.slots {
+            match slot {
+                Slot::Plain(i) if i.is_dir() => st.dirs += 1,
+                Slot::Plain(_) => st.files += 1,
+                Slot::Seq(s) if s.frames.len() == 1 => st.files += 1,
+                Slot::Seq(s) => {
+                    st.sequences += 1;
+                    st.frames += s.frames.len();
+                }
+            }
+        }
+        st
+    }
+
+    /// Current items in slot order (flushes nothing; for tools and tests).
+    pub fn items(&mut self) -> Vec<Item> {
+        (0..self.slots.len()).map(|slot| self.build(slot)).collect()
+    }
+
+    fn build(&mut self, slot: usize) -> Item {
+        let dir = &self.dir;
+        match &mut self.slots[slot] {
+            Slot::Plain(item) => item.clone(),
+            Slot::Seq(s) => {
+                // readdir order is arbitrary; frames are sorted lazily here,
+                // and stay nearly sorted between flushes so this is cheap.
+                s.frames.sort_unstable();
+                let first = s.frames[0];
+                let name_of = |f: u64| format!("{}{:0w$}.{}", s.prefix, f, s.ext, w = s.padding);
+                let hidden = s.prefix.starts_with('.');
+                if s.frames.len() == 1 {
+                    // A lone frame is just a file.
+                    let name = name_of(first);
+                    return Item { path: dir.join(&name), name, kind: ItemKind::File, hidden };
+                }
+                let sequence = Sequence {
+                    dir: dir.clone(),
+                    prefix: s.prefix.clone(),
+                    ext: s.ext.clone(),
+                    padding: s.padding,
+                    first,
+                    middle: s.frames[s.frames.len() / 2],
+                    last: *s.frames.last().expect("non-empty"),
+                    count: s.frames.len(),
+                    gaps: seq::gaps(&s.frames),
+                };
+                Item {
+                    name: sequence.pattern(seq::PatternStyle::Hash),
+                    path: dir.join(name_of(first)),
+                    kind: ItemKind::Sequence(sequence),
+                    hidden,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grouper(names: &[&str]) -> Grouper {
+        let mut g = Grouper::new("/show");
+        for n in names {
+            g.push_file((*n).into(), PathBuf::from("/show").join(n), true);
+        }
+        g
+    }
+
+    fn seq_of(item: &Item) -> &Sequence {
+        item.sequence().unwrap_or_else(|| panic!("{} is not a sequence", item.name))
+    }
+
+    #[test]
+    fn groups_a_sequence_with_gaps() {
+        let names: Vec<String> = (1001..=1240)
+            .filter(|f| *f != 1107 && !(1180..=1182).contains(f))
+            .map(|f| format!("shot_010.{f}.exr"))
+            .collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let items = grouper(&refs).items();
+        assert_eq!(items.len(), 1);
+        let s = seq_of(&items[0]);
+        assert_eq!(items[0].name, "shot_010.####.exr");
+        assert_eq!((s.first, s.last, s.count), (1001, 1240, 236));
+        assert_eq!(s.gaps, vec![(1107, 1107), (1180, 1182)]);
+        assert_eq!(s.missing(), 4);
+        assert_eq!(s.pattern(seq::PatternStyle::Printf), "shot_010.%04d.exr");
+        assert_eq!(s.first_path(), PathBuf::from("/show/shot_010.1001.exr"));
+        assert_eq!(items[0].path, s.first_path());
+    }
+
+    #[test]
+    fn single_frame_is_a_plain_file() {
+        let items = grouper(&["hero.1001.exr", "notes.txt"]).items();
+        assert!(items.iter().all(|i| matches!(i.kind, ItemKind::File)));
+        assert_eq!(items[0].name, "hero.1001.exr");
+    }
+
+    #[test]
+    fn mixed_padding_splits_by_width() {
+        let items = grouper(&["a.1001.exr", "a.1002.exr", "a.10001.exr", "a.10002.exr"]).items();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].name, "a.####.exr");
+        assert_eq!(items[1].name, "a.#####.exr");
+    }
+
+    #[test]
+    fn extension_and_prefix_separate_groups() {
+        let items = grouper(&["a.1.exr", "a.2.exr", "a.1.jpg", "a.2.jpg", "b.1.exr", "b.2.exr"]).items();
+        assert_eq!(items.len(), 3);
+    }
+
+    #[test]
+    fn versions_stay_files() {
+        let items = grouper(&["comp_v001.nk", "comp_v002.nk", "comp_v003.nk"]).items();
+        assert_eq!(items.len(), 3);
+        assert!(items.iter().all(|i| matches!(i.kind, ItemKind::File)));
+    }
+
+    #[test]
+    fn incremental_flushes_append_then_update() {
+        let mut g = Grouper::new("/show");
+        g.push_file("s.0001.exr".into(), "/show/s.0001.exr".into(), true);
+        g.push_dir("plates".into(), "/show/plates".into());
+        let f1 = g.flush();
+        assert_eq!(f1.start, 0);
+        assert_eq!(f1.added.len(), 2);
+        assert!(matches!(f1.added[0].kind, ItemKind::File), "one frame so far");
+
+        g.push_file("s.0003.exr".into(), "/show/s.0003.exr".into(), true);
+        g.push_file("s.0002.exr".into(), "/show/s.0002.exr".into(), true);
+        g.push_file("other.txt".into(), "/show/other.txt".into(), true);
+        let f2 = g.flush();
+        assert_eq!(f2.start, 2);
+        assert_eq!(f2.added.len(), 1);
+        assert_eq!(f2.updated.len(), 1, "touched once despite two frames");
+        let (slot, item) = &f2.updated[0];
+        assert_eq!(*slot, 0);
+        let s = seq_of(item);
+        assert_eq!((s.first, s.last, s.count), (1, 3, 3));
+        assert!(s.gaps.is_empty());
+
+        assert!(g.flush().is_empty());
+        let st = g.stats();
+        assert_eq!((st.entries, st.items, st.dirs, st.files, st.sequences, st.frames), (5, 3, 1, 1, 1, 3));
+    }
+
+    #[test]
+    fn hidden_flags() {
+        let mut g = grouper(&[".DS_Store", ".tmp.0001.exr", ".tmp.0002.exr", "x.txt"]);
+        g.push_dir(".git".into(), "/show/.git".into());
+        let items = g.items();
+        let hidden: Vec<bool> = items.iter().map(|i| i.hidden).collect();
+        assert_eq!(hidden, vec![true, true, false, true]);
+    }
+}

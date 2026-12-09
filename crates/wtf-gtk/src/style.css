@@ -1,0 +1,172 @@
+/*
+ * WTF — design tokens and styles.
+ * Same token structure as DAMMIT's variables.css; the accent is orange
+ * (DAMMIT is teal, FUK purple) so the sibling apps are easy to tell apart.
+ *
+ * Grays are neutral (zero chroma), not DAMMIT's slate: we judge images by
+ * eye here, so the chrome must not tint them. Image wells (thumbnails and
+ * the preview panel) sit on a dark gray rather than black so true black in
+ * a frame stays distinguishable from the UI around it.
+ */
+:root {
+  /* Primary — orange */
+  --wtf-orange-300: #fdba74;
+  --wtf-orange-400: #fb923c;
+  --wtf-orange-500: #f97316;
+  --wtf-orange-600: #ea580c;
+  --wtf-orange-dim: rgba(249, 115, 22, 0.14);
+
+  /* Neutral */
+  --wtf-gray-100: #ededed;
+  --wtf-gray-300: #c4c4c4;
+  --wtf-gray-400: #a3a3a3;
+  --wtf-gray-500: #767676;
+  --wtf-gray-700: #3a3a3a;
+  --wtf-gray-750: #2e2e2e;
+  --wtf-gray-800: #262626;
+  --wtf-gray-850: #1c1c1c;
+  --wtf-gray-900: #171717;
+  --wtf-gray-950: #111111;
+
+  --wtf-error-400: #f87171;
+
+  /* Semantic */
+  --wtf-well: #2b2b2b;          /* thumbnail + preview background */
+  --wtf-well-border: #363636;
+  --wtf-content-bg: var(--wtf-gray-950);
+  --wtf-surface: var(--wtf-gray-900);
+  --wtf-border: var(--wtf-gray-800);
+  --wtf-text: var(--wtf-gray-100);
+  --wtf-text-secondary: var(--wtf-gray-400);
+  --wtf-text-muted: var(--wtf-gray-500);
+  --wtf-mono: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
+
+  /* libadwaita overrides */
+  --accent-bg-color: var(--wtf-orange-500);
+  --accent-fg-color: #ffffff;
+  --accent-color: var(--wtf-orange-400);
+  --window-bg-color: var(--wtf-gray-950);
+  --window-fg-color: var(--wtf-text);
+  --view-bg-color: var(--wtf-content-bg);
+  --view-fg-color: var(--wtf-text);
+  --headerbar-bg-color: var(--wtf-surface);
+  --headerbar-fg-color: var(--wtf-text);
+  --headerbar-backdrop-color: var(--wtf-surface);
+  --headerbar-border-color: var(--wtf-border);
+  --headerbar-shade-color: rgba(0, 0, 0, 0.5);
+  --sidebar-bg-color: var(--wtf-surface);
+  --popover-bg-color: var(--wtf-gray-850);
+  --dialog-bg-color: var(--wtf-gray-850);
+  --card-bg-color: rgba(255, 255, 255, 0.04);
+}
+
+/* ---------------------------------------------------------------- chrome */
+
+.wtf-header {
+  border-bottom: 1px solid var(--wtf-border);
+  box-shadow: none;
+}
+
+.wtf-path {
+  font-family: var(--wtf-mono);
+  font-size: 0.85em;
+  background: var(--wtf-gray-950);
+  border: 1px solid var(--wtf-border);
+  min-height: 30px;
+}
+.wtf-path:focus-within {
+  border-color: var(--wtf-orange-500);
+  outline: none;
+}
+
+.wtf-sidebar {
+  background: var(--wtf-surface);
+  border-right: 1px solid var(--wtf-border);
+}
+.wtf-sidebar listbox { background: transparent; padding: 8px 6px; }
+.wtf-sidebar row { border-radius: 6px; min-height: 30px; padding-top: 0; padding-bottom: 0; }
+.wtf-sidebar row image { color: var(--wtf-text-secondary); }
+.wtf-sidebar row:selected { background: var(--wtf-orange-dim); }
+.wtf-sidebar row:selected image { color: var(--wtf-orange-400); }
+
+.wtf-footer {
+  background: var(--wtf-surface);
+  border-top: 1px solid var(--wtf-border);
+  padding: 0 16px;
+  min-height: 34px;
+}
+.wtf-brand {
+  color: var(--wtf-orange-400);
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+.wtf-status { color: var(--wtf-text-secondary); font-size: 0.9em; }
+
+/* -------------------------------------------------------------- content */
+
+.wtf-content, .wtf-grid, .wtf-list { background: var(--wtf-content-bg); }
+
+.wtf-grid { padding: 14px; }
+.wtf-grid > child {
+  padding: 8px;
+  margin: 2px;
+  border-radius: 8px;
+  background: transparent;
+}
+.wtf-grid > child:hover { background: rgba(255, 255, 255, 0.04); }
+.wtf-grid > child:selected { background: var(--wtf-orange-dim); }
+.wtf-grid > child:selected .wtf-thumb { border-color: var(--wtf-orange-500); }
+
+.wtf-thumb {
+  background: var(--wtf-well);
+  border: 1px solid var(--wtf-well-border);
+  border-radius: 6px;
+}
+.wtf-thumb-icon { color: var(--wtf-gray-500); }
+.wtf-dir .wtf-thumb { background: var(--wtf-gray-850); border-color: var(--wtf-gray-800); }
+.wtf-dir .wtf-thumb-icon, .wtf-dir .wtf-row-icon { color: var(--wtf-orange-400); }
+
+.wtf-badge {
+  margin: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--wtf-mono);
+  font-size: 0.68em;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  background: rgba(0, 0, 0, 0.55);
+  color: var(--wtf-gray-300);
+}
+
+.wtf-cell-name { font-size: 0.92em; }
+.wtf-cell-sub { font-size: 0.78em; color: var(--wtf-text-secondary); }
+
+.wtf-list > listview > row:selected { background: var(--wtf-orange-dim); }
+.wtf-list > header > button { font-weight: 600; color: var(--wtf-text-secondary); }
+.wtf-row-icon { color: var(--wtf-gray-400); }
+
+.wtf-mono { font-family: var(--wtf-mono); font-size: 0.9em; }
+.wtf-warn { color: var(--wtf-error-400); }
+.wtf-dim { color: var(--wtf-text-muted); font-size: 0.9em; }
+
+/* --------------------------------------------------------------- detail */
+
+.wtf-detail {
+  background: var(--wtf-surface);
+  border-left: 1px solid var(--wtf-border);
+}
+.wtf-detail > viewport > box { padding: 14px; }
+
+.wtf-preview {
+  background: var(--wtf-well);
+  border: 1px solid var(--wtf-well-border);
+  border-radius: 8px;
+  margin-bottom: 8px;
+}
+
+.wtf-detail-title { font-size: 1.15em; font-weight: 700; }
+.wtf-detail-kind { color: var(--wtf-orange-400); font-size: 0.9em; margin-bottom: 8px; }
+
+.wtf-facts { margin-top: 4px; }
+.wtf-key { color: var(--wtf-text-muted); font-size: 0.9em; min-width: 64px; }
+.wtf-copy { min-height: 22px; min-width: 22px; padding: 2px; }

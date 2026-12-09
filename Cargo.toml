@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/wtf-core", "crates/wtf-gtk"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/CastleGreyscale/wtf"
+
+[workspace.dependencies]
+wtf-core = { path = "crates/wtf-core" }
+
+[profile.dev.package."*"]
+# Dependencies optimised even in dev builds: listing/grouping benchmarks and GTK
+# feel are meaningless at opt-level 0.
+opt-level = 2
