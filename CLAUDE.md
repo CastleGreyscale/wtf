@@ -7,21 +7,40 @@ fast over the network, read-only toward the asset server. Sibling of FUK
 Footage → Files to leave room for wider scope).
 
 ## Layout
-- `crates/wtf-core/` — GUI-agnostic core. `seq` (filename parsing, gaps,
-  `####`/`%04d`/`$F4` patterns), `group` (incremental grouper), `item`
-  (`Item`, `Sequence`, browser sort), `places` (sidebar places per platform:
-  Home, `/` and GTK/Thunar bookmarks on Linux; drives on Windows), `engine`
-  (`Core`: command in, `Event` out, own tokio runtime thread).
-  `examples/scan.rs` = M1 acceptance tool.
-- `crates/wtf-app/` — the `wtf` binary: Tauri 2 shell. `main.rs` (commands:
-  `start_dir`, `places`, `open_dir`, `resolve_path`, `open_default`; forwards
-  core events to the current listing's Channel), `dto.rs` (what crosses IPC,
-  display strings computed here, with the contract test). `tauri.conf.json`,
+- `crates/wtf-core/` — GUI-agnostic core.
+  - Listing: `seq` (filename parsing, gaps, `####`/`%04d`/`$F4` patterns),
+    `group` (incremental grouper), `item` (`Item`, `Sequence`, browser sort),
+    `places` (sidebar places per platform: Home, `/` and GTK/Thunar
+    bookmarks on Linux; drives on Windows).
+  - Inspection (M2):
+    - `meta`: header-only metadata. Hand parsers for EXR and DPX, the
+      `image` crate for PNG/JPEG/TIFF..., ffprobe for video.
+    - `thumbs`: decode routes, the sRGB view, `Cache` (JPEGs plus
+      `index.sqlite`, LRU), and `Thumbnailer`.
+    - `storage`: local vs server, from `/proc/self/mountinfo` on Linux and
+      `GetDriveTypeW` / UNC paths on Windows.
+    - `paths`: the cuss folder layout and `find_tool`, mirroring
+      `cuss/paths.py`.
+    - `config`: `config.toml`.
+    - `tools`: runs ffmpeg/ffprobe with a timeout.
+  - `engine`: `Core`. Commands in, `Event` out. It owns the listing
+    runtime thread plus the inspection pool (worker threads behind a
+    priority queue: inspect > visible > prefetch).
+  - `examples/scan.rs` (M1) and `examples/thumbs.rs` (M2) are the
+    acceptance tools.
+- `crates/wtf-app/` — the `wtf` binary: Tauri 2 shell.
+  - `main.rs`: the commands `start_dir`, `places`, `open_dir`,
+    `want_thumbs`, `inspect`, `resolve_path`, `open_default`. It forwards
+    core events to the current listing's Channel, and scopes the asset
+    protocol to the cache folder.
+  - `dto.rs`: what crosses IPC. Display strings, including the metadata
+    fact rows, are computed here, with the contract test. `tauri.conf.json`,
   `capabilities/`, `icons/` (generated from `assets/wtf_mark_1024.png` with
   `bun run tauri icon`).
 - `ui/` — React 18 + Vite, bun. `api.js` (IPC; `mock.js` stands in outside
-  Tauri, dev server only), `useListing.js` (slots, throttled re-sort, hidden
-  filter), `components/` (Header, Sidebar, Grid, ListView, Detail, Footer,
+  Tauri, dev server only; it draws fake thumbnails, and `/mnt/server/...`
+  acts as a share), `useListing.js` (slots, throttled re-sort, hidden filter,
+  per-slot thumbs/previews/metas), `components/` (Header, Sidebar, Grid, ListView, Detail, Footer,
   Toasts), `styles/` (`variables.css` tokens, `cuss/base.css`, `app.css`).
 
 ## Run / test
@@ -34,12 +53,32 @@ Footage → Files to leave room for wider scope).
   screenshots work this way; there's no headless display for the real app).
 - `cargo run --release -p wtf-core --example scan -- <dir> [--items]` — list +
   group through the real engine and print timing. 150k frames ≈ 0.08 s locally.
+- `cargo run --release -p wtf-core --example thumbs -- <dir> [--preview] [--force]`
+  — thumbnail a folder through the real engine and cache.
+  - Local: 25 ProRes/H.264 files ≈ 2.2 s.
+  - NFS: a 63 MB EXR ≈ 1.6 s.
+  - A second run is all cache hits (≈ 0 s).
+  - Set `WTF_CACHE_DIR` to keep test runs out of the real cache.
+- Port 1420 is often taken by Brad's own `tauri dev`. For screenshots, run
+  `bunx vite --port 1421` in the worktree instead.
 
 ## Conventions
 - Comments explain *why* (measured numbers, toolkit quirks), like FUK/DAMMIT.
-- Core never depends on Tauri or serde. The app sends commands and receives
-  events; a listing's events go only to the Channel its `open_dir` passed in,
-  and the Rust side drops events for a superseded request.
+- Core never depends on Tauri or any GUI. It uses serde only for its own
+  files (config, cached metadata); the IPC shapes live in `dto.rs`. The app
+  sends commands and receives events. A listing's events, and the
+  thumbnails and metadata asked for while it's open, go only to the Channel
+  its `open_dir` passed in. The Rust side drops events for a superseded
+  request, and the pool drops queued work when a folder is opened.
+- Metadata reads headers only, never pixels.
+- Thumbnails:
+  - The sRGB view is applied in `thumbs.rs` (ffmpeg 9 dropped
+    `-apply_trc`); OCIO will replace it there.
+  - DPX and video are shown as stored.
+  - Sequences are drawn from the middle frame on disk; metadata comes from
+    the first frame.
+- The UI may only load images from the cache folder: that's all the asset
+  protocol scope allows.
 - Grouping is filename-only: no stat, no reads (only symlinks get one stat).
 - Look: the CUSS utility look. Token names/values as FUK's and DAMMIT's
   `variables.css`, orange accent (DAMMIT teal, FUK purple); neutral zero-chroma
@@ -55,11 +94,17 @@ Footage → Files to leave room for wider scope).
 - Sequence key = (prefix, padding width, ext). Only the last digit run before
   the extension is a frame; `v003`-style versions (a `v` not inside a word)
   are not frames. One-frame groups display as plain files.
-- Remote paths will be read-only (M2 storage model): never add a write path
-  that bypasses the core's local/remote check once it exists.
+- Server shares are read-only to WTF. `storage::classify` decides it
+  (`Opened.storage` / `Event::Listing`), and every write path (M3 file
+  operations) must check it. An untriggered autofs mount counts as remote.
 
 ## Milestones (spec)
-M1 skeleton ✔ (window, async listing, grid + list, sequence grouping + gaps).
-UI moved from GTK4/relm4 to Tauri + React ✔ (CUSS decision, before M2).
-Next: Windows builds + CI, then M2: metadata panel, local thumbnails, SQLite
-cache, local vs remote detection.
+- M1 skeleton ✔: window, async listing, grid + list, sequence grouping +
+  gaps.
+- UI moved from GTK4/relm4 to Tauri + React ✔ (CUSS decision, before M2).
+- M2 ✔: metadata panel, local thumbnails, SQLite cache, local vs remote
+  detection.
+  - Deferred with Brad: camera RAW previews (later) and auto-refresh /
+    watching (M3, with file operations).
+- Next: Windows builds + CI. The M2 code is written cross-platform but has
+  only been built on Linux.

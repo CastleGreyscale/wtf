@@ -1,24 +1,41 @@
 //! The core engine: owns the background workers. The GUI sends commands and
 //! receives events; nothing here knows about any toolkit.
+//!
+//! Two kinds of work:
+//! - Listing: one blocking task per folder, on the engine's runtime.
+//! - Inspection (metadata, thumbnails): a pool of worker threads fed by a
+//!   priority queue. The UI says what's on screen (`want`) and what's
+//!   selected (`inspect`); opening another folder drops everything queued.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::config::Config;
 use crate::group::{Flush, Grouper, ListingStats};
 use crate::item::Item;
+use crate::meta::Meta;
+use crate::paths;
+use crate::storage::{self, Storage};
+use crate::thumbs::{self, Cache, ThumbSize, Thumbnailer};
+use crate::tools::Tools;
 
 /// Identifies one listing; events from a superseded request are stale.
 pub type RequestId = u64;
+
+/// Where the engine's events arrive.
+pub type Events = UnboundedReceiver<Event>;
 
 #[derive(Debug)]
 pub enum Event {
     Listing {
         req: RequestId,
         dir: PathBuf,
+        storage: Storage,
     },
     /// New items appended at `start..start+added.len()`, plus changed slots.
     Batch {
@@ -38,6 +55,37 @@ pub enum Event {
         dir: PathBuf,
         error: String,
     },
+    /// Header metadata for the file `path` (a sequence's first frame).
+    Meta {
+        req: RequestId,
+        slot: usize,
+        path: PathBuf,
+        meta: Box<Meta>,
+    },
+    /// A thumbnail of `source`, as a JPEG in the cache.
+    Thumb {
+        req: RequestId,
+        slot: usize,
+        size: ThumbSize,
+        source: PathBuf,
+        file: PathBuf,
+    },
+    ThumbFailed {
+        req: RequestId,
+        slot: usize,
+        size: ThumbSize,
+        source: PathBuf,
+        reason: String,
+    },
+    /// Not made on purpose: a big file on a server share. Ask again with
+    /// `force` to make it anyway.
+    ThumbSkipped {
+        req: RequestId,
+        slot: usize,
+        size: ThumbSize,
+        source: PathBuf,
+        reason: String,
+    },
 }
 
 impl Event {
@@ -46,13 +94,52 @@ impl Event {
             Event::Listing { req, .. }
             | Event::Batch { req, .. }
             | Event::ListingDone { req, .. }
-            | Event::ListingFailed { req, .. } => *req,
+            | Event::ListingFailed { req, .. }
+            | Event::Meta { req, .. }
+            | Event::Thumb { req, .. }
+            | Event::ThumbFailed { req, .. }
+            | Event::ThumbSkipped { req, .. } => *req,
+        }
+    }
+}
+
+/// A thumbnail the UI wants for the item in `slot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThumbJob {
+    pub slot: usize,
+    /// The file to draw: the item, or a sequence's middle frame.
+    pub source: PathBuf,
+    /// Make it even when it's big and on a server share.
+    pub force: bool,
+}
+
+/// What `open_dir` started.
+#[derive(Debug, Clone)]
+pub struct Opened {
+    pub req: RequestId,
+    pub storage: Storage,
+}
+
+/// Where the engine keeps things; `Settings::from_env` is the real layout.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub cache_dir: PathBuf,
+    pub config: Config,
+    pub tools: Tools,
+}
+
+impl Settings {
+    pub fn from_env() -> Settings {
+        Settings {
+            cache_dir: paths::cache_dir(),
+            config: Config::load(&paths::config_dir().join("config.toml")),
+            tools: Tools::find(),
         }
     }
 }
 
 enum Command {
-    OpenDir { req: RequestId, dir: PathBuf },
+    OpenDir { req: RequestId, dir: PathBuf, storage: Storage },
 }
 
 /// Entries per batch, and the longest a batch waits before it's sent anyway.
@@ -64,13 +151,25 @@ const BATCH_INTERVAL: Duration = Duration::from_millis(80);
 pub struct Core {
     commands: UnboundedSender<Command>,
     next_req: AtomicU64,
+    pool: Arc<Pool>,
+    cache_dir: PathBuf,
 }
 
 impl Core {
-    /// Start the engine on its own thread and runtime.
-    pub fn start() -> (Core, UnboundedReceiver<Event>) {
+    /// Start the engine with the user's config, cache and tools.
+    pub fn start() -> (Core, Events) {
+        Core::start_with(Settings::from_env())
+    }
+
+    /// Start the engine on its own thread and runtime, plus the
+    /// inspection workers.
+    pub fn start_with(settings: Settings) -> (Core, Events) {
         let (cmd_tx, mut cmd_rx) = unbounded_channel::<Command>();
         let (ev_tx, ev_rx) = unbounded_channel::<Event>();
+
+        let (cache, cache_dir) = open_cache(&settings);
+        let thumbnailer = Arc::new(Thumbnailer { cache, tools: settings.tools.clone() });
+        let pool = Pool::start(thumbnailer, &settings.config, ev_tx.clone());
 
         std::thread::Builder::new()
             .name("wtf-core".into())
@@ -84,7 +183,7 @@ impl Core {
                     let mut current: Option<Arc<AtomicBool>> = None;
                     while let Some(cmd) = cmd_rx.recv().await {
                         match cmd {
-                            Command::OpenDir { req, dir } => {
+                            Command::OpenDir { req, dir, storage } => {
                                 // Entering a folder cancels work for the old one.
                                 if let Some(old) = current.take() {
                                     old.store(true, Ordering::Relaxed);
@@ -94,7 +193,9 @@ impl Core {
                                 let tx = ev_tx.clone();
                                 // readdir is blocking (and slow over SMB/NFS):
                                 // keep it off the async workers.
-                                tokio::task::spawn_blocking(move || list_dir(req, dir, &cancel, &tx));
+                                tokio::task::spawn_blocking(move || {
+                                    list_dir(req, dir, storage, &cancel, &tx)
+                                });
                             }
                         }
                     }
@@ -106,19 +207,277 @@ impl Core {
             })
             .expect("spawn core thread");
 
-        (Core { commands: cmd_tx, next_req: AtomicU64::new(1) }, ev_rx)
+        (Core { commands: cmd_tx, next_req: AtomicU64::new(1), pool, cache_dir }, ev_rx)
     }
 
-    /// List and group `dir`, superseding any listing in flight.
-    pub fn open_dir(&self, dir: impl Into<PathBuf>) -> RequestId {
+    /// List and group `dir`, superseding any listing in flight, and drop
+    /// the inspection work queued for the old folder. Classifying the
+    /// storage stats the folder (and can wake an automount): call this off
+    /// the UI thread.
+    pub fn open_dir(&self, dir: impl Into<PathBuf>) -> Opened {
+        let dir = dir.into();
         let req = self.next_req.fetch_add(1, Ordering::Relaxed);
+        let storage = storage::classify(&dir);
+        self.pool.reset(req, storage.is_remote());
         // The engine thread only stops when Core is dropped.
-        let _ = self.commands.send(Command::OpenDir { req, dir: dir.into() });
-        req
+        let _ = self.commands.send(Command::OpenDir { req, dir, storage: storage.clone() });
+        Opened { req, storage }
+    }
+
+    /// Thumbnails for what's on screen (`visible`) and just off it
+    /// (`prefetch`), replacing the previous wants. Jobs already running
+    /// finish; ones for another folder are ignored.
+    pub fn want(&self, req: RequestId, visible: Vec<ThumbJob>, prefetch: Vec<ThumbJob>) {
+        self.pool.want(req, visible, prefetch);
+    }
+
+    /// Metadata for the selected item's `path` plus its large preview,
+    /// ahead of everything else. Replaces the previous selection's.
+    pub fn inspect(&self, req: RequestId, slot: usize, path: PathBuf, preview: Option<ThumbJob>) {
+        self.pool.inspect(req, slot, path, preview);
+    }
+
+    /// Where thumbnails are written: the only folder the UI may load
+    /// images from.
+    pub fn cache_dir(&self) -> &Path {
+        &self.cache_dir
     }
 }
 
-fn list_dir(req: RequestId, dir: PathBuf, cancel: &AtomicBool, tx: &UnboundedSender<Event>) {
+impl Drop for Core {
+    fn drop(&mut self) {
+        self.pool.shutdown();
+    }
+}
+
+/// The configured cache, else one in the temp folder: a read-only home
+/// shouldn't cost the browser its thumbnails.
+fn open_cache(settings: &Settings) -> (Cache, PathBuf) {
+    let max = settings.config.cache_bytes();
+    let fallback = std::env::temp_dir().join(format!("wtf-cache-{}", whoami()));
+    for dir in [&settings.cache_dir, &fallback] {
+        match Cache::open(dir, max) {
+            Ok(c) => return (c, dir.clone()),
+            Err(e) => eprintln!("wtf: thumbnail cache {}: {e}", dir.display()),
+        }
+    }
+    panic!("no usable thumbnail cache folder");
+}
+
+fn whoami() -> String {
+    std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "user".into())
+}
+
+// ── Inspection pool ─────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+enum Task {
+    Meta { slot: usize, path: PathBuf },
+    Thumb { size: ThumbSize, job: ThumbJob },
+}
+
+impl Task {
+    fn id(&self) -> (usize, Option<ThumbSize>) {
+        match self {
+            Task::Meta { slot, .. } => (*slot, None),
+            Task::Thumb { size, job } => (job.slot, Some(*size)),
+        }
+    }
+}
+
+struct Queue {
+    req: RequestId,
+    remote: bool,
+    running: usize,
+    /// Selection first, then the screen, then just off it.
+    inspect: VecDeque<Task>,
+    visible: VecDeque<Task>,
+    prefetch: VecDeque<Task>,
+    /// Running for the current request, so a re-sent want doesn't queue
+    /// the same thumbnail twice.
+    in_flight: HashSet<(usize, Option<ThumbSize>)>,
+    shutdown: bool,
+}
+
+impl Queue {
+    fn pop(&mut self) -> Option<Task> {
+        self.inspect.pop_front().or_else(|| self.visible.pop_front()).or_else(|| self.prefetch.pop_front())
+    }
+}
+
+struct Pool {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+    thumbs: Arc<Thumbnailer>,
+    events: UnboundedSender<Event>,
+    local_jobs: usize,
+    remote_jobs: usize,
+    remote_max_bytes: u64,
+}
+
+impl Pool {
+    fn start(thumbs: Arc<Thumbnailer>, config: &Config, events: UnboundedSender<Event>) -> Arc<Pool> {
+        let pool = Arc::new(Pool {
+            queue: Mutex::new(Queue {
+                req: 0,
+                remote: false,
+                running: 0,
+                inspect: VecDeque::new(),
+                visible: VecDeque::new(),
+                prefetch: VecDeque::new(),
+                in_flight: HashSet::new(),
+                shutdown: false,
+            }),
+            wake: Condvar::new(),
+            thumbs,
+            events,
+            local_jobs: config.local_jobs(),
+            remote_jobs: config.remote_jobs(),
+            remote_max_bytes: config.remote_max_bytes(),
+        });
+        for i in 0..pool.local_jobs.max(pool.remote_jobs) {
+            let p = pool.clone();
+            std::thread::Builder::new()
+                .name(format!("wtf-thumb-{i}"))
+                .spawn(move || p.work())
+                .expect("spawn thumbnail worker");
+        }
+        let p = pool.clone();
+        // Trim the cache once at startup, off every thread that matters.
+        std::thread::spawn(move || p.thumbs.cache.evict());
+        pool
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn reset(&self, req: RequestId, remote: bool) {
+        let mut q = self.lock();
+        q.req = req;
+        q.remote = remote;
+        q.inspect.clear();
+        q.visible.clear();
+        q.prefetch.clear();
+        q.in_flight.clear();
+        drop(q);
+        // A local folder after a share may allow more workers at once.
+        self.wake.notify_all();
+    }
+
+    fn want(&self, req: RequestId, visible: Vec<ThumbJob>, prefetch: Vec<ThumbJob>) {
+        let mut q = self.lock();
+        if q.req != req {
+            return;
+        }
+        let tasks = |jobs: Vec<ThumbJob>, q: &Queue| -> VecDeque<Task> {
+            jobs.into_iter()
+                .map(|job| Task::Thumb { size: ThumbSize::Grid, job })
+                .filter(|t| !q.in_flight.contains(&t.id()))
+                .collect()
+        };
+        q.visible = tasks(visible, &q);
+        q.prefetch = tasks(prefetch, &q);
+        drop(q);
+        self.wake.notify_all();
+    }
+
+    fn inspect(&self, req: RequestId, slot: usize, path: PathBuf, preview: Option<ThumbJob>) {
+        let mut q = self.lock();
+        if q.req != req {
+            return;
+        }
+        q.inspect.clear();
+        q.inspect.push_back(Task::Meta { slot, path });
+        if let Some(job) = preview {
+            q.inspect.push_back(Task::Thumb { size: ThumbSize::Preview, job });
+        }
+        drop(q);
+        self.wake.notify_all();
+    }
+
+    fn shutdown(&self) {
+        self.lock().shutdown = true;
+        self.wake.notify_all();
+    }
+
+    fn work(&self) {
+        loop {
+            let (req, remote, task) = {
+                let mut q = self.lock();
+                loop {
+                    if q.shutdown {
+                        return;
+                    }
+                    // Fewer at once on a share: the server is everyone's.
+                    let limit = if q.remote { self.remote_jobs } else { self.local_jobs };
+                    if q.running < limit
+                        && let Some(t) = q.pop()
+                    {
+                        q.running += 1;
+                        q.in_flight.insert(t.id());
+                        break (q.req, q.remote, t);
+                    }
+                    q = self.wake.wait(q).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            let id = task.id();
+            let ev = self.run(req, remote, task);
+            {
+                let mut q = self.lock();
+                q.running -= 1;
+                if q.req == req {
+                    q.in_flight.remove(&id);
+                }
+            }
+            self.wake.notify_one();
+            let _ = self.events.send(ev);
+        }
+    }
+
+    fn run(&self, req: RequestId, remote: bool, task: Task) -> Event {
+        match task {
+            Task::Meta { slot, path } => {
+                let meta = Box::new(self.thumbs.meta(&path));
+                Event::Meta { req, slot, path, meta }
+            }
+            Task::Thumb { size, job } => {
+                let ThumbJob { slot, source, force } = job;
+                if remote
+                    && !force
+                    && let Some(reason) = self.too_big(&source)
+                {
+                    return Event::ThumbSkipped { req, slot, size, source, reason };
+                }
+                match self.thumbs.thumbnail(&source, size) {
+                    Ok(file) => Event::Thumb { req, slot, size, source, file },
+                    Err(reason) => Event::ThumbFailed { req, slot, size, source, reason },
+                }
+            }
+        }
+    }
+
+    /// Spec: on a share, big sources wait for a click rather than pulling
+    /// hundreds of MB over the network for a thumbnail.
+    fn too_big(&self, source: &Path) -> Option<String> {
+        let ext = source.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !thumbs::reads_whole_file(ext) {
+            return None;
+        }
+        let size = std::fs::metadata(source).ok()?.len();
+        (size > self.remote_max_bytes).then(|| format!("{} MB on a server share", size >> 20))
+    }
+}
+
+// ── Listing ─────────────────────────────────────────────────────────────
+
+fn list_dir(
+    req: RequestId,
+    dir: PathBuf,
+    storage: Storage,
+    cancel: &AtomicBool,
+    tx: &UnboundedSender<Event>,
+) {
     let started = Instant::now();
     let rd = match std::fs::read_dir(&dir) {
         Ok(rd) => rd,
@@ -127,7 +486,7 @@ fn list_dir(req: RequestId, dir: PathBuf, cancel: &AtomicBool, tx: &UnboundedSen
             return;
         }
     };
-    let _ = tx.send(Event::Listing { req, dir: dir.clone() });
+    let _ = tx.send(Event::Listing { req, dir: dir.clone(), storage });
 
     let mut g = Grouper::new(&dir);
     let mut pending = 0usize;
@@ -175,4 +534,132 @@ fn list_dir(req: RequestId, dir: PathBuf, cancel: &AtomicBool, tx: &UnboundedSen
 
     send(g.flush());
     let _ = tx.send(Event::ListingDone { req, stats: g.stats(), elapsed: started.elapsed(), errors });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An engine with its cache in a temp folder and one worker, so job
+    /// order is observable.
+    pub fn test_core(name: &str, jobs: usize) -> (Core, UnboundedReceiver<Event>, PathBuf) {
+        let root = std::env::temp_dir().join(format!("wtf-engine-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("shots")).unwrap();
+        let mut config = Config::default();
+        config.thumbs.local_jobs = jobs;
+        let (core, events) =
+            Core::start_with(Settings { cache_dir: root.join("cache"), config, tools: Tools::default() });
+        (core, events, root)
+    }
+
+    fn png(path: &Path) {
+        image::RgbImage::from_pixel(64, 36, image::Rgb([200, 100, 50])).save(path).unwrap();
+    }
+
+    fn job(slot: usize, source: PathBuf) -> ThumbJob {
+        ThumbJob { slot, source, force: false }
+    }
+
+    fn next(events: &mut UnboundedReceiver<Event>) -> Event {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async { tokio::time::timeout(Duration::from_secs(20), events.recv()).await })
+            .expect("event within 20 s")
+            .expect("engine alive")
+    }
+
+    /// Thumbnail events only, in arrival order, until `n` have come.
+    fn thumbs(events: &mut UnboundedReceiver<Event>, n: usize) -> Vec<(usize, ThumbSize, bool)> {
+        let mut out = Vec::new();
+        while out.len() < n {
+            match next(events) {
+                Event::Thumb { slot, size, .. } => out.push((slot, size, true)),
+                Event::ThumbFailed { slot, size, .. } => out.push((slot, size, false)),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn visible_before_prefetch_and_selection_first() {
+        let (core, mut events, root) = test_core("order", 1);
+        let dir = root.join("shots");
+        let srcs: Vec<PathBuf> = (0..6).map(|i| dir.join(format!("still_{i}.png"))).collect();
+        srcs.iter().for_each(|p| png(p));
+
+        let req = core.open_dir(&dir).req;
+        // Prefetch listed first on purpose: priority, not order, decides.
+        core.want(req, vec![job(3, srcs[3].clone()), job(4, srcs[4].clone())], vec![job(0, srcs[0].clone())]);
+        core.inspect(req, 5, srcs[5].clone(), Some(job(5, srcs[5].clone())));
+        let got = thumbs(&mut events, 4);
+        // The single worker may already be on the first visible job when
+        // the inspect arrives; everything after follows priority.
+        let order: Vec<usize> = got.iter().map(|g| g.0).collect();
+        assert!(order == [5, 3, 4, 0] || order == [3, 5, 4, 0], "{order:?}");
+        assert!(got.iter().all(|g| g.2));
+        assert_eq!(got.iter().find(|g| g.0 == 5).unwrap().1, ThumbSize::Preview);
+        drop(core);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn opening_a_folder_drops_queued_work() {
+        let (core, mut events, root) = test_core("cancel", 1);
+        let dir = root.join("shots");
+        let srcs: Vec<PathBuf> = (0..40).map(|i| dir.join(format!("f_{i}.png"))).collect();
+        srcs.iter().for_each(|p| png(p));
+
+        let first = core.open_dir(&dir).req;
+        core.want(first, srcs.iter().enumerate().map(|(i, p)| job(i, p.clone())).collect(), vec![]);
+        let second = core.open_dir(&dir).req;
+        // Work for the old folder is refused outright.
+        core.want(first, vec![job(0, srcs[0].clone())], vec![]);
+        core.want(second, vec![job(7, srcs[7].clone())], vec![]);
+        // At most the one job already running for `first` finishes; then
+        // the new folder's.
+        let mut old = 0;
+        loop {
+            match next(&mut events) {
+                Event::Thumb { req, slot, .. } if req == second => {
+                    assert_eq!(slot, 7);
+                    break;
+                }
+                Event::Thumb { req, .. } if req == first => old += 1,
+                _ => {}
+            }
+        }
+        assert!(old <= 1, "{old} stale thumbnails");
+        drop(core);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn meta_and_missing_tools() {
+        let (core, mut events, root) = test_core("meta", 2);
+        let dir = root.join("shots");
+        let src = dir.join("a.png");
+        png(&src);
+        let mov = dir.join("ref.mov");
+        std::fs::write(&mov, b"not really").unwrap();
+        let req = core.open_dir(&dir).req;
+        core.inspect(req, 0, src.clone(), None);
+        let meta = loop {
+            if let Event::Meta { meta, path, .. } = next(&mut events) {
+                assert_eq!(path, src);
+                break meta;
+            }
+        };
+        assert_eq!(meta.dimensions(), Some((64, 36)));
+        // No ffmpeg configured in this engine: video fails with a reason.
+        core.want(req, vec![job(1, mov)], vec![]);
+        loop {
+            if let Event::ThumbFailed { reason, .. } = next(&mut events) {
+                assert_eq!(reason, "ffmpeg not found");
+                break;
+            }
+        }
+        drop(core);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

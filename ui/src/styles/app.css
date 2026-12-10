@@ -63,6 +63,16 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 }
 .wtf-path:focus-within { border-color: var(--color-accent-strong); }
 .wtf-path-icon { color: var(--color-text-muted); flex: none; }
+.wtf-chip {
+  flex: none;
+  padding: 0 var(--spacing-xs-sm);
+  border: 1px solid var(--color-accent-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-accent);
+  font-size: var(--font-size-xs);
+  line-height: 16px;
+  white-space: nowrap;
+}
 .wtf-path input {
   flex: 1;
   min-width: 0;
@@ -138,6 +148,27 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   border-radius: var(--radius-lg);
 }
 .wtf-cell.selected .wtf-thumb { border-color: var(--color-accent-strong); }
+/* Letterboxed in the well, never cropped: the frame's edges are the point. */
+.wtf-thumb { overflow: hidden; }
+.wtf-thumb-img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.wtf-thumb-flag {
+  position: absolute;
+  left: var(--spacing-xs-sm);
+  bottom: var(--spacing-xs-sm);
+  display: flex;
+  color: var(--color-error-400);
+}
+.wtf-thumb-btn, .wtf-btn {
+  padding: 1px var(--spacing-sm);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+.wtf-thumb-btn { position: absolute; left: 50%; bottom: var(--spacing-xs-sm); transform: translateX(-50%); }
+.wtf-thumb-btn:hover, .wtf-btn:hover { background: var(--color-surface-hover); border-color: var(--color-accent-strong); }
 .wtf-thumb-icon { color: var(--color-gray-500); }
 .wtf-cell.dir .wtf-thumb { background: var(--color-gray-850); border-color: var(--color-gray-800); }
 .dir .wtf-thumb-icon, .dir .wtf-row-icon { color: var(--color-accent); }
@@ -215,7 +246,17 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   background: var(--color-image-well);
   border: 1px solid var(--color-image-well-border);
   border-radius: var(--radius-lg);
+  overflow: hidden;
   user-select: none;
+}
+.wtf-preview-img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.wtf-preview-note {
+  max-width: 90%;
+  font-size: var(--font-size-xs);
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .wtf-detail-title { font-size: var(--font-size-md); font-weight: 600; word-break: break-word; }
 .wtf-detail-kind { margin: var(--spacing-2xs) 0 var(--spacing-md); color: var(--color-accent); }
@@ -227,7 +268,14 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   margin: 0;
 }
 .wtf-facts dt { color: var(--color-text-muted); }
-.wtf-facts dd { margin: 0; min-width: 0; word-break: break-all; }
+.wtf-facts dd { margin: 0; min-width: 0; word-break: break-all; white-space: pre-line; }
+.wtf-section {
+  margin: var(--spacing-lg) 0 var(--spacing-sm);
+  padding-top: var(--spacing-sm);
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
 .wtf-fact-copy { display: flex; }
 
 /* ── Footer ─────────────────────────────────────────────────────────── */
@@ -250,6 +298,8 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.wtf-storage { flex: none; color: var(--color-text-muted); white-space: nowrap; }
+.wtf-storage.remote { color: var(--color-accent); }
 .wtf-spinner {
   width: 12px;
   height: 12px;

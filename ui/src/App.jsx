@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from './api.js';
 import { copyText } from './format.js';
-import { useListing, useView } from './useListing.js';
+import { current, useListing, useView } from './useListing.js';
 import Header from './components/Header.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import Grid from './components/Grid.jsx';
@@ -14,7 +14,9 @@ const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAR
 
 export default function App() {
   const { toasts, toast } = useToasts();
-  const { items, version, status, cwd, open } = useListing({ onError: toast });
+  const {
+    items, version, status, cwd, open, thumbs, previews, metas, forced, force,
+  } = useListing({ onError: toast });
   const [places, setPlaces] = useState([]);
   const [showHidden, setShowHidden] = useState(false);
   const [view, setView] = useState('grid');
@@ -136,6 +138,30 @@ export default function App() {
 
   const selectedItem = selected == null ? null : items.current[selected] ?? null;
   const shared = { items: items.current, slots, selected, onSelect: setSelected, onActivate: activate, scrollTo };
+  const preview = current(previews.current, selected, selectedItem);
+  const meta = selected == null ? null : metas.current.get(selected);
+
+  // Inspect the selection: header facts plus the large preview, ahead of the
+  // grid's thumbnails. Debounced so arrowing through a folder only asks for
+  // where it stops; skipped when both are already here.
+  const inspectKey = selectedItem && selectedItem.kind !== 'dir'
+    ? `${cwd?.req}|${selected}|${selectedItem.path}|${selectedItem.thumb}|${forced.current.has(selected)}`
+    : null;
+  useEffect(() => {
+    if (!inspectKey || cwd?.req == null) return undefined;
+    const item = selectedItem;
+    const slot = selected;
+    const haveMeta = metas.current.get(slot)?.path === item.path;
+    const p = current(previews.current, slot, item);
+    const havePreview = !item.thumb || (p && (p.state !== 'skipped' || !forced.current.has(slot)));
+    if (haveMeta && havePreview) return undefined;
+    const t = setTimeout(() => {
+      const job = item.thumb ? { slot, source: item.thumb, force: forced.current.has(slot) } : null;
+      api.inspect(cwd.req, slot, item.path, job).catch((e) => console.warn('inspect', e));
+    }, 80);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inspectKey]);
 
   return (
     <div className="wtf-app">
@@ -167,12 +193,30 @@ export default function App() {
           }}
         >
           {view === 'grid'
-            ? <Grid {...shared} onColumns={(n) => { columns.current = n; }} />
+            ? (
+              <Grid
+                {...shared}
+                onColumns={(n) => { columns.current = n; }}
+                req={cwd?.req}
+                thumbs={thumbs.current}
+                forced={forced.current}
+                onForce={force}
+              />
+            )
             : <ListView {...shared} />}
         </main>
-        <Detail item={selectedItem} cwd={cwd} status={status} onCopy={copy} />
+        <Detail
+          item={selectedItem}
+          cwd={cwd}
+          status={status}
+          meta={meta}
+          preview={preview}
+          thumb={current(thumbs.current, selected, selectedItem)}
+          onCopy={copy}
+          onForce={() => force(selected)}
+        />
       </div>
-      <Footer status={status} count={items.current.length} />
+      <Footer status={status} count={items.current.length} storage={cwd?.storage} />
       <Toasts toasts={toasts} />
     </div>
   );

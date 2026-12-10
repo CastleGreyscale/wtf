@@ -48,6 +48,9 @@ const Header = forwardRef(function Header(
             }
           }}
         />
+        {cwd?.storage?.remote && (
+          <span className="wtf-chip" title="A server share: WTF only reads here">{cwd.storage.label}</span>
+        )}
       </form>
 
       <button type="button" className="wtf-icon-btn" title="Refresh (F5)" onClick={onRefresh}>

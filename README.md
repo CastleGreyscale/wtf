@@ -9,15 +9,36 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
 
 ## Status
 
-Milestone 1 (skeleton): async streamed listing, grid and list views, sequence
-grouping with gap detection, places sidebar (shares Thunar's GTK bookmarks;
-drives on Windows), and copyable `####` / `%04d` / `$F4` patterns.
+- **Milestone 1 (skeleton):** async streamed listing, grid and list views,
+  sequence grouping with gap detection, places sidebar (shares Thunar's GTK
+  bookmarks; drives on Windows), and copyable `####` / `%04d` / `$F4` patterns.
+- **Milestone 2 (inspection):**
+  - Thumbnails, made locally, on-screen items first: EXR (any compression,
+    layered files included, shown through an sRGB view), DPX, PNG, JPEG,
+    TIFF and video.
+  - A metadata panel read from file headers only: EXR channels and layers,
+    compression, data window, primaries, timecode; DPX transfer and
+    colorimetry; codec, frame rate and timecode for video.
+  - A cache of both that survives restarts.
+  - Server shares (NFS, SMB, sshfs; also when mounted inside your home
+    folder) are detected and marked read-only. Thumbnails there are made
+    more gently, and files over 200 MB wait for a click.
+  - Camera RAW previews and auto-refresh are still to come.
 
 ## Build and run
 
 Requires Rust 1.93+ and [bun](https://bun.sh). On Linux, also WebKitGTK 4.1 and
 libsoup 3 development files (Arch: `webkit2gtk-4.1`; Debian/Ubuntu:
 `libwebkit2gtk-4.1-dev`). Windows uses the WebView2 runtime it already has.
+
+EXR, DPX and video previews and video metadata need ffmpeg and ffprobe.
+WTF looks for them the way FUK and DAMMIT do:
+1. the `CUSS_FFMPEG` / `CUSS_FFPROBE` environment variables;
+2. `[tools]` in the shared `cuss.toml`;
+3. the cuss `bin` folder, where a FUK or DAMMIT install downloads them;
+4. `PATH`.
+
+Without them, PNG, JPEG and TIFF previews still work.
 
 ```sh
 cd ui && bun install
@@ -26,11 +47,32 @@ bun run tauri build --no-bundle    # release binary: target/release/wtf [folder]
 bun run tauri build                # plus installers (.deb, AppImage; NSIS on Windows)
 
 cargo test --workspace
-cargo run --release -p wtf-core --example scan -- /path/to/folder   # listing timing
+cargo run --release -p wtf-core --example scan -- /path/to/folder     # listing timing
+cargo run --release -p wtf-core --example thumbs -- /path/to/folder   # thumbnail timing
 ```
 
 `bun run dev` alone serves the UI in a browser with a fake backend, for UI work
 and screenshots without the app.
+
+## Files and settings
+
+| What | Linux | Windows |
+| --- | --- | --- |
+| Settings, `config.toml` | `~/.config/cuss/wtf` | `%APPDATA%\cuss\wtf` |
+| Thumbnail and metadata cache | `~/.local/share/cuss/wtf/cache` | `%LOCALAPPDATA%\cuss\wtf\cache` |
+
+`WTF_CONFIG_DIR` / `WTF_CACHE_DIR`, or `[apps.wtf] config_dir` / `cache_dir` in
+`cuss.toml`, move them. Every `config.toml` key is optional:
+
+```toml
+[cache]
+max_mb = 2048                # least recently used thumbnails go past this
+[thumbs]
+local_jobs = 0               # thumbnails made at once on local disks; 0 = half the cores, up to 6
+[server]
+local_fallback_jobs = 2      # ... and on a server share
+local_fallback_max_mb = 200  # bigger images on a share wait for "Preview"
+```
 
 ## Keys
 
