@@ -1,0 +1,706 @@
+//! Thumbnails and the cache behind them (spec: thumbnail pipeline v1).
+//!
+//! Common display-referred formats (PNG, JPEG, TIFF...) decode in process
+//! with the `image` crate. Everything else goes through ffmpeg, which
+//! scales on its side and pipes back a small PNM image:
+//! - EXR and HDR come back as linear float (PFM). The sRGB view is applied
+//!   here: ffmpeg 9 dropped `-apply_trc`, and doing it here means the
+//!   (future) OCIO view drops into one place.
+//! - DPX, video and the rest come back as 8-bit RGB (PPM), shown as stored:
+//!   log DPX looks flat, which is honest about what's on disk.
+//!
+//! Cache: `<cache>/thumbs/ab/<key>.jpg`, keyed on (path, size, mtime, edge
+//! length), so a changed file simply misses. `index.sqlite` records
+//! bytes and last use for least-recently-used eviction, and caches metadata.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use image::{DynamicImage, ImageDecoder, RgbImage};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::item::{MediaClass, media_class};
+use crate::meta::{self, Format, Meta};
+use crate::storage;
+use crate::tools::{self, Tools};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThumbSize {
+    /// Grid cells: 176 px wells, at 2x for HiDPI.
+    Grid,
+    /// The detail panel.
+    Preview,
+}
+
+impl ThumbSize {
+    pub fn px(self) -> u32 {
+        match self {
+            ThumbSize::Grid => 352,
+            ThumbSize::Preview => 768,
+        }
+    }
+}
+
+const JPEG_QUALITY: u8 = 82;
+/// A whole EXR read over a slow share; past this something is wrong.
+const FFMPEG_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bump when `Meta`'s shape changes: older cached rows are then misses.
+const META_VERSION: i64 = 1;
+const META_ROWS_KEPT: i64 = 200_000;
+/// Writes between eviction passes.
+const EVICT_EVERY: u64 = 200;
+/// Grey under transparent pixels: the image well's colour (--color-image-well).
+const MATTE: [f32; 3] = [43.0, 43.0, 43.0];
+
+/// How a file becomes pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// image crate, in process.
+    Image,
+    /// ffmpeg → linear float → sRGB here.
+    Linear,
+    /// ffmpeg → 8-bit, as stored.
+    Ffmpeg,
+    /// ffmpeg, one frame 10% in.
+    Video,
+}
+
+pub fn route(ext: &str) -> Option<Route> {
+    let ext = ext.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tga" | "tif" | "tiff" => Route::Image,
+        "exr" | "hdr" => Route::Linear,
+        "dpx" | "cin" | "psd" | "avif" | "jxl" | "sgi" | "rgb" => Route::Ffmpeg,
+        // Camera raw and proprietary cinema formats need their own SDKs.
+        "r3d" | "braw" | "ari" => return None,
+        _ if media_class(&ext) == MediaClass::Video => Route::Video,
+        _ => return None,
+    })
+}
+
+/// Whether to read the whole file to make a thumbnail. Video seeks, so it
+/// doesn't count against the server size cap.
+pub fn reads_whole_file(ext: &str) -> bool {
+    !matches!(route(ext), Some(Route::Video) | None)
+}
+
+pub fn cache_key(src: &Path, size: u64, mtime: i64, px: u32) -> String {
+    use xxhash_rust::xxh3::Xxh3;
+    let mut h = Xxh3::new();
+    h.update(src.as_os_str().as_encoded_bytes());
+    h.update(&size.to_le_bytes());
+    h.update(&mtime.to_le_bytes());
+    h.update(&px.to_le_bytes());
+    format!("{:016x}", h.digest())
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+pub struct Cache {
+    dir: PathBuf,
+    db: Mutex<Connection>,
+    max_bytes: u64,
+    writes: AtomicU64,
+}
+
+impl Cache {
+    pub fn open(dir: &Path, max_bytes: u64) -> Result<Cache, String> {
+        std::fs::create_dir_all(dir.join("thumbs")).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let db = Connection::open(dir.join("index.sqlite")).map_err(|e| e.to_string())?;
+        // WAL needs shared memory, which network file systems don't give
+        // (studio home folders are often NFS).
+        let journal = if storage::classify(dir).is_remote() { "DELETE" } else { "WAL" };
+        db.execute_batch(&format!(
+            "PRAGMA journal_mode = {journal};
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 2000;
+             CREATE TABLE IF NOT EXISTS thumbs (
+                 key TEXT PRIMARY KEY, src BLOB NOT NULL, bytes INTEGER NOT NULL, last_used INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS thumbs_lru ON thumbs (last_used);
+             CREATE TABLE IF NOT EXISTS entries (
+                 path BLOB PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, ver INTEGER NOT NULL,
+                 meta TEXT NOT NULL, last_used INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS entries_lru ON entries (last_used);"
+        ))
+        .map_err(|e| e.to_string())?;
+        Ok(Cache { dir: dir.to_path_buf(), db: Mutex::new(db), max_bytes, writes: AtomicU64::new(0) })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn file(&self, key: &str) -> PathBuf {
+        self.dir.join("thumbs").join(&key[..2]).join(format!("{key}.jpg"))
+    }
+
+    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        // A panic mid-statement leaves nothing half-done in SQLite; carry on.
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The cached thumbnail, if any; marks it used.
+    pub fn lookup(&self, key: &str, src: &Path) -> Option<PathBuf> {
+        let file = self.file(key);
+        let bytes = std::fs::metadata(&file).ok()?.len();
+        // Re-inserts the row if index.sqlite was deleted but the files weren't.
+        let _ = self.db().execute(
+            "INSERT INTO thumbs (key, src, bytes, last_used) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (key) DO UPDATE SET last_used = excluded.last_used",
+            params![key, src.as_os_str().as_encoded_bytes(), bytes as i64, now()],
+        );
+        Some(file)
+    }
+
+    pub fn store(&self, key: &str, src: &Path, jpeg: &[u8]) -> Result<PathBuf, String> {
+        let file = self.file(key);
+        let dir = file.parent().expect("thumb has a parent");
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        // Write then rename: a reader never sees half a JPEG, and two
+        // workers making the same thumbnail just replace each other.
+        let tmp = dir.join(format!(".{key}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, jpeg).and_then(|_| std::fs::rename(&tmp, &file)).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })?;
+        let _ = self.db().execute(
+            "INSERT OR REPLACE INTO thumbs (key, src, bytes, last_used) VALUES (?1, ?2, ?3, ?4)",
+            params![key, src.as_os_str().as_encoded_bytes(), jpeg.len() as i64, now()],
+        );
+        if self.writes.fetch_add(1, Ordering::Relaxed) % EVICT_EVERY == EVICT_EVERY - 1 {
+            self.evict();
+        }
+        Ok(file)
+    }
+
+    pub fn meta(&self, path: &Path, size: u64, mtime: i64) -> Option<Meta> {
+        let db = self.db();
+        let key = path.as_os_str().as_encoded_bytes();
+        let json: String = db
+            .query_row(
+                "SELECT meta FROM entries WHERE path = ?1 AND size = ?2 AND mtime = ?3 AND ver = ?4",
+                params![key, size as i64, mtime, META_VERSION],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()??;
+        let _ = db.execute("UPDATE entries SET last_used = ?2 WHERE path = ?1", params![key, now()]);
+        serde_json::from_str(&json).ok()
+    }
+
+    pub fn put_meta(&self, path: &Path, size: u64, mtime: i64, meta: &Meta) {
+        let Ok(json) = serde_json::to_string(meta) else { return };
+        let _ = self.db().execute(
+            "INSERT OR REPLACE INTO entries (path, size, mtime, ver, meta, last_used)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![path.as_os_str().as_encoded_bytes(), size as i64, mtime, META_VERSION, json, now()],
+        );
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.db()
+            .query_row("SELECT COALESCE(SUM(bytes), 0) FROM thumbs", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) as u64
+    }
+
+    /// Drop least-recently-used thumbnails until the cache is under 90% of
+    /// its cap (so the next few writes don't each trigger a pass). Returns
+    /// how many went.
+    pub fn evict(&self) -> usize {
+        let total = self.total_bytes();
+        let db = self.db();
+        let _ = db.execute(
+            "DELETE FROM entries WHERE rowid IN
+             (SELECT rowid FROM entries ORDER BY last_used DESC LIMIT -1 OFFSET ?1)",
+            params![META_ROWS_KEPT],
+        );
+        if total <= self.max_bytes {
+            return 0;
+        }
+        let target = self.max_bytes / 10 * 9;
+        let victims: Vec<(String, i64)> = {
+            let Ok(mut q) = db.prepare("SELECT key, bytes FROM thumbs ORDER BY last_used ASC, rowid ASC")
+            else {
+                return 0;
+            };
+            let mut left = total;
+            let rows = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)));
+            let Ok(rows) = rows else { return 0 };
+            rows.flatten()
+                .take_while(|(_, b)| {
+                    let go = left > target;
+                    left = left.saturating_sub(*b as u64);
+                    go
+                })
+                .collect()
+        };
+        for (key, _) in &victims {
+            let _ = std::fs::remove_file(self.file(key));
+            let _ = db.execute("DELETE FROM thumbs WHERE key = ?1", params![key]);
+        }
+        victims.len()
+    }
+}
+
+/// Makes thumbnails and reads metadata, both through the cache. Shared by
+/// the engine's worker threads.
+pub struct Thumbnailer {
+    pub cache: Cache,
+    pub tools: Tools,
+}
+
+impl Thumbnailer {
+    /// Metadata, from the cache when the file hasn't changed.
+    pub fn meta(&self, path: &Path) -> Meta {
+        let Ok((size, mtime)) = meta::stat(path) else { return meta::read(path, &self.tools) };
+        if let Some(m) = self.cache.meta(path, size, mtime) {
+            return m;
+        }
+        let m = meta::read(path, &self.tools);
+        // A failed read isn't cached: the next attempt may have ffprobe, or
+        // the share may answer.
+        if m.error.is_none() {
+            self.cache.put_meta(path, size, mtime, &m);
+        }
+        m
+    }
+
+    /// The thumbnail's JPEG file, from the cache or made now.
+    pub fn thumbnail(&self, src: &Path, size: ThumbSize) -> Result<PathBuf, String> {
+        let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let route = route(ext).ok_or("no preview for this type")?;
+        let (bytes, mtime) = meta::stat(src).map_err(|e| e.to_string())?;
+        let px = size.px();
+        let key = cache_key(src, bytes, mtime, px);
+        if let Some(hit) = self.cache.lookup(&key, src) {
+            return Ok(hit);
+        }
+        let rgb = match route {
+            Route::Image => decode_image(src, px).or_else(|e| {
+                // TIFF in particular has variants the image crate doesn't
+                // read (float, odd compressions); ffmpeg reads most.
+                self.ffmpeg_rgb(src, px, None, &[]).map_err(|_| e)
+            }),
+            Route::Linear => self.ffmpeg_linear(src, px),
+            Route::Ffmpeg => self.ffmpeg_rgb(src, px, None, &[]),
+            Route::Video => self.video_frame(src, px),
+        }?;
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
+            .encode_image(&rgb)
+            .map_err(|e| e.to_string())?;
+        self.cache.store(&key, src, &jpeg)
+    }
+
+    fn video_frame(&self, src: &Path, px: u32) -> Result<RgbImage, String> {
+        let duration = match self.meta(src).format {
+            Format::Video(v) => v.duration.unwrap_or(0.0),
+            _ => 0.0,
+        };
+        let at = duration * 0.1;
+        // 10% in skips slates and fades; a clip too short to seek into
+        // gets its first frame.
+        match self.ffmpeg_rgb(src, px, Some(at), &[]) {
+            Err(_) if at > 0.0 => self.ffmpeg_rgb(src, px, None, &[]),
+            r => r,
+        }
+    }
+
+    fn ffmpeg_args(
+        &self,
+        src: &Path,
+        px: u32,
+        seek: Option<f64>,
+        input: &[String],
+        pix: &str,
+        codec: &str,
+    ) -> Result<std::process::Command, String> {
+        let mut cmd = self.tools.ffmpeg()?;
+        if let Some(t) = seek {
+            // Before -i: a fast keyframe seek, not decoding up to it.
+            cmd.arg("-ss").arg(format!("{t:.3}"));
+        }
+        cmd.args(input).arg("-i").arg(src);
+        // Fit in px × px, never upscale; area averaging (in linear light
+        // for the float route, which is the point of asking for floats).
+        let vf = format!(
+            "scale=w='min({px},iw)':h='min({px},ih)':force_original_aspect_ratio=decrease:flags=area,format={pix}"
+        );
+        cmd.args(["-frames:v", "1", "-an", "-sn", "-vf", &vf, "-f", "image2pipe", "-c:v", codec, "-"]);
+        Ok(cmd)
+    }
+
+    fn ffmpeg_rgb(
+        &self,
+        src: &Path,
+        px: u32,
+        seek: Option<f64>,
+        input: &[String],
+    ) -> Result<RgbImage, String> {
+        let cmd = self.ffmpeg_args(src, px, seek, input, "rgb24", "ppm")?;
+        let out = tools::run(cmd, FFMPEG_TIMEOUT)?;
+        let pnm = Pnm::parse(&out)?;
+        if pnm.magic != *b"P6" {
+            return Err("ffmpeg: unexpected output".into());
+        }
+        let len = (pnm.w * pnm.h * 3) as usize;
+        let data = out.get(pnm.offset..pnm.offset + len).ok_or("ffmpeg: short output")?;
+        RgbImage::from_raw(pnm.w, pnm.h, data.to_vec()).ok_or_else(|| "ffmpeg: bad image".into())
+    }
+
+    fn ffmpeg_linear(&self, src: &Path, px: u32) -> Result<RgbImage, String> {
+        let input = self.exr_layer(src).map(|l| vec!["-layer".to_owned(), l]).unwrap_or_default();
+        let cmd = self.ffmpeg_args(src, px, None, &input, "gbrpf32le", "pfm")?;
+        let out = tools::run(cmd, FFMPEG_TIMEOUT)?;
+        let pnm = Pnm::parse(&out)?;
+        if pnm.magic != *b"PF" {
+            return Err("ffmpeg: unexpected output".into());
+        }
+        let (w, h) = (pnm.w as usize, pnm.h as usize);
+        let data = out.get(pnm.offset..pnm.offset + w * h * 12).ok_or("ffmpeg: short output")?;
+        let little = pnm.scale < 0.0;
+        let mut rgb = RgbImage::new(pnm.w, pnm.h);
+        let lut = SrgbLut::new();
+        for (i, &a) in data.as_chunks::<4>().0.iter().enumerate() {
+            let v = if little { f32::from_le_bytes(a) } else { f32::from_be_bytes(a) };
+            // PFM rows run bottom to top.
+            let (row, col, ch) = (i / (w * 3), (i / 3) % w, i % 3);
+            rgb.get_pixel_mut(col as u32, (h - 1 - row) as u32).0[ch] = lut.encode(v);
+        }
+        Ok(rgb)
+    }
+
+    /// ffmpeg's EXR decoder reads the unprefixed R/G/B (or Y) channels. A
+    /// file holding only layers (`beauty.R`...) needs one named.
+    fn exr_layer(&self, src: &Path) -> Option<String> {
+        let Format::Exr(info) = self.meta(src).format else { return None };
+        let names: Vec<&str> = info.parts.first()?.channels.iter().map(|c| c.name.as_str()).collect();
+        if names.iter().any(|n| matches!(*n, "R" | "G" | "B" | "Y")) {
+            return None;
+        }
+        let layer_of = |n: &str| n.rsplit_once('.').map(|(l, c)| (l.to_owned(), c.to_owned()));
+        let mut layers: Vec<String> = names.iter().filter_map(|n| layer_of(n)).map(|(l, _)| l).collect();
+        layers.dedup();
+        let has = |l: &str, c: &str| names.contains(&format!("{l}.{c}").as_str());
+        // A beauty-ish layer first, else the first one with all of R, G, B.
+        let rgb = |l: &&String| has(l, "R") && has(l, "G") && has(l, "B");
+        layers
+            .iter()
+            .filter(rgb)
+            .find(|l| {
+                matches!(l.to_ascii_lowercase().as_str(), "beauty" | "rgba" | "rgb" | "main" | "combined")
+            })
+            .or_else(|| layers.iter().find(rgb))
+            .cloned()
+    }
+}
+
+fn decode_image(src: &Path, px: u32) -> Result<RgbImage, String> {
+    let reader = image::ImageReader::open(src).map_err(|e| e.to_string())?;
+    let reader = reader.with_guessed_format().map_err(|e| e.to_string())?;
+    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    // Phone and camera JPEGs are often stored sideways with an EXIF flag.
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    img.apply_orientation(orientation);
+    let img = if img.width() > px || img.height() > px { img.thumbnail(px, px) } else { img };
+    Ok(if img.color().has_alpha() { over_matte(&img) } else { img.to_rgb8() })
+}
+
+/// Composite over the well grey, so a matte's transparent areas look like
+/// background rather than whatever colour the RGB holds there.
+fn over_matte(img: &DynamicImage) -> RgbImage {
+    let rgba = img.to_rgba8();
+    RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let p = rgba.get_pixel(x, y).0;
+        let a = f32::from(p[3]) / 255.0;
+        image::Rgb(std::array::from_fn(|c| (f32::from(p[c]) * a + MATTE[c] * (1.0 - a) + 0.5) as u8))
+    })
+}
+
+/// The header of a binary PPM (`P6`) or PFM (`PF`) as ffmpeg writes it.
+struct Pnm {
+    magic: [u8; 2],
+    w: u32,
+    h: u32,
+    /// PFM: negative means little-endian. PPM: maxval.
+    scale: f32,
+    offset: usize,
+}
+
+impl Pnm {
+    fn parse(b: &[u8]) -> Result<Pnm, String> {
+        if b.len() < 2 {
+            return Err("ffmpeg: no output".into());
+        }
+        let magic = [b[0], b[1]];
+        // Three whitespace-separated fields after the magic, then exactly
+        // one whitespace byte, then pixels.
+        let mut fields = Vec::with_capacity(3);
+        let mut i = 2;
+        while fields.len() < 3 {
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let start = i;
+            while i < b.len() && !b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if start == i {
+                return Err("ffmpeg: truncated image header".into());
+            }
+            fields.push(std::str::from_utf8(&b[start..i]).unwrap_or("").to_owned());
+        }
+        let bad = || "ffmpeg: bad image header".to_owned();
+        Ok(Pnm {
+            magic,
+            w: fields[0].parse().map_err(|_| bad())?,
+            h: fields[1].parse().map_err(|_| bad())?,
+            scale: fields[2].parse().map_err(|_| bad())?,
+            offset: i + 1,
+        })
+    }
+}
+
+/// Linear → sRGB-encoded 8-bit, clamped (the spec's v1 view, until OCIO).
+/// A 4096-entry table over 0..1: finer than 8-bit output needs in the
+/// shadows, where the curve is steepest, and a fraction of powf's cost.
+struct SrgbLut([u8; 4096]);
+
+impl SrgbLut {
+    fn new() -> SrgbLut {
+        SrgbLut(std::array::from_fn(|i| srgb_encode(i as f32 / 4095.0)))
+    }
+
+    fn encode(&self, v: f32) -> u8 {
+        // NaN and negatives → 0; over 1 → 1.
+        let v = if v > 0.0 { v.min(1.0) } else { 0.0 };
+        self.0[(v * 4095.0 + 0.5) as usize]
+    }
+}
+
+pub fn srgb_encode(v: f32) -> u8 {
+    let v = if v > 0.0 { v.min(1.0) } else { 0.0 };
+    let e = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    (e * 255.0 + 0.5) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("wtf-thumbs-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn srgb_curve() {
+        assert_eq!(srgb_encode(0.0), 0);
+        assert_eq!(srgb_encode(1.0), 255);
+        assert_eq!(srgb_encode(4.0), 255);
+        assert_eq!(srgb_encode(-1.0), 0);
+        assert_eq!(srgb_encode(f32::NAN), 0);
+        // 18% grey sits just under the middle of the code range.
+        assert_eq!(srgb_encode(0.18), 118);
+        let lut = SrgbLut::new();
+        for v in [0.0, 0.001, 0.01, 0.18, 0.5, 0.9, 1.0] {
+            assert!(lut.encode(v).abs_diff(srgb_encode(v)) <= 1, "{v}");
+        }
+        assert_eq!(lut.encode(f32::NAN), 0);
+    }
+
+    #[test]
+    fn keys_are_stable_and_distinct() {
+        let k = cache_key(Path::new("/shows/a/sh010.1001.exr"), 100, 5, 352);
+        assert_eq!(k, cache_key(Path::new("/shows/a/sh010.1001.exr"), 100, 5, 352));
+        assert_eq!(k.len(), 16);
+        assert_ne!(k, cache_key(Path::new("/shows/a/sh010.1001.exr"), 100, 6, 352));
+        assert_ne!(k, cache_key(Path::new("/shows/a/sh010.1001.exr"), 100, 5, 768));
+        assert_ne!(k, cache_key(Path::new("/shows/a/sh010.1002.exr"), 100, 5, 352));
+    }
+
+    #[test]
+    fn routes() {
+        assert_eq!(route("EXR"), Some(Route::Linear));
+        assert_eq!(route("png"), Some(Route::Image));
+        assert_eq!(route("dpx"), Some(Route::Ffmpeg));
+        assert_eq!(route("mov"), Some(Route::Video));
+        assert_eq!((route("cr2"), route("r3d"), route("nk")), (None, None, None));
+        assert!(reads_whole_file("exr") && !reads_whole_file("mov"));
+    }
+
+    #[test]
+    fn pnm_headers() {
+        let p = Pnm::parse(b"PF\n352 198\n-1.000000\n\x00\x00").unwrap();
+        assert_eq!((p.magic, p.w, p.h, p.scale, p.offset), (*b"PF", 352, 198, -1.0, 21));
+        let p = Pnm::parse(b"P6\n4 2\n255\nxxxxxxxxxxxxxxxxxxxxxxxx").unwrap();
+        assert_eq!((p.w, p.h, p.offset), (4, 2, 11));
+        assert!(Pnm::parse(b"P6\n4").is_err());
+    }
+
+    #[test]
+    fn lru_eviction() {
+        let dir = temp("lru");
+        // Cap 1 KiB; ten 300-byte thumbnails, used in order.
+        let cache = Cache::open(&dir, 1024).unwrap();
+        for i in 0..10 {
+            let key = format!("{i:02}aaaaaaaaaaaaaa");
+            cache.store(&key, Path::new("/x"), &[0u8; 300]).unwrap();
+            cache.db().execute("UPDATE thumbs SET last_used = ?1 WHERE key = ?2", params![i, key]).unwrap();
+        }
+        // Touch #1, so #0 and #2.. go first.
+        cache.db().execute("UPDATE thumbs SET last_used = 100 WHERE key = '01aaaaaaaaaaaaaa'", []).unwrap();
+        assert_eq!(cache.total_bytes(), 3000);
+        let gone = cache.evict();
+        assert!(cache.total_bytes() <= 1024 / 10 * 9);
+        // 0, 2..=7 go (7 × 300 bytes); 1, 8, 9 stay at 900 bytes.
+        assert_eq!(gone, 7);
+        assert!(cache.file("01aaaaaaaaaaaaaa").exists());
+        assert!(cache.file("09aaaaaaaaaaaaaa").exists());
+        assert!(!cache.file("00aaaaaaaaaaaaaa").exists());
+        // Under the cap: nothing more goes.
+        assert_eq!(cache.evict(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn meta_cache_keys_on_size_and_mtime() {
+        let dir = temp("meta");
+        let cache = Cache::open(&dir, 1 << 20).unwrap();
+        let m = Meta { size: 3, modified_ms: Some(1), ..Meta::default() };
+        let p = Path::new("/shows/a.exr");
+        cache.put_meta(p, 3, 7, &m);
+        assert_eq!(cache.meta(p, 3, 7), Some(m));
+        assert_eq!(cache.meta(p, 3, 8), None);
+        assert_eq!(cache.meta(p, 4, 7), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn thumbnailer(dir: &Path) -> Thumbnailer {
+        Thumbnailer { cache: Cache::open(&dir.join("cache"), 64 << 20).unwrap(), tools: Tools::find() }
+    }
+
+    fn jpeg_size(p: &Path) -> (u32, u32) {
+        image::image_dimensions(p).unwrap()
+    }
+
+    #[test]
+    fn png_thumbnail_and_cache_hit() {
+        let dir = temp("png");
+        let src = dir.join("matte.png");
+        image::RgbaImage::from_fn(1000, 500, |x, _| {
+            image::Rgba([255, 255, 255, if x < 500 { 0 } else { 255 }])
+        })
+        .save(&src)
+        .unwrap();
+        let t = thumbnailer(&dir);
+        let a = t.thumbnail(&src, ThumbSize::Grid).unwrap();
+        assert_eq!(jpeg_size(&a), (352, 176));
+        // Transparent half shows the matte grey, not white.
+        let img = image::open(&a).unwrap().to_rgb8();
+        assert!(img.get_pixel(10, 88).0[0].abs_diff(43) < 8);
+        assert!(img.get_pixel(340, 88).0[0] > 240);
+        let mtime = std::fs::metadata(&a).unwrap().modified().unwrap();
+        let b = t.thumbnail(&src, ThumbSize::Grid).unwrap();
+        assert_eq!((a.clone(), mtime), (b, std::fs::metadata(&a).unwrap().modified().unwrap()));
+        // A small image isn't blown up.
+        let small = dir.join("small.jpg");
+        image::RgbImage::new(64, 32).save(&small).unwrap();
+        assert_eq!(jpeg_size(&t.thumbnail(&small, ThumbSize::Preview).unwrap()), (64, 32));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Generate a test file with ffmpeg; false (skip) when there's none.
+    fn ffmpeg_make(t: &Thumbnailer, args: &[&str], out: &Path) -> bool {
+        let Ok(mut cmd) = t.tools.ffmpeg() else {
+            eprintln!("skipping: no ffmpeg");
+            return false;
+        };
+        cmd.arg("-y").args(args).arg(out);
+        tools::run(cmd, Duration::from_secs(30)).unwrap();
+        true
+    }
+
+    #[test]
+    fn ffmpeg_routes() {
+        let dir = temp("ff");
+        let t = thumbnailer(&dir);
+        let exr = dir.join("plate.1001.exr");
+        if !ffmpeg_make(
+            &t,
+            &["-f", "lavfi", "-i", "color=c=0x808080:s=1024x512", "-frames:v", "1", "-pix_fmt", "gbrpf32le"],
+            &exr,
+        ) {
+            return;
+        }
+        let dpx = dir.join("scan.0001.dpx");
+        ffmpeg_make(
+            &t,
+            &["-f", "lavfi", "-i", "testsrc2=s=800x600", "-frames:v", "1", "-pix_fmt", "gbrp10le"],
+            &dpx,
+        );
+        let mp4 = dir.join("ref.mp4");
+        ffmpeg_make(&t, &["-f", "lavfi", "-i", "testsrc2=s=640x360:d=2:r=24", "-pix_fmt", "yuv420p"], &mp4);
+
+        // Whatever float ffmpeg stored for the grey, the thumbnail must hold
+        // its sRGB encoding.
+        let thumb = t.thumbnail(&exr, ThumbSize::Grid).unwrap();
+        assert_eq!(jpeg_size(&thumb), (352, 176));
+        let v = image::open(&thumb).unwrap().to_rgb8().get_pixel(100, 100).0[0];
+        let stored = {
+            let out = tools::run(
+                t.ffmpeg_args(&exr, 4, None, &[], "gbrpf32le", "pfm").unwrap(),
+                Duration::from_secs(30),
+            )
+            .unwrap();
+            let p = Pnm::parse(&out).unwrap();
+            f32::from_le_bytes(out[p.offset..p.offset + 4].try_into().unwrap())
+        };
+        assert!(v.abs_diff(srgb_encode(stored)) <= 2, "{v} vs {stored}");
+
+        assert_eq!(jpeg_size(&t.thumbnail(&dpx, ThumbSize::Grid).unwrap()), (352, 264));
+        assert_eq!(jpeg_size(&t.thumbnail(&mp4, ThumbSize::Preview).unwrap()), (640, 360));
+
+        let Format::Exr(info) = t.meta(&exr).format else { panic!("exr meta") };
+        assert_eq!(meta::box_size(info.parts[0].data_window), (1024, 512));
+        let Format::Dpx(d) = t.meta(&dpx).format else { panic!("dpx meta") };
+        assert_eq!((d.width, d.height, d.elements[0].bits), (800, 600, 10));
+        let Format::Video(v) = t.meta(&mp4).format else { panic!("video meta") };
+        assert!((v.duration.unwrap() - 2.0).abs() < 0.1);
+        assert_eq!(v.video.unwrap().codec, "h264");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn layered_exr_picks_a_layer() {
+        let dir = temp("layers");
+        let t = thumbnailer(&dir);
+        // A header-only stand-in is enough: exr_layer only reads metadata.
+        let src = dir.join("multi.exr");
+        let mut b = vec![0x76, 0x2f, 0x31, 0x01, 2, 0, 0, 0];
+        let mut chl = Vec::new();
+        for n in ["beauty.B", "beauty.G", "beauty.R", "depth.Z", "diffuse.B", "diffuse.G", "diffuse.R"] {
+            chl.extend(n.as_bytes());
+            chl.push(0);
+            chl.extend(1i32.to_le_bytes());
+            chl.extend([0u8; 4]);
+            chl.extend(1i32.to_le_bytes());
+            chl.extend(1i32.to_le_bytes());
+        }
+        chl.push(0);
+        b.extend(b"channels\0chlist\0");
+        b.extend((chl.len() as i32).to_le_bytes());
+        b.extend(chl);
+        b.push(0);
+        std::fs::write(&src, b).unwrap();
+        assert_eq!(t.exr_layer(&src).as_deref(), Some("beauty"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -3,6 +3,25 @@
 
 export const thousands = (n) => Number(n).toLocaleString('en-US');
 
+/** 10.5 MB: binary units, as file managers show them. */
+export function bytesText(n) {
+  const units = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+  let v = Number(n);
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  return u === 0 ? `${thousands(v)} bytes` : `${v.toFixed(v < 10 ? 1 : 0)} ${units[u]}`;
+}
+
+/** 2026-12-09 16:47: sortable, and the same everywhere. */
+export function dateText(ms) {
+  const d = new Date(ms);
+  const p = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 /** `EXR`, or `Folder`: the type tag on cells and in the list. */
 export const typeText = (item) => (item.kind === 'dir' ? 'Folder' : (item.ext || '').toUpperCase());
 

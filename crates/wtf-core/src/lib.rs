@@ -1,14 +1,25 @@
-//! WTF core: listing, sequence grouping and background work, independent of
-//! any GUI toolkit so it can later be shared with FUK or a CLI.
+//! WTF core: listing, sequence grouping, metadata, thumbnails and the
+//! background work behind them, independent of any GUI toolkit so it can
+//! later be shared with FUK or a CLI.
 
+pub mod config;
 pub mod engine;
 pub mod group;
 pub mod item;
+pub mod meta;
+pub mod paths;
 pub mod places;
 pub mod seq;
+pub mod storage;
+pub mod thumbs;
+pub mod tools;
 
-pub use engine::{Core, Event, RequestId};
+pub use config::Config;
+pub use engine::{Core, Event, Events, Opened, RequestId, Settings, ThumbJob};
 pub use group::{Grouper, ListingStats};
 pub use item::{Item, ItemKind, MediaClass, Sequence, compare_items};
+pub use meta::{Format, Meta};
 pub use places::{Place, PlaceKind};
 pub use seq::PatternStyle;
+pub use storage::Storage;
+pub use thumbs::ThumbSize;
