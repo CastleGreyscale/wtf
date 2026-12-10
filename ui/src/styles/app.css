@@ -1,0 +1,287 @@
+/* WTF layout and components. Tokens: variables.css; base: cuss/base.css. */
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body { background: var(--color-background); overflow: hidden; user-select: none; }
+
+.mono { font-family: var(--font-mono); font-size: var(--font-size-sm); }
+.warn { color: var(--color-error-400); }
+.dim { color: var(--color-text-muted); }
+
+.wtf-app {
+  display: grid;
+  grid-template-rows: var(--header-h) 1fr var(--footer-h);
+  height: 100%;
+}
+
+/* ── Header ─────────────────────────────────────────────────────────── */
+
+.wtf-header {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: 0 var(--spacing-sm);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.wtf-btn-group { display: flex; }
+.wtf-btn-group .wtf-icon-btn { border-radius: 0; }
+.wtf-btn-group .wtf-icon-btn:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+.wtf-btn-group .wtf-icon-btn:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.wtf-btn-group .wtf-icon-btn + .wtf-icon-btn { border-left-width: 0; }
+
+.wtf-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 24px;
+  padding: 0;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.wtf-icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.wtf-icon-btn:disabled { opacity: 0.4; cursor: default; }
+.wtf-icon-btn.active { color: var(--color-accent); background: var(--color-accent-dim); }
+.wtf-icon-btn.sm { width: 22px; height: 20px; background: transparent; border-color: transparent; }
+.wtf-icon-btn.sm:hover { border-color: var(--color-border-light); }
+
+.wtf-path {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs-sm);
+  height: 24px;
+  padding: 0 var(--spacing-sm);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+}
+.wtf-path:focus-within { border-color: var(--color-accent-strong); }
+.wtf-path-icon { color: var(--color-text-muted); flex: none; }
+.wtf-path input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  user-select: text;
+}
+
+/* ── Body: sidebar | content | detail ───────────────────────────────── */
+
+.wtf-body {
+  display: grid;
+  grid-template-columns: var(--sidebar-w) 1fr var(--detail-w);
+  min-height: 0;
+}
+
+.wtf-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2xs);
+  padding: var(--spacing-sm) var(--spacing-xs-sm);
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-border);
+  overflow-y: auto;
+}
+.wtf-place {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  height: 26px;
+  padding: 0 var(--spacing-sm);
+  background: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+}
+.wtf-place svg { color: var(--color-text-secondary); flex: none; }
+.wtf-place span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtf-place:hover { background: var(--color-surface-hover); }
+.wtf-place.active { background: var(--color-accent-dim); }
+.wtf-place.active svg { color: var(--color-accent); }
+
+.wtf-main { position: relative; min-width: 0; min-height: 0; outline: none; }
+.wtf-content { position: absolute; inset: 0; overflow: auto; background: var(--color-well); }
+
+/* Grid */
+.wtf-grid-row { position: absolute; top: 0; left: 0; right: 0; display: grid; justify-items: center; }
+.wtf-cell {
+  width: 184px;
+  height: 156px;
+  margin: 4px;
+  padding: var(--spacing-sm);
+  border-radius: var(--radius-lg);
+  cursor: default;
+}
+.wtf-cell:hover { background: rgba(255, 255, 255, 0.04); }
+.wtf-cell.selected { background: var(--color-accent-dim); }
+.wtf-thumb {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 168px;
+  height: 95px;
+  background: var(--color-image-well);
+  border: 1px solid var(--color-image-well-border);
+  border-radius: var(--radius-lg);
+}
+.wtf-cell.selected .wtf-thumb { border-color: var(--color-accent-strong); }
+.wtf-thumb-icon { color: var(--color-gray-500); }
+.wtf-cell.dir .wtf-thumb { background: var(--color-gray-850); border-color: var(--color-gray-800); }
+.dir .wtf-thumb-icon, .dir .wtf-row-icon { color: var(--color-accent); }
+.wtf-badge {
+  position: absolute;
+  top: var(--spacing-xs-sm);
+  right: var(--spacing-xs-sm);
+  padding: 0 var(--spacing-xs-sm);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  background: rgba(0, 0, 0, 0.55);
+  color: var(--color-gray-300);
+}
+.wtf-cell-name {
+  margin-top: var(--spacing-xs-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wtf-cell-sub {
+  margin-top: var(--spacing-2xs);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* List */
+.wtf-list-cols {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) 120px 72px 72px 72px;
+  align-items: center;
+  gap: var(--spacing-md);
+  padding: 0 var(--spacing-md);
+}
+.wtf-list-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 26px;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+.wtf-list-row { position: absolute; top: 0; left: 0; right: 0; height: 24px; cursor: default; }
+.wtf-list-row:hover { background: rgba(255, 255, 255, 0.04); }
+.wtf-list-row.selected { background: var(--color-accent-dim); }
+.wtf-list-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtf-list-name { display: flex; align-items: center; gap: var(--spacing-sm); min-width: 0; }
+.wtf-list-name > span { overflow: hidden; text-overflow: ellipsis; }
+.wtf-row-icon { color: var(--color-gray-400); flex: none; }
+.num { text-align: right; }
+
+/* Detail */
+.wtf-detail {
+  padding: var(--spacing-md);
+  background: var(--color-surface);
+  border-left: 1px solid var(--color-border);
+  overflow-y: auto;
+  user-select: text;
+}
+.wtf-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-sm);
+  height: 186px;
+  margin-bottom: var(--spacing-md);
+  background: var(--color-image-well);
+  border: 1px solid var(--color-image-well-border);
+  border-radius: var(--radius-lg);
+  user-select: none;
+}
+.wtf-detail-title { font-size: var(--font-size-md); font-weight: 600; word-break: break-word; }
+.wtf-detail-kind { margin: var(--spacing-2xs) 0 var(--spacing-md); color: var(--color-accent); }
+.wtf-facts {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: var(--spacing-xs-sm) var(--spacing-md);
+  margin: 0;
+}
+.wtf-facts dt { color: var(--color-text-muted); }
+.wtf-facts dd { margin: 0; min-width: 0; word-break: break-all; }
+.wtf-fact-copy { display: flex; }
+
+/* ── Footer ─────────────────────────────────────────────────────────── */
+
+.wtf-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-md);
+  padding: 0 var(--spacing-lg);
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+  min-width: 0;
+}
+.wtf-brand { color: var(--color-accent); font-weight: 800; letter-spacing: 0.12em; }
+.wtf-status {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wtf-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--color-border-light);
+  border-top-color: var(--color-accent);
+  border-radius: 50%;
+  animation: wtf-spin 0.7s linear infinite;
+}
+@keyframes wtf-spin { to { transform: rotate(360deg); } }
+
+/* ── Toasts ─────────────────────────────────────────────────────────── */
+
+.wtf-toasts {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--footer-h) + var(--spacing-md));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacing-xs-sm);
+  pointer-events: none;
+  z-index: 40;
+}
+.wtf-toast {
+  max-width: 640px;
+  padding: var(--spacing-xs-sm) var(--spacing-md);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
