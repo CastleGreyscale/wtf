@@ -9,6 +9,13 @@ WTF is MIT OR Apache-2.0 (see `LICENSE-MIT`, `LICENSE-APACHE`). It bundles or li
 | [Lucide](https://lucide.dev) via `lucide-react` | ISC | UI icons |
 | [TanStack Virtual](https://tanstack.com/virtual) | MIT | virtualised grid and list |
 | [React](https://react.dev) | MIT | the UI |
+| [image](https://github.com/image-rs/image) and its codecs (png, zune-jpeg, tiff, image-webp, gif) | MIT OR Apache-2.0 (tiff: MIT; zune-jpeg also Zlib) | in-process thumbnails and image headers |
+| [SQLite](https://sqlite.org) via [rusqlite](https://github.com/rusqlite/rusqlite) (bundled) | public domain; rusqlite MIT | the thumbnail and metadata index |
+| [xxhash-rust](https://github.com/DoumanAsh/xxhash-rust) | BSL-1.0 | thumbnail cache keys |
+| [toml](https://github.com/toml-rs/toml), [serde](https://serde.rs), serde_json | MIT OR Apache-2.0 | settings, cached metadata |
+
+ffmpeg and ffprobe aren't bundled or linked: WTF runs whichever copies it
+finds (see the README), as separate programs.
 
 Rust crate dependencies are listed in `Cargo.lock`; `cargo about` or
 `cargo license` prints their licences.

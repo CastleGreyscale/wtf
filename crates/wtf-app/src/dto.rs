@@ -1,15 +1,22 @@
-//! What crosses the IPC boundary. wtf-core stays serde-free; these are the
-//! UI's view of its types, with the display strings worked out here (the
-//! same helpers the core's tests cover) instead of re-implemented in JS.
+//! What crosses the IPC boundary: the UI's view of the core's types, with
+//! the display strings worked out here (next to the tests) instead of
+//! re-implemented in JS.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use wtf_core::engine::ThumbJob;
+use wtf_core::meta::{DpxInfo, ExrInfo, ExrPart, ImageInfo, VideoInfo, box_size, primaries_name};
 use wtf_core::seq::format_gaps;
-use wtf_core::{Event, Item, ItemKind, ListingStats, MediaClass, PatternStyle, Place};
+use wtf_core::thumbs::route;
+use wtf_core::{
+    Event, Format, Item, ItemKind, ListingStats, MediaClass, Meta, PatternStyle, Place, Storage, ThumbSize,
+};
 
 /// Gaps listed before "…": enough for the detail panel, short for a tooltip.
 const GAPS_SHOWN: usize = 12;
+/// EXR layers listed before "… N more".
+const LAYERS_SHOWN: usize = 24;
 
 pub fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
@@ -26,6 +33,9 @@ pub struct ItemDto {
     ext: Option<String>,
     /// "image" | "video" | "audio" | "scene" | "other"
     media: &'static str,
+    /// The file a thumbnail is drawn from (a sequence's middle frame); None
+    /// when this type gets no preview.
+    thumb: Option<String>,
     seq: Option<SeqDto>,
 }
 
@@ -60,11 +70,13 @@ impl From<Item> for ItemDto {
         };
         let ext = item.ext().map(str::to_owned);
         let range = item.range_text();
-        let (kind, seq) = match &item.kind {
-            ItemKind::Dir => ("dir", None),
-            ItemKind::File => ("file", None),
+        let previewable = ext.as_deref().and_then(route).is_some();
+        let (kind, thumb, seq) = match &item.kind {
+            ItemKind::Dir => ("dir", None, None),
+            ItemKind::File => ("file", previewable.then(|| path_str(&item.path)), None),
             ItemKind::Sequence(s) => (
                 "seq",
+                previewable.then(|| path_str(&s.middle_path())),
                 Some(SeqDto {
                     range: range.unwrap_or_default(),
                     count: s.count,
@@ -84,7 +96,16 @@ impl From<Item> for ItemDto {
                 }),
             ),
         };
-        ItemDto { name: item.name, path: path_str(&item.path), kind, hidden: item.hidden, ext, media, seq }
+        ItemDto {
+            name: item.name,
+            path: path_str(&item.path),
+            kind,
+            hidden: item.hidden,
+            ext,
+            media,
+            thumb,
+            seq,
+        }
     }
 }
 
@@ -112,6 +133,331 @@ impl From<ListingStats> for StatsDto {
     }
 }
 
+/// One fact row in the detail panel. `v` may hold newlines (EXR layers).
+#[derive(Serialize, Debug, PartialEq)]
+pub struct FactDto {
+    k: String,
+    v: String,
+}
+
+fn fact(k: &str, v: impl Into<String>) -> FactDto {
+    FactDto { k: k.to_owned(), v: v.into() }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetaDto {
+    /// The file these facts are about (a sequence's first frame).
+    path: String,
+    /// "OpenEXR", "DPX V2.0", "QuickTime / MOV"... empty when unknown.
+    heading: String,
+    facts: Vec<FactDto>,
+    size: u64,
+    modified_ms: Option<i64>,
+    error: Option<String>,
+}
+
+impl MetaDto {
+    pub fn new(path: &Path, m: Meta) -> MetaDto {
+        let (heading, facts) = match &m.format {
+            Format::Exr(e) => exr_facts(e),
+            Format::Dpx(d) => dpx_facts(d),
+            Format::Image(i) => image_facts(i),
+            Format::Video(v) => video_facts(v),
+            Format::Unknown => (String::new(), Vec::new()),
+        };
+        MetaDto {
+            path: path_str(path),
+            heading,
+            facts,
+            size: m.size,
+            modified_ms: m.modified_ms,
+            error: m.error,
+        }
+    }
+}
+
+fn wxh((w, h): (u32, u32)) -> String {
+    format!("{w} × {h}")
+}
+
+fn fps_text(fps: f64) -> String {
+    if (fps - fps.round()).abs() < 0.001 { format!("{}", fps.round()) } else { format!("{fps:.3}") }
+}
+
+fn exr_facts(e: &ExrInfo) -> (String, Vec<FactDto>) {
+    let mut heading = "OpenEXR".to_owned();
+    if e.multipart {
+        heading += &format!(" · {} parts", e.parts.len());
+    }
+    if e.deep {
+        heading += " · deep";
+    }
+    let mut f = Vec::new();
+    let Some(p) = e.parts.first() else { return (heading, f) };
+    f.push(fact("Resolution", wxh(box_size(p.display_window))));
+    if p.data_window != p.display_window {
+        let [x0, y0, ..] = p.data_window;
+        f.push(fact("Data window", format!("{} at {x0}, {y0}", wxh(box_size(p.data_window)))));
+    }
+    if let Some(a) = p.pixel_aspect.filter(|a| (a - 1.0).abs() > 1e-4) {
+        f.push(fact("Pixel aspect", format!("{a}")));
+    }
+    if !p.channels.is_empty() {
+        f.push(fact(if layers(p).len() > 1 { "Layers" } else { "Channels" }, layer_text(p)));
+        f.push(fact("Pixel type", pixel_types(p)));
+    }
+    let mut comp = p.compression.clone();
+    if let Some(l) = p.dwa_level.filter(|_| comp.starts_with("DWA")) {
+        comp += &format!(" · level {l}");
+    }
+    f.push(fact("Compression", comp));
+    if let Some((w, h)) = p.tiles {
+        f.push(fact("Storage", if w > 0 { format!("Tiled {w} × {h}") } else { "Tiled".into() }));
+    }
+    f.push(fact(
+        "Primaries",
+        match &p.chromaticities {
+            Some(c) => primaries_name(c).map_or_else(|| "Custom".into(), str::to_owned),
+            None => "Not set (Rec.709 by default)".into(),
+        },
+    ));
+    if let Some(fps) = p.fps {
+        f.push(fact("Frame rate", fps_text(fps)));
+    }
+    if let Some(tc) = &p.timecode {
+        f.push(fact("Timecode", tc.clone()));
+    }
+    if !p.views.is_empty() {
+        f.push(fact("Views", p.views.join(", ")));
+    }
+    if e.multipart {
+        let names: Vec<String> = e
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| p.name.clone().unwrap_or_else(|| format!("part {i}")))
+            .collect();
+        f.push(fact("Parts", names.join(", ")));
+    }
+    for (k, v) in &p.notes {
+        let label = match k.as_str() {
+            "capDate" => "Captured".to_owned(),
+            other => {
+                let mut c = other.chars();
+                c.next().map_or_else(String::new, |first| first.to_uppercase().chain(c).collect())
+            }
+        };
+        f.push(fact(&label, v.clone()));
+    }
+    (heading, f)
+}
+
+/// Channels grouped by layer, base layer first: [("", [R, G, B, A]), ("depth", [Z])].
+fn layers(p: &ExrPart) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for c in &p.channels {
+        let (layer, ch) = c.name.rsplit_once('.').map_or(("", c.name.as_str()), |(l, ch)| (l, ch));
+        match out.iter_mut().find(|(l, _)| l == layer) {
+            Some((_, chs)) => chs.push(ch.to_owned()),
+            None => out.push((layer.to_owned(), vec![ch.to_owned()])),
+        }
+    }
+    // EXR stores channels alphabetically (A B G R); show them the way
+    // artists say them.
+    let rank = |c: &str| ["R", "G", "B", "A"].iter().position(|x| x.eq_ignore_ascii_case(c)).unwrap_or(4);
+    for (_, chs) in &mut out {
+        chs.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
+    }
+    out.sort_by_key(|(l, _)| !l.is_empty());
+    out
+}
+
+fn layer_text(p: &ExrPart) -> String {
+    let all = layers(p);
+    let mut lines: Vec<String> = all
+        .iter()
+        .take(LAYERS_SHOWN)
+        .map(|(l, chs)| if l.is_empty() { chs.join(" ") } else { format!("{l}: {}", chs.join(" ")) })
+        .collect();
+    if all.len() > LAYERS_SHOWN {
+        lines.push(format!("… {} more", all.len() - LAYERS_SHOWN));
+    }
+    lines.join("\n")
+}
+
+fn pixel_types(p: &ExrPart) -> String {
+    let mut kinds: Vec<(&str, usize)> = Vec::new();
+    for c in &p.channels {
+        match kinds.iter_mut().find(|(k, _)| *k == c.pixel) {
+            Some((_, n)) => *n += 1,
+            None => kinds.push((&c.pixel, 1)),
+        }
+    }
+    match kinds.as_slice() {
+        [(k, _)] => (*k).to_owned(),
+        many => many.iter().map(|(k, n)| format!("{k} ×{n}")).collect::<Vec<_>>().join(", "),
+    }
+}
+
+fn dpx_facts(d: &DpxInfo) -> (String, Vec<FactDto>) {
+    let heading = if d.version.is_empty() { "DPX".to_owned() } else { format!("DPX {}", d.version) };
+    let mut f = vec![fact("Resolution", wxh((d.width, d.height)))];
+    if let Some(e) = d.elements.first() {
+        let mut px = format!("{} · {}-bit", e.descriptor, e.bits);
+        if e.rle {
+            px += " · RLE";
+        }
+        f.push(fact("Pixels", px));
+        f.push(fact("Transfer", e.transfer.clone()));
+        f.push(fact("Colorimetric", e.colorimetric.clone()));
+    }
+    if d.elements.len() > 1 {
+        f.push(fact("Elements", d.elements.len().to_string()));
+    }
+    f.push(fact("Byte order", if d.big_endian { "Big-endian" } else { "Little-endian" }));
+    if let Some(fps) = d.fps {
+        f.push(fact("Frame rate", fps_text(f64::from(fps))));
+    }
+    for (k, v) in [
+        ("Timecode", &d.timecode),
+        ("Creator", &d.creator),
+        ("Project", &d.project),
+        ("Input device", &d.input_device),
+    ] {
+        if let Some(v) = v {
+            f.push(fact(k, v.clone()));
+        }
+    }
+    (heading, f)
+}
+
+fn image_facts(i: &ImageInfo) -> (String, Vec<FactDto>) {
+    let mut f = vec![fact("Resolution", wxh((i.width, i.height)))];
+    if !i.color.is_empty() {
+        f.push(fact("Colour", i.color.clone()));
+    }
+    (i.format.clone(), f)
+}
+
+fn duration_text(s: f64) -> String {
+    let total = s.max(0.0);
+    let (h, m) = ((total / 3600.0) as u64, ((total % 3600.0) / 60.0) as u64);
+    format!("{h:02}:{m:02}:{:05.2}", total % 60.0)
+}
+
+fn video_facts(v: &VideoInfo) -> (String, Vec<FactDto>) {
+    let mut f = Vec::new();
+    if let Some(s) = &v.video {
+        f.push(fact(
+            "Codec",
+            s.profile.as_ref().map_or_else(|| s.codec.clone(), |p| format!("{} · {p}", s.codec)),
+        ));
+        f.push(fact("Resolution", wxh((s.width, s.height))));
+        if let Some(fps) = s.fps {
+            f.push(fact("Frame rate", fps_text(fps)));
+        }
+    }
+    if let Some(d) = v.duration {
+        let frames = v.video.as_ref().and_then(|s| s.frames);
+        f.push(fact(
+            "Duration",
+            frames.map_or_else(|| duration_text(d), |n| format!("{} · {n} frames", duration_text(d))),
+        ));
+    }
+    if let Some(s) = &v.video {
+        if let Some(p) = &s.pix_fmt {
+            f.push(fact("Pixel format", p.clone()));
+        }
+        if let Some(c) = &s.color {
+            f.push(fact("Colour", c.clone()));
+        }
+    }
+    if let Some(tc) = &v.timecode {
+        f.push(fact("Timecode", tc.clone()));
+    }
+    if let Some(b) = v.bit_rate {
+        f.push(fact("Bit rate", format!("{:.1} Mb/s", b as f64 / 1e6)));
+    }
+    let audio: Vec<String> = v
+        .audio
+        .iter()
+        .map(|a| {
+            let mut parts = vec![a.codec.clone()];
+            if let Some(r) = a.sample_rate {
+                parts.push(format!("{} kHz", f64::from(r) / 1000.0));
+            }
+            if let Some(l) = &a.layout {
+                parts.push(l.clone());
+            } else if let Some(c) = a.channels {
+                parts.push(format!("{c} ch"));
+            }
+            parts.join(" · ")
+        })
+        .collect();
+    if !audio.is_empty() {
+        f.push(fact("Audio", audio.join("\n")));
+    }
+    (v.container.clone(), f)
+}
+
+/// The open folder's storage, for the header and footer.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageDto {
+    remote: bool,
+    fs: Option<String>,
+    /// "Local" | "Server · NFS · read-only"
+    label: String,
+}
+
+impl From<&Storage> for StorageDto {
+    fn from(s: &Storage) -> Self {
+        match s {
+            Storage::Local => StorageDto { remote: false, fs: None, label: "Local".into() },
+            Storage::Remote { fs } => {
+                let name = if fs.starts_with("nfs") {
+                    "NFS"
+                } else if fs == "cifs" || fs.starts_with("smb") {
+                    "SMB"
+                } else if fs == "autofs" {
+                    "automount"
+                } else {
+                    fs.strip_prefix("fuse.").unwrap_or(fs)
+                };
+                StorageDto {
+                    remote: true,
+                    fs: Some(fs.clone()),
+                    label: format!("Server · {name} · read-only"),
+                }
+            }
+        }
+    }
+}
+
+/// A thumbnail the UI asks for.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobDto {
+    slot: usize,
+    source: String,
+    #[serde(default)]
+    force: bool,
+}
+
+impl From<JobDto> for ThumbJob {
+    fn from(j: JobDto) -> Self {
+        ThumbJob { slot: j.slot, source: PathBuf::from(j.source), force: j.force }
+    }
+}
+
+fn size_name(s: ThumbSize) -> &'static str {
+    match s {
+        ThumbSize::Grid => "grid",
+        ThumbSize::Preview => "preview",
+    }
+}
+
 /// One listing's events, sent down the Channel the UI passed to `open_dir`.
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -135,12 +481,40 @@ pub enum UiEvent {
         dir: String,
         error: String,
     },
+    Meta {
+        req: u64,
+        slot: usize,
+        meta: MetaDto,
+    },
+    /// `size` is "grid" | "preview"; `file` is a JPEG in the cache folder.
+    Thumb {
+        req: u64,
+        slot: usize,
+        size: &'static str,
+        source: String,
+        file: String,
+    },
+    ThumbFailed {
+        req: u64,
+        slot: usize,
+        size: &'static str,
+        source: String,
+        reason: String,
+    },
+    ThumbSkipped {
+        req: u64,
+        slot: usize,
+        size: &'static str,
+        source: String,
+        reason: String,
+    },
 }
 
 impl UiEvent {
     /// None for events the UI has no use for.
     pub fn from_core(ev: Event) -> Option<UiEvent> {
         Some(match ev {
+            // open_dir's reply already carried the folder and its storage.
             Event::Listing { .. } => return None,
             Event::Batch { req, start, added, updated } => UiEvent::Batch {
                 req,
@@ -152,6 +526,22 @@ impl UiEvent {
                 UiEvent::Done { req, stats: stats.into(), elapsed_ms: elapsed.as_secs_f64() * 1000.0, errors }
             }
             Event::ListingFailed { req, dir, error } => UiEvent::Failed { req, dir: path_str(&dir), error },
+            Event::Meta { req, slot, path, meta } => {
+                UiEvent::Meta { req, slot, meta: MetaDto::new(&path, *meta) }
+            }
+            Event::Thumb { req, slot, size, source, file } => UiEvent::Thumb {
+                req,
+                slot,
+                size: size_name(size),
+                source: path_str(&source),
+                file: path_str(&file),
+            },
+            Event::ThumbFailed { req, slot, size, source, reason } => {
+                UiEvent::ThumbFailed { req, slot, size: size_name(size), source: path_str(&source), reason }
+            }
+            Event::ThumbSkipped { req, slot, size, source, reason } => {
+                UiEvent::ThumbSkipped { req, slot, size: size_name(size), source: path_str(&source), reason }
+            }
         })
     }
 }
@@ -178,28 +568,50 @@ pub struct Opened {
     pub dir: String,
     pub name: String,
     pub parent: Option<String>,
+    pub storage: StorageDto,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
-    use wtf_core::Core;
+    use wtf_core::engine::Settings;
+    use wtf_core::meta::{DpxElement, ExrChannel};
+    use wtf_core::{Config, Core, Events};
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wtf-dto-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn core(root: &Path) -> (Core, Events) {
+        Core::start_with(Settings {
+            cache_dir: root.join(".cache"),
+            config: Config::default(),
+            tools: wtf_core::tools::Tools::default(),
+        })
+    }
 
     /// A real listing through the core, as the UI receives it: the field
     /// names and shapes ui/src relies on.
     #[test]
     fn listing_reaches_the_ui_in_its_shape() {
-        let dir = std::env::temp_dir().join(format!("wtf-dto-{}", std::process::id()));
+        let root = temp("listing");
+        let dir = root.join("shots");
         std::fs::create_dir_all(dir.join("plates")).unwrap();
         for f in [1001, 1002, 1004, 1005] {
             std::fs::write(dir.join(format!("sh010.{f:04}.exr")), b"").unwrap();
         }
         std::fs::write(dir.join("notes.txt"), b"").unwrap();
         std::fs::write(dir.join(".hidden"), b"").unwrap();
+        image::RgbImage::new(8, 8).save(dir.join("still.png")).unwrap();
 
-        let (core, mut events) = Core::start();
-        let req = core.open_dir(&dir);
+        let (core, mut events) = core(&root);
+        let opened = core.open_dir(&dir);
+        assert_eq!(serde_json::to_value(StorageDto::from(&opened.storage)).unwrap()["remote"], false);
+        let req = opened.req;
         let mut items: Vec<Value> = Vec::new();
         let done = loop {
             let ev = events.blocking_recv().expect("core alive");
@@ -218,21 +630,27 @@ mod tests {
                 other => panic!("unexpected {other}: {v}"),
             }
         };
-        std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(done["stats"]["sequences"], 1);
         assert!(done["elapsedMs"].is_number());
         let by_name = |n: &str| items.iter().find(|i| i["name"] == n).unwrap_or_else(|| panic!("{n}"));
+        let slot_of = |n: &str| items.iter().position(|i| i["name"] == n).unwrap();
         assert_eq!(by_name("plates")["kind"], "dir");
+        assert_eq!(by_name("plates")["thumb"], Value::Null);
         assert_eq!(by_name(".hidden")["hidden"], true);
         let notes = by_name("notes.txt");
         assert_eq!(
             (notes["kind"].as_str(), notes["ext"].as_str(), notes["media"].as_str()),
             (Some("file"), Some("txt"), Some("other"))
         );
+        assert_eq!(notes["thumb"], Value::Null);
         let seq = by_name("sh010.####.exr");
         assert_eq!(seq["kind"], "seq");
         assert_eq!(seq["media"], "image");
+        // Thumbnails come from the middle frame on disk; metadata from
+        // `path`, the first.
+        assert!(seq["thumb"].as_str().unwrap().ends_with("sh010.1004.exr"));
+        assert!(seq["path"].as_str().unwrap().ends_with("sh010.1001.exr"));
         let s = &seq["seq"];
         assert_eq!(
             (s["count"].clone(), s["span"].clone(), s["missing"].clone(), s["padding"].clone()),
@@ -241,5 +659,101 @@ mod tests {
         assert_eq!(s["gaps"], "1003");
         assert_eq!(s["patterns"][1]["name"], "sh010.%04d.exr");
         assert!(s["patterns"][2]["full"].as_str().unwrap().ends_with("sh010.$F4.exr"));
+
+        // Inspect the PNG: metadata, then its preview, as the UI gets them.
+        let png = by_name("still.png");
+        let (slot, path) = (slot_of("still.png"), PathBuf::from(png["path"].as_str().unwrap()));
+        core.inspect(req, slot, path.clone(), Some(ThumbJob { slot, source: path, force: false }));
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            let v =
+                serde_json::to_value(UiEvent::from_core(events.blocking_recv().unwrap()).unwrap()).unwrap();
+            assert_eq!((v["req"].as_u64(), v["slot"].as_u64()), (Some(req), Some(slot as u64)));
+            got.push(v);
+        }
+        let meta = got.iter().find(|v| v["type"] == "meta").expect("meta event");
+        assert_eq!(meta["meta"]["heading"], "PNG");
+        assert_eq!(meta["meta"]["facts"][0], json!({"k": "Resolution", "v": "8 × 8"}));
+        assert!(meta["meta"]["modifiedMs"].is_number());
+        let thumb = got.iter().find(|v| v["type"] == "thumb").expect("thumb event");
+        assert_eq!(thumb["size"], "preview");
+        assert!(thumb["file"].as_str().unwrap().ends_with(".jpg"));
+        assert!(Path::new(thumb["file"].as_str().unwrap()).starts_with(core.cache_dir()));
+        drop(core);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn facts(f: &[FactDto]) -> Vec<(&str, &str)> {
+        f.iter().map(|f| (f.k.as_str(), f.v.as_str())).collect()
+    }
+
+    #[test]
+    fn exr_facts_read_like_a_compositor() {
+        let ch = |n: &str, p: &str| ExrChannel { name: n.into(), pixel: p.into() };
+        let part = ExrPart {
+            data_window: [-64, -36, 1983, 1115],
+            display_window: [0, 0, 1919, 1079],
+            compression: "DWAA".into(),
+            dwa_level: Some(45.0),
+            channels: vec![
+                ch("A", "half"),
+                ch("B", "half"),
+                ch("G", "half"),
+                ch("R", "half"),
+                ch("depth.Z", "float"),
+                ch("diffuse.B", "half"),
+                ch("diffuse.G", "half"),
+                ch("diffuse.R", "half"),
+            ],
+            chromaticities: Some([0.713, 0.293, 0.165, 0.830, 0.128, 0.044, 0.32168, 0.33767]),
+            fps: Some(24.0),
+            notes: vec![("capDate".into(), "2026:12:01 10:00:00".into())],
+            ..ExrPart::default()
+        };
+        let (heading, f) = exr_facts(&ExrInfo { multipart: false, deep: false, parts: vec![part] });
+        assert_eq!(heading, "OpenEXR");
+        assert_eq!(
+            facts(&f),
+            [
+                ("Resolution", "1920 × 1080"),
+                ("Data window", "2048 × 1152 at -64, -36"),
+                ("Layers", "R G B A\ndepth: Z\ndiffuse: R G B"),
+                ("Pixel type", "half ×7, float ×1"),
+                ("Compression", "DWAA · level 45"),
+                ("Primaries", "ACES AP1"),
+                ("Frame rate", "24"),
+                ("Captured", "2026:12:01 10:00:00"),
+            ]
+        );
+    }
+
+    #[test]
+    fn dpx_and_storage_labels() {
+        let d = DpxInfo {
+            big_endian: true,
+            version: "V2.0".into(),
+            width: 4096,
+            height: 2160,
+            elements: vec![DpxElement {
+                descriptor: "RGB".into(),
+                transfer: "Logarithmic".into(),
+                colorimetric: "Printing density".into(),
+                bits: 10,
+                packing: 1,
+                rle: false,
+            }],
+            fps: Some(23.976),
+            timecode: Some("01:00:00:00".into()),
+            ..DpxInfo::default()
+        };
+        let (heading, f) = dpx_facts(&d);
+        assert_eq!(heading, "DPX V2.0");
+        assert_eq!(f[1], fact("Pixels", "RGB · 10-bit"));
+        assert!(facts(&f).contains(&("Frame rate", "23.976")));
+        let label = |fs: &str| StorageDto::from(&Storage::Remote { fs: fs.into() }).label;
+        assert_eq!(label("nfs4"), "Server · NFS · read-only");
+        assert_eq!(label("cifs"), "Server · SMB · read-only");
+        assert_eq!(label("fuse.sshfs"), "Server · sshfs · read-only");
+        assert_eq!(duration_text(3723.5), "01:02:03.50");
     }
 }

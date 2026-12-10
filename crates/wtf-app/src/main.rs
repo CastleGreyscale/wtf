@@ -2,18 +2,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 //! The Tauri shell: the UI calls commands, and a listing streams back over
-//! the Channel it passed in. All state and work live in wtf-core.
+//! the Channel it passed in, followed by the metadata and thumbnails the UI
+//! asks for while it's open. All state and work live in wtf-core.
 
 mod dto;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{Manager, State};
 use wtf_core::{Core, RequestId, places};
 
-use dto::{Opened, PlaceDto, UiEvent, path_str};
+use dto::{JobDto, Opened, PlaceDto, UiEvent, path_str};
 
 /// The listing the UI is looking at. Events for any other request are from a
 /// folder it has left, and are dropped here rather than sent.
@@ -35,22 +36,45 @@ fn places() -> Vec<PlaceDto> {
     places::places().into_iter().map(PlaceDto::from).collect()
 }
 
-/// List `path`, superseding whatever was being listed.
+/// List `path`, superseding whatever was being listed. Async so the stat
+/// (and the storage check, which can wake an automount) stays off the UI
+/// thread.
 #[tauri::command]
-fn open_dir(path: String, on_event: Channel<UiEvent>, app: State<'_, App>) -> Result<Opened, String> {
+async fn open_dir(path: String, on_event: Channel<UiEvent>, app: State<'_, App>) -> Result<Opened, String> {
     let dir = std::path::absolute(&path).map_err(|e| format!("{path}: {e}"))?;
     if !dir.is_dir() {
         return Err(format!("Not a folder: {}", dir.display()));
     }
+    // Held across open_dir so the forwarder can't see the new request's
+    // first events before the sink points at its channel.
     let mut sink = app.sink.lock().expect("sink lock");
-    let req = app.core.open_dir(&dir);
-    *sink = Some((req, on_event));
+    let opened = app.core.open_dir(&dir);
+    *sink = Some((opened.req, on_event));
     Ok(Opened {
-        req,
+        req: opened.req,
         name: dir.file_name().map_or_else(|| path_str(&dir), |n| n.to_string_lossy().into_owned()),
         parent: dir.parent().map(path_str),
         dir: path_str(&dir),
+        storage: (&opened.storage).into(),
     })
+}
+
+/// Grid thumbnails for what's on screen and just off it, replacing the
+/// last request's. Results arrive on the listing's Channel.
+#[tauri::command]
+fn want_thumbs(req: RequestId, visible: Vec<JobDto>, prefetch: Vec<JobDto>, app: State<'_, App>) {
+    app.core.want(
+        req,
+        visible.into_iter().map(Into::into).collect(),
+        prefetch.into_iter().map(Into::into).collect(),
+    );
+}
+
+/// Metadata for the selection (`path`: a sequence's first frame) and its
+/// large preview, ahead of the grid's thumbnails.
+#[tauri::command]
+fn inspect(req: RequestId, slot: usize, path: String, preview: Option<JobDto>, app: State<'_, App>) {
+    app.core.inspect(req, slot, PathBuf::from(path), preview.map(Into::into));
 }
 
 /// The folder a typed path means: itself, or a file's parent folder.
@@ -103,10 +127,25 @@ fn main() {
         }
     });
 
+    let cache_dir = core.cache_dir().to_path_buf();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .setup(move |app| {
+            // The webview may load images from the thumbnail cache and
+            // nowhere else on disk.
+            app.asset_protocol_scope().allow_directory(&cache_dir, true)?;
+            Ok(())
+        })
         .manage(App { core, sink, start_dir: start_dir_from_args() })
-        .invoke_handler(tauri::generate_handler![start_dir, places, open_dir, resolve_path, open_default])
+        .invoke_handler(tauri::generate_handler![
+            start_dir,
+            places,
+            open_dir,
+            want_thumbs,
+            inspect,
+            resolve_path,
+            open_default
+        ])
         .run(tauri::generate_context!())
         .expect("error while running WTF");
 }

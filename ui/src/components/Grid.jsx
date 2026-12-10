@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { TriangleAlert } from 'lucide-react';
 import ItemIcon from './ItemIcon.jsx';
+import * as api from '../api.js';
+import { current } from '../useListing.js';
 import { thousands, typeText } from '../format.js';
 
 // Cell box (CSS .wtf-cell): a 176x99 well, 16:9 since most of what we browse
@@ -9,6 +12,9 @@ import { thousands, typeText } from '../format.js';
 export const CELL_W = 192;
 const CELL_H = 164;
 const PAD = 12;
+// Scrolling settles before thumbnails are asked for: a fling across 50k
+// items shouldn't queue every row it passed.
+const WANT_MS = 60;
 
 function useWidth(ref) {
   const [w, setW] = useState(0);
@@ -36,7 +42,29 @@ function Sub({ item }) {
   );
 }
 
-export default function Grid({ items, slots, selected, onSelect, onActivate, onColumns, scrollTo }) {
+function Thumb({ item, thumb, onForce }) {
+  const tag = item.kind === 'seq' ? 'SEQ' : item.kind === 'file' ? typeText(item) : '';
+  return (
+    <div className="wtf-thumb">
+      {thumb?.state === 'ok'
+        ? <img className="wtf-thumb-img" src={thumb.url} alt="" draggable={false} decoding="async" />
+        : <ItemIcon item={item} size={34} className="wtf-thumb-icon" />}
+      {tag && <span className="wtf-badge">{tag}</span>}
+      {thumb?.state === 'failed' && (
+        <span className="wtf-thumb-flag" title={`No preview: ${thumb.reason}`}>
+          <TriangleAlert size={12} strokeWidth={2} aria-hidden="true" />
+        </span>
+      )}
+      {thumb?.state === 'skipped' && (
+        <button type="button" className="wtf-thumb-btn" title={thumb.reason} onClick={onForce}>Preview</button>
+      )}
+    </div>
+  );
+}
+
+export default function Grid({
+  items, slots, selected, onSelect, onActivate, onColumns, scrollTo, req, thumbs, forced, onForce,
+}) {
   const scroller = useRef(null);
   const width = useWidth(scroller);
   const cols = gridColumns(width);
@@ -56,6 +84,36 @@ export default function Grid({ items, slots, selected, onSelect, onActivate, onC
     if (scrollTo != null) v.scrollToIndex(Math.floor(scrollTo / cols), { align: 'auto' });
   }, [scrollTo, cols, v]);
 
+  // Ask for the thumbnails of the rows on screen, then the overscan rows
+  // either side as prefetch. Each call replaces the last, so the queue
+  // always matches where the view is now.
+  const rendered = v.getVirtualItems();
+  const first = rendered[0]?.index ?? 0;
+  const last = rendered.at(-1)?.index ?? -1;
+  const visFirst = v.range?.startIndex ?? first;
+  const visLast = v.range?.endIndex ?? last;
+  const forcedCount = forced.size;
+  useEffect(() => {
+    if (req == null) return undefined;
+    const t = setTimeout(() => {
+      const visible = [];
+      const prefetch = [];
+      for (let r = first; r <= last; r++) {
+        for (const slot of slots.slice(r * cols, r * cols + cols)) {
+          const item = items[slot];
+          if (!item?.thumb || current(thumbs, slot, item)) continue;
+          const job = { slot, source: item.thumb, force: forced.has(slot) };
+          (r >= visFirst && r <= visLast ? visible : prefetch).push(job);
+        }
+      }
+      api.wantThumbs(req, visible, prefetch).catch((e) => console.warn('want_thumbs', e));
+    }, WANT_MS);
+    return () => clearTimeout(t);
+    // items/thumbs/forced are refs' contents: `slots` and the counters
+    // change whenever they matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [req, slots, cols, first, last, visFirst, visLast, forcedCount]);
+
   return (
     <div className="wtf-content wtf-grid" ref={scroller}>
       <div style={{ height: v.getTotalSize(), position: 'relative' }}>
@@ -69,7 +127,6 @@ export default function Grid({ items, slots, selected, onSelect, onActivate, onC
           >
             {slots.slice(row.index * cols, row.index * cols + cols).map((slot) => {
               const item = items[slot];
-              const tag = item.kind === 'seq' ? 'SEQ' : item.kind === 'file' ? typeText(item) : '';
               return (
                 <div
                   key={slot}
@@ -77,10 +134,7 @@ export default function Grid({ items, slots, selected, onSelect, onActivate, onC
                   onMouseDown={() => onSelect(slot)}
                   onDoubleClick={() => onActivate(slot)}
                 >
-                  <div className="wtf-thumb">
-                    <ItemIcon item={item} size={34} className="wtf-thumb-icon" />
-                    {tag && <span className="wtf-badge">{tag}</span>}
-                  </div>
+                  <Thumb item={item} thumb={current(thumbs, slot, item)} onForce={() => onForce(slot)} />
                   <div className="wtf-cell-name" title={item.name}>{item.name}</div>
                   <Sub item={item} />
                 </div>

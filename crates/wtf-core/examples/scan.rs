@@ -19,7 +19,7 @@ fn main() {
 
     let (core, mut events) = Core::start();
     let started = Instant::now();
-    let req = core.open_dir(&dir);
+    let req = core.open_dir(&dir).req;
     let mut items: Vec<Option<Item>> = Vec::new();
     let mut batches = 0usize;
     let mut first_batch = None;
@@ -29,7 +29,12 @@ fn main() {
             continue;
         }
         match ev {
-            Event::Listing { .. } => {}
+            // Listing plus the inspection events this tool never asks for.
+            Event::Listing { .. }
+            | Event::Meta { .. }
+            | Event::Thumb { .. }
+            | Event::ThumbFailed { .. }
+            | Event::ThumbSkipped { .. } => {}
             Event::Batch { start, added, updated, .. } => {
                 batches += 1;
                 first_batch.get_or_insert_with(|| started.elapsed());

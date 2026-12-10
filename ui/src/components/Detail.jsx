@@ -1,6 +1,6 @@
 import { Copy } from 'lucide-react';
 import ItemIcon from './ItemIcon.jsx';
-import { kindText, thousands } from '../format.js';
+import { bytesText, dateText, kindText, thousands } from '../format.js';
 
 function Fact({ k, v, warn, copy, onCopy }) {
   return (
@@ -18,11 +18,54 @@ function Fact({ k, v, warn, copy, onCopy }) {
   );
 }
 
+function Facts({ facts, onCopy }) {
+  return (
+    <dl className="wtf-facts">
+      {facts.map((f) => (
+        <Fact key={f.k} {...f} onCopy={onCopy} />
+      ))}
+    </dl>
+  );
+}
+
+/**
+ * The preview well. Until the large preview lands, the grid thumbnail
+ * stands in (soft, but the right picture); the icon when there's neither.
+ */
+function Preview({ item, preview, thumb, onForce }) {
+  const img = preview?.state === 'ok' ? preview : thumb?.state === 'ok' ? thumb : null;
+  let note = null;
+  if (img) note = null;
+  else if (!item || item.kind === 'dir') note = null;
+  else if (!item.thumb) note = <span className="dim">No preview for this type</span>;
+  else if (preview?.state === 'failed') note = <span className="dim wtf-preview-note">{preview.reason}</span>;
+  else if (preview?.state === 'skipped' || thumb?.state === 'skipped') {
+    note = (
+      <>
+        <span className="dim wtf-preview-note">{(preview ?? thumb).reason}</span>
+        <button type="button" className="wtf-btn" onClick={onForce}>Generate preview</button>
+      </>
+    );
+  } else note = <span className="wtf-spinner" aria-label="Loading preview" />;
+
+  return (
+    // Dark gray, not black: true black in a frame must stay
+    // distinguishable from the chrome.
+    <div className="wtf-preview">
+      {img
+        ? <img className="wtf-preview-img" src={img.url} alt="" draggable={false} />
+        : <ItemIcon item={item} size={52} className="wtf-thumb-icon" />}
+      {note}
+    </div>
+  );
+}
+
 /** The selected item, or the open folder when nothing is selected. */
-export default function Detail({ item, cwd, status, onCopy }) {
+export default function Detail({ item, cwd, status, meta, preview, thumb, onCopy, onForce }) {
   const facts = [];
   if (!item) {
     if (cwd) facts.push({ k: 'Path', v: cwd.dir, copy: cwd.dir });
+    if (cwd?.storage) facts.push({ k: 'Storage', v: cwd.storage.label });
     if (status.state === 'done') {
       facts.push({ k: 'Items', v: thousands(status.stats.items) });
       facts.push({ k: 'Entries', v: thousands(status.stats.entries) });
@@ -39,21 +82,30 @@ export default function Detail({ item, cwd, status, onCopy }) {
     facts.push({ k: 'Path', v: item.path, copy: item.path });
   }
 
+  // Header facts: only once they're for this item (a sequence's first
+  // frame can change while it streams in).
+  const m = item && item.kind !== 'dir' && meta?.path === item.path ? meta : null;
+  const metaFacts = [];
+  if (m) {
+    metaFacts.push(...m.facts);
+    metaFacts.push({ k: item.seq ? 'Frame size' : 'Size', v: bytesText(m.size) });
+    if (m.modifiedMs != null) metaFacts.push({ k: 'Modified', v: dateText(m.modifiedMs) });
+    if (m.error) metaFacts.push({ k: 'Header', v: m.error, warn: true });
+  }
+  const heading = m && [m.heading || 'File', item.seq && 'first frame'].filter(Boolean).join(' · ');
+
   return (
     <aside className="wtf-detail">
-      {/* Dark gray, not black: true black in a frame must stay
-          distinguishable from the chrome. */}
-      <div className="wtf-preview">
-        <ItemIcon item={item} size={52} className="wtf-thumb-icon" />
-        <span className="dim">No preview yet</span>
-      </div>
+      <Preview item={item} preview={preview} thumb={thumb} onForce={onForce} />
       <div className="wtf-detail-title">{item ? item.name : cwd?.name ?? ''}</div>
       <div className="wtf-detail-kind">{kindText(item)}</div>
-      <dl className="wtf-facts">
-        {facts.map((f) => (
-          <Fact key={f.k} {...f} onCopy={onCopy} />
-        ))}
-      </dl>
+      <Facts facts={facts} onCopy={onCopy} />
+      {m && (
+        <>
+          <div className="wtf-section">{heading}</div>
+          <Facts facts={metaFacts} onCopy={onCopy} />
+        </>
+      )}
     </aside>
   );
 }
