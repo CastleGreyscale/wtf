@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::config::Config;
-use crate::group::{Flush, Grouper, ListingStats};
+use crate::group::{EntryFlags, Flush, Grouper, ListingStats};
 use crate::item::Item;
 use crate::meta::Meta;
 use crate::paths;
@@ -507,10 +507,11 @@ fn list_dir(
             continue;
         };
         let os_name = entry.file_name();
-        let (name, utf8) = match os_name.to_str() {
-            Some(s) => (s.to_owned(), true),
-            None => (os_name.to_string_lossy().into_owned(), false),
+        let (name, lossy) = match os_name.to_str() {
+            Some(s) => (s.to_owned(), false),
+            None => (os_name.to_string_lossy().into_owned(), true),
         };
+        let flags = EntryFlags { lossy, os_hidden: os_hidden(&entry) };
         // file_type() comes from readdir's d_type: no stat. Only symlinks
         // pay for one, to learn whether they point at a directory.
         let is_dir = match entry.file_type() {
@@ -519,9 +520,9 @@ fn list_dir(
             _ => false,
         };
         if is_dir {
-            g.push_dir(name, entry.path());
+            g.push_dir(name, entry.path(), flags);
         } else {
-            g.push_file(name, entry.path(), utf8);
+            g.push_file(name, entry.path(), flags);
         }
 
         pending += 1;
@@ -534,6 +535,24 @@ fn list_dir(
 
     send(g.flush());
     let _ = tx.send(Event::ListingDone { req, stats: g.stats(), elapsed: started.elapsed(), errors });
+}
+
+/// Hidden or system attribute: `$RECYCLE.BIN`, `System Volume Information`,
+/// `desktop.ini`, `Thumbs.db`. The attributes come with the directory
+/// listing itself (FindNextFileW), so this costs no stat.
+#[cfg(windows)]
+fn os_hidden(entry: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2; // FILE_ATTRIBUTE_HIDDEN
+    const SYSTEM: u32 = 0x4; // FILE_ATTRIBUTE_SYSTEM
+    entry.metadata().is_ok_and(|m| m.file_attributes() & (HIDDEN | SYSTEM) != 0)
+}
+
+/// Unix has no hidden attribute: dot names are the convention, and the
+/// grouper checks those.
+#[cfg(not(windows))]
+fn os_hidden(_entry: &std::fs::DirEntry) -> bool {
+    false
 }
 
 #[cfg(test)]
