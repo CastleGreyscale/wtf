@@ -47,7 +47,7 @@ Footage → Files to leave room for wider scope).
 - `cd ui && bun install`, then `bun run tauri dev` (the CLI runs from the repo
   root via the script; it starts Vite on 127.0.0.1:1420 itself).
 - `bun run tauri build --no-bundle` → `target/release/wtf [folder]`.
-- `cargo test --workspace`, `cargo clippy --workspace --all-targets`,
+- `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` (CI runs both),
   `cargo fmt --all` (max width 110), `cd ui && bun run build`.
 - `bun run dev` alone + a browser = the UI against mock.js (Playwright
   screenshots work this way; there's no headless display for the real app).
@@ -80,6 +80,8 @@ Footage → Files to leave room for wider scope).
 - The UI may only load images from the cache folder: that's all the asset
   protocol scope allows.
 - Grouping is filename-only: no stat, no reads (only symlinks get one stat).
+  Hidden = dot name, or on Windows the hidden/system attribute, which
+  comes with the directory listing.
 - Look: the CUSS utility look. Token names/values as FUK's and DAMMIT's
   `variables.css`, orange accent (DAMMIT teal, FUK purple); neutral zero-chroma
   grays so chrome doesn't tint images; image wells (`--color-image-well`) dark
@@ -106,5 +108,20 @@ Footage → Files to leave room for wider scope).
   detection.
   - Deferred with Brad: camera RAW previews (later) and auto-refresh /
     watching (M3, with file operations).
-- Next: Windows builds + CI. The M2 code is written cross-platform but has
-  only been built on Linux.
+- Windows build + CI ✔ (PR #5): `.github/workflows/ci.yml`.
+  - Runs clippy `-D warnings` and tests on Linux and Windows at the MSRV,
+    plus fmt on Linux. Linux has ffmpeg, so the thumbnail route tests run
+    there; on Windows they skip.
+  - The Windows job uploads the NSIS installer (`wtf-windows-nsis`).
+  - The listing reads Windows hidden/system attributes. They come free with
+    FindNextFileW, so the no-stat rule holds.
+  - Still unverified on Windows, because there is no display or Windows
+    machine. Check by hand when one is available:
+    - the window opens, and thumbnails load through the asset protocol
+      (`http://asset.localhost`);
+    - a mapped drive and a `\\server\share` path show as server and
+      read-only;
+    - ffmpeg is found in `%LOCALAPPDATA%\cuss\bin` after a FUK or DAMMIT
+      install, with no console flashes;
+    - a drive root hides `$RECYCLE.BIN` and `System Volume Information`;
+    - `start_dir` works from an argument, and drives show in the sidebar.
