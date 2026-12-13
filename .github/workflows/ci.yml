@@ -1,0 +1,73 @@
+# Build and test on Linux and Windows. Windows is where the cfg(windows)
+# code (drive types, APPDATA paths, hidden attributes, CREATE_NO_WINDOW)
+# gets compiled at all; the runner has no display, so the real window, the
+# asset protocol and share detection stay a manual check (CLAUDE.md).
+# The Windows job also builds the NSIS installer and keeps it as a run
+# artifact, for trying a branch on a Windows machine.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+
+      # The workspace MSRV (Cargo.toml rust-version), so that claim is tested.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.93"
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Linux packages (WebKitGTK for Tauri; ffmpeg so the video/EXR thumbnail tests run)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev ffmpeg
+
+      # Before cargo: tauri::generate_context! reads ui/dist (frontendDist).
+      - name: Build UI
+        working-directory: ui
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        # Keep the thumbnail cache out of the runner's profile folders.
+        env:
+          WTF_CACHE_DIR: ${{ runner.temp }}/wtf-cache
+        run: cargo test --workspace
+
+      - name: Windows installer (NSIS)
+        if: runner.os == 'Windows'
+        working-directory: ui
+        # The `tauri` script runs the CLI from the repo root.
+        run: bun run tauri build --bundles nsis
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: wtf-windows-nsis
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error

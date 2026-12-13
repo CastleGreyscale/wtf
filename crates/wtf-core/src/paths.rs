@@ -43,15 +43,16 @@ pub fn bin_dir() -> PathBuf {
 }
 
 pub fn config_dir() -> PathBuf {
-    app_dir("config", &load_cuss_toml())
+    app_dir("config", &load_cuss_toml(), env_path)
 }
 
 pub fn cache_dir() -> PathBuf {
-    app_dir("cache", &load_cuss_toml())
+    app_dir("cache", &load_cuss_toml(), env_path)
 }
 
-fn app_dir(kind: &str, cuss: &toml::Table) -> PathBuf {
-    if let Some(p) = env_path(&format!("{}_{}_DIR", APP.to_uppercase(), kind.to_uppercase())) {
+/// `env` is passed in so tests don't depend on the caller's `WTF_*_DIR`.
+fn app_dir(kind: &str, cuss: &toml::Table, env: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
+    if let Some(p) = env(&format!("{}_{}_DIR", APP.to_uppercase(), kind.to_uppercase())) {
         return p;
     }
     if let Some(p) = lookup(cuss, &["apps", APP, &format!("{kind}_dir")]) {
@@ -180,8 +181,12 @@ mod tests {
     #[test]
     fn app_dirs_follow_cuss_toml() {
         let cuss: toml::Table = "[apps.wtf]\ncache_dir = \"/srv/wtf-cache\"\n".parse().unwrap();
-        assert_eq!(app_dir("cache", &cuss), PathBuf::from("/srv/wtf-cache"));
-        assert!(app_dir("config", &cuss).ends_with("cuss/wtf"));
-        assert!(app_dir("cache", &toml::Table::new()).ends_with("cuss/wtf/cache"));
+        let no_env = |_: &str| None;
+        assert_eq!(app_dir("cache", &cuss, no_env), PathBuf::from("/srv/wtf-cache"));
+        assert!(app_dir("config", &cuss, no_env).ends_with("cuss/wtf"));
+        assert!(app_dir("cache", &toml::Table::new(), no_env).ends_with("cuss/wtf/cache"));
+        // The env var beats cuss.toml.
+        let env = |k: &str| (k == "WTF_CACHE_DIR").then(|| PathBuf::from("/env/cache"));
+        assert_eq!(app_dir("cache", &cuss, env), PathBuf::from("/env/cache"));
     }
 }

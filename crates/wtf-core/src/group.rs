@@ -24,6 +24,9 @@ struct SeqSlot {
     ext: String,
     padding: usize,
     frames: Vec<u64>,
+    /// Every frame so far is OS-hidden. All, not any, so one stray
+    /// attribute can't hide a whole sequence, whatever the readdir order.
+    os_hidden: bool,
     /// Frames were added since this slot was last sent to the UI.
     dirty: bool,
 }
@@ -31,6 +34,17 @@ struct SeqSlot {
 enum Slot {
     Plain(Item),
     Seq(SeqSlot),
+}
+
+/// What the directory listing says about an entry besides its name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntryFlags {
+    /// `name` is a lossy rendering of a name that isn't UTF-8: shown, but it
+    /// never groups, and `path` still points at the real file.
+    pub lossy: bool,
+    /// The OS marks it hidden (Windows: hidden or system attribute). Dot
+    /// names are hidden regardless.
+    pub os_hidden: bool,
 }
 
 /// Counts for a finished listing.
@@ -84,19 +98,19 @@ impl Grouper {
         }
     }
 
-    pub fn push_dir(&mut self, name: String, path: PathBuf) {
+    pub fn push_dir(&mut self, name: String, path: PathBuf, flags: EntryFlags) {
         self.entries += 1;
-        let hidden = name.starts_with('.');
+        let hidden = flags.os_hidden || name.starts_with('.');
         self.slots.push(Slot::Plain(Item { name, path, kind: ItemKind::Dir, hidden }));
     }
 
-    /// Add a file. `path` is passed separately so non-UTF-8 names (shown
-    /// lossily in `name`) still point at the real file; those never group.
-    pub fn push_file(&mut self, name: String, path: PathBuf, utf8: bool) {
+    /// Add a file. `path` is passed separately so lossy names still point at
+    /// the real file.
+    pub fn push_file(&mut self, name: String, path: PathBuf, flags: EntryFlags) {
         self.entries += 1;
-        let frame = if utf8 { parse_frame(&name) } else { None };
+        let frame = if flags.lossy { None } else { parse_frame(&name) };
         let Some(f) = frame else {
-            let hidden = name.starts_with('.');
+            let hidden = flags.os_hidden || name.starts_with('.');
             self.slots.push(Slot::Plain(Item { name, path, kind: ItemKind::File, hidden }));
             return;
         };
@@ -106,6 +120,7 @@ impl Grouper {
         if let Some(&slot) = self.seqs.get(&key) {
             let Slot::Seq(s) = &mut self.slots[slot] else { unreachable!("seq index points at a seq") };
             s.frames.push(frame);
+            s.os_hidden &= flags.os_hidden;
             if slot < self.flushed && !s.dirty {
                 s.dirty = true;
                 self.touched.push(slot);
@@ -117,6 +132,7 @@ impl Grouper {
                 ext: f.ext.to_owned(),
                 padding: f.padding(),
                 frames: vec![frame],
+                os_hidden: flags.os_hidden,
                 dirty: false,
             }));
         }
@@ -172,7 +188,7 @@ impl Grouper {
                 s.frames.sort_unstable();
                 let first = s.frames[0];
                 let name_of = |f: u64| format!("{}{:0w$}.{}", s.prefix, f, s.ext, w = s.padding);
-                let hidden = s.prefix.starts_with('.');
+                let hidden = s.os_hidden || s.prefix.starts_with('.');
                 if s.frames.len() == 1 {
                     // A lone frame is just a file.
                     let name = name_of(first);
@@ -207,7 +223,7 @@ mod tests {
     fn grouper(names: &[&str]) -> Grouper {
         let mut g = Grouper::new("/show");
         for n in names {
-            g.push_file((*n).into(), PathBuf::from("/show").join(n), true);
+            g.push_file((*n).into(), PathBuf::from("/show").join(n), EntryFlags::default());
         }
         g
     }
@@ -266,16 +282,16 @@ mod tests {
     #[test]
     fn incremental_flushes_append_then_update() {
         let mut g = Grouper::new("/show");
-        g.push_file("s.0001.exr".into(), "/show/s.0001.exr".into(), true);
-        g.push_dir("plates".into(), "/show/plates".into());
+        g.push_file("s.0001.exr".into(), "/show/s.0001.exr".into(), EntryFlags::default());
+        g.push_dir("plates".into(), "/show/plates".into(), EntryFlags::default());
         let f1 = g.flush();
         assert_eq!(f1.start, 0);
         assert_eq!(f1.added.len(), 2);
         assert!(matches!(f1.added[0].kind, ItemKind::File), "one frame so far");
 
-        g.push_file("s.0003.exr".into(), "/show/s.0003.exr".into(), true);
-        g.push_file("s.0002.exr".into(), "/show/s.0002.exr".into(), true);
-        g.push_file("other.txt".into(), "/show/other.txt".into(), true);
+        g.push_file("s.0003.exr".into(), "/show/s.0003.exr".into(), EntryFlags::default());
+        g.push_file("s.0002.exr".into(), "/show/s.0002.exr".into(), EntryFlags::default());
+        g.push_file("other.txt".into(), "/show/other.txt".into(), EntryFlags::default());
         let f2 = g.flush();
         assert_eq!(f2.start, 2);
         assert_eq!(f2.added.len(), 1);
@@ -294,9 +310,48 @@ mod tests {
     #[test]
     fn hidden_flags() {
         let mut g = grouper(&[".DS_Store", ".tmp.0001.exr", ".tmp.0002.exr", "x.txt"]);
-        g.push_dir(".git".into(), "/show/.git".into());
+        g.push_dir(".git".into(), "/show/.git".into(), EntryFlags::default());
         let items = g.items();
         let hidden: Vec<bool> = items.iter().map(|i| i.hidden).collect();
         assert_eq!(hidden, vec![true, true, false, true]);
+    }
+
+    /// Windows hidden/system attributes hide names without a dot
+    /// (`$RECYCLE.BIN`, `Thumbs.db`). A sequence hides only when every
+    /// frame does, whichever order they arrive in.
+    #[test]
+    fn os_hidden_flags() {
+        let os_hidden = EntryFlags { os_hidden: true, ..Default::default() };
+        let plain = EntryFlags::default();
+        let mut g = Grouper::new("/d");
+        g.push_dir("$RECYCLE.BIN".into(), "/d/$RECYCLE.BIN".into(), os_hidden);
+        g.push_file("Thumbs.db".into(), "/d/Thumbs.db".into(), os_hidden);
+        g.push_file("a.0001.exr".into(), "/d/a.0001.exr".into(), os_hidden);
+        g.push_file("a.0002.exr".into(), "/d/a.0002.exr".into(), os_hidden);
+        g.push_file("b.0001.exr".into(), "/d/b.0001.exr".into(), os_hidden);
+        g.push_file("b.0002.exr".into(), "/d/b.0002.exr".into(), plain);
+        g.push_file("c.0001.exr".into(), "/d/c.0001.exr".into(), plain);
+        g.push_file("c.0002.exr".into(), "/d/c.0002.exr".into(), os_hidden);
+        let hidden: Vec<(String, bool)> = g.items().into_iter().map(|i| (i.name, i.hidden)).collect();
+        assert_eq!(
+            hidden,
+            vec![
+                ("$RECYCLE.BIN".into(), true),
+                ("Thumbs.db".into(), true),
+                ("a.####.exr".into(), true),
+                ("b.####.exr".into(), false),
+                ("c.####.exr".into(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn lossy_names_never_group() {
+        let lossy = EntryFlags { lossy: true, ..Default::default() };
+        let mut g = Grouper::new("/d");
+        g.push_file("x.0001.exr".into(), "/d/x.0001.exr".into(), lossy);
+        g.push_file("x.0002.exr".into(), "/d/x.0002.exr".into(), lossy);
+        assert_eq!(g.stats().sequences, 0);
+        assert_eq!(g.items().len(), 2);
     }
 }

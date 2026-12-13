@@ -16,7 +16,7 @@ pub mod tools;
 
 pub use config::Config;
 pub use engine::{Core, Event, Events, Opened, RequestId, Settings, ThumbJob};
-pub use group::{Grouper, ListingStats};
+pub use group::{EntryFlags, Grouper, ListingStats};
 pub use item::{Item, ItemKind, MediaClass, Sequence, compare_items};
 pub use meta::{Format, Meta};
 pub use places::{Place, PlaceKind};
