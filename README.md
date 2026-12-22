@@ -1,5 +1,7 @@
 # WTF — Wrangling Toolkit for Files
 
+[![ci](https://github.com/CastleGreyscale/wtf/actions/workflows/ci.yml/badge.svg)](https://github.com/CastleGreyscale/wtf/actions/workflows/ci.yml)
+
 *Where's The Footage?* A sequence-aware media browser for VFX work: a Rust core
 with a Tauri + React UI, the same stack as the rest of CUSS. It runs alongside Thunar: browse projects and the read-only asset
 server, see `shot_010.####.exr [1001–1240]` as one item with its gaps, and
@@ -11,7 +13,8 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
 
 - **Milestone 1 (skeleton):** async streamed listing, grid and list views,
   sequence grouping with gap detection, places sidebar (shares Thunar's GTK
-  bookmarks; drives on Windows), and copyable `####` / `%04d` / `$F4` patterns.
+  bookmarks; drives on Windows), and copyable `####` / `%04d` / `$F4`
+  patterns. On Windows, hidden and system files hide like dot files.
 - **Milestone 2 (inspection):**
   - Thumbnails, made locally, on-screen items first: EXR (any compression,
     layered files included, shown through an sRGB view), DPX, PNG, JPEG,
@@ -29,7 +32,10 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
 
 Requires Rust 1.93+ and [bun](https://bun.sh). On Linux, also WebKitGTK 4.1 and
 libsoup 3 development files (Arch: `webkit2gtk-4.1`; Debian/Ubuntu:
-`libwebkit2gtk-4.1-dev`). Windows uses the WebView2 runtime it already has.
+`libwebkit2gtk-4.1-dev`). On Windows, also the Visual Studio Build Tools
+(the "Desktop development with C++" workload); the app runs on the WebView2
+runtime Windows already has. CI builds a Windows installer for every pull
+request and push to main: it's in the run's artifacts as `wtf-windows-nsis`.
 
 EXR, DPX and video previews and video metadata need ffmpeg and ffprobe.
 WTF looks for them the way FUK and DAMMIT do:
@@ -44,7 +50,7 @@ Without them, PNG, JPEG and TIFF previews still work.
 cd ui && bun install
 bun run tauri dev                  # the app, with a live-reloading UI
 bun run tauri build --no-bundle    # release binary: target/release/wtf [folder]
-bun run tauri build                # plus installers (.deb, AppImage; NSIS on Windows)
+bun run tauri build                # plus installers (.deb, AppImage on Linux; NSIS on Windows)
 
 cargo test --workspace
 cargo run --release -p wtf-core --example scan -- /path/to/folder     # listing timing

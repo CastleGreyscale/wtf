@@ -567,6 +567,7 @@ mod tests {
         assert!(!cache.file("00aaaaaaaaaaaaaa").exists());
         // Under the cap: nothing more goes.
         assert_eq!(cache.evict(), 0);
+        drop(cache); // closes index.sqlite: Windows won't delete an open file
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -580,6 +581,7 @@ mod tests {
         assert_eq!(cache.meta(p, 3, 7), Some(m));
         assert_eq!(cache.meta(p, 3, 8), None);
         assert_eq!(cache.meta(p, 4, 7), None);
+        drop(cache);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -614,6 +616,7 @@ mod tests {
         let small = dir.join("small.jpg");
         image::RgbImage::new(64, 32).save(&small).unwrap();
         assert_eq!(jpeg_size(&t.thumbnail(&small, ThumbSize::Preview).unwrap()), (64, 32));
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -675,6 +678,7 @@ mod tests {
         let Format::Video(v) = t.meta(&mp4).format else { panic!("video meta") };
         assert!((v.duration.unwrap() - 2.0).abs() < 0.1);
         assert_eq!(v.video.unwrap().codec, "h264");
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -701,6 +705,7 @@ mod tests {
         b.push(0);
         std::fs::write(&src, b).unwrap();
         assert_eq!(t.exr_layer(&src).as_deref(), Some("beauty"));
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

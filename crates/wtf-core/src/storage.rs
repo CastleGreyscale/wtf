@@ -25,7 +25,9 @@ pub fn classify(dir: &Path) -> Storage {
     imp::classify(dir)
 }
 
-/// File systems that live on another machine.
+/// File systems that live on another machine. Linux names them in
+/// mountinfo; Windows asks the drive type instead.
+#[cfg(any(target_os = "linux", test))]
 fn remote_fs(fs: &str) -> bool {
     fs.starts_with("nfs")
         || fs.starts_with("smb")

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::config::Config;
-use crate::group::{Flush, Grouper, ListingStats};
+use crate::group::{EntryFlags, Flush, Grouper, ListingStats};
 use crate::item::Item;
 use crate::meta::Meta;
 use crate::paths;
@@ -244,6 +244,21 @@ impl Core {
     }
 }
 
+impl Core {
+    /// Stop, and wait for running jobs to finish and the workers to exit,
+    /// so the cache is closed when this returns. Windows can't delete a
+    /// folder with the SQLite index still open; tests and tools use this.
+    /// Dropping only signals the workers, so quitting the app never waits
+    /// on a slow share.
+    pub fn close(self) {
+        self.pool.shutdown();
+        let threads = std::mem::take(&mut *self.pool.threads.lock().unwrap_or_else(|e| e.into_inner()));
+        for t in threads {
+            let _ = t.join();
+        }
+    }
+}
+
 impl Drop for Core {
     fn drop(&mut self) {
         self.pool.shutdown();
@@ -309,6 +324,8 @@ struct Pool {
     queue: Mutex<Queue>,
     wake: Condvar,
     thumbs: Arc<Thumbnailer>,
+    /// Workers and the startup eviction, for `Core::close`.
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     events: UnboundedSender<Event>,
     local_jobs: usize,
     remote_jobs: usize,
@@ -330,21 +347,28 @@ impl Pool {
             }),
             wake: Condvar::new(),
             thumbs,
+            threads: Mutex::default(),
             events,
             local_jobs: config.local_jobs(),
             remote_jobs: config.remote_jobs(),
             remote_max_bytes: config.remote_max_bytes(),
         });
+        let mut threads = Vec::new();
         for i in 0..pool.local_jobs.max(pool.remote_jobs) {
             let p = pool.clone();
-            std::thread::Builder::new()
-                .name(format!("wtf-thumb-{i}"))
-                .spawn(move || p.work())
-                .expect("spawn thumbnail worker");
+            threads.push(
+                std::thread::Builder::new()
+                    .name(format!("wtf-thumb-{i}"))
+                    .spawn(move || p.work())
+                    .expect("spawn thumbnail worker"),
+            );
         }
         let p = pool.clone();
         // Trim the cache once at startup, off every thread that matters.
-        std::thread::spawn(move || p.thumbs.cache.evict());
+        threads.push(std::thread::spawn(move || {
+            p.thumbs.cache.evict();
+        }));
+        *pool.threads.lock().unwrap_or_else(|e| e.into_inner()) = threads;
         pool
     }
 
@@ -507,10 +531,11 @@ fn list_dir(
             continue;
         };
         let os_name = entry.file_name();
-        let (name, utf8) = match os_name.to_str() {
-            Some(s) => (s.to_owned(), true),
-            None => (os_name.to_string_lossy().into_owned(), false),
+        let (name, lossy) = match os_name.to_str() {
+            Some(s) => (s.to_owned(), false),
+            None => (os_name.to_string_lossy().into_owned(), true),
         };
+        let flags = EntryFlags { lossy, os_hidden: os_hidden(&entry) };
         // file_type() comes from readdir's d_type: no stat. Only symlinks
         // pay for one, to learn whether they point at a directory.
         let is_dir = match entry.file_type() {
@@ -519,9 +544,9 @@ fn list_dir(
             _ => false,
         };
         if is_dir {
-            g.push_dir(name, entry.path());
+            g.push_dir(name, entry.path(), flags);
         } else {
-            g.push_file(name, entry.path(), utf8);
+            g.push_file(name, entry.path(), flags);
         }
 
         pending += 1;
@@ -534,6 +559,24 @@ fn list_dir(
 
     send(g.flush());
     let _ = tx.send(Event::ListingDone { req, stats: g.stats(), elapsed: started.elapsed(), errors });
+}
+
+/// Hidden or system attribute: `$RECYCLE.BIN`, `System Volume Information`,
+/// `desktop.ini`, `Thumbs.db`. The attributes come with the directory
+/// listing itself (FindNextFileW), so this costs no stat.
+#[cfg(windows)]
+fn os_hidden(entry: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2; // FILE_ATTRIBUTE_HIDDEN
+    const SYSTEM: u32 = 0x4; // FILE_ATTRIBUTE_SYSTEM
+    entry.metadata().is_ok_and(|m| m.file_attributes() & (HIDDEN | SYSTEM) != 0)
+}
+
+/// Unix has no hidden attribute: dot names are the convention, and the
+/// grouper checks those.
+#[cfg(not(windows))]
+fn os_hidden(_entry: &std::fs::DirEntry) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -599,7 +642,7 @@ mod tests {
         assert!(order == [5, 3, 4, 0] || order == [3, 5, 4, 0], "{order:?}");
         assert!(got.iter().all(|g| g.2));
         assert_eq!(got.iter().find(|g| g.0 == 5).unwrap().1, ThumbSize::Preview);
-        drop(core);
+        core.close();
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -613,11 +656,18 @@ mod tests {
         let first = core.open_dir(&dir).req;
         core.want(first, srcs.iter().enumerate().map(|(i, p)| job(i, p.clone())).collect(), vec![]);
         let second = core.open_dir(&dir).req;
+        // Checked on the queue, not by counting stale events: a 64×36 PNG
+        // takes about a millisecond, so how many of `first`'s ran before the
+        // second open_dir is down to thread scheduling.
+        let queued = |core: &Core| {
+            let q = core.pool.lock();
+            (q.req, q.inspect.len() + q.visible.len() + q.prefetch.len())
+        };
+        assert_eq!(queued(&core), (second, 0), "the old folder's queue is dropped");
         // Work for the old folder is refused outright.
         core.want(first, vec![job(0, srcs[0].clone())], vec![]);
+        assert_eq!(queued(&core), (second, 0));
         core.want(second, vec![job(7, srcs[7].clone())], vec![]);
-        // At most the one job already running for `first` finishes; then
-        // the new folder's.
         let mut old = 0;
         loop {
             match next(&mut events) {
@@ -629,8 +679,8 @@ mod tests {
                 _ => {}
             }
         }
-        assert!(old <= 1, "{old} stale thumbnails");
-        drop(core);
+        assert!(old < srcs.len(), "the old folder ran to completion");
+        core.close();
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -659,7 +709,7 @@ mod tests {
                 break;
             }
         }
-        drop(core);
+        core.close();
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
