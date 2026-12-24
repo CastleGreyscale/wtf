@@ -19,18 +19,28 @@ deploy/thumbd/build.sh      # Docker; one static binary, about 2 minutes the fir
 The binary is `target/musl/x86_64-unknown-linux-musl/release/thumbd`. It's
 static, so it runs whatever the server's Ubuntu version.
 
-## 2. Copy to the server
+## 2. Copy to the server (run on the workstation)
+
+This sends the files from your WTF checkout to the server's `/tmp`, so it
+runs on the workstation, from `~/ai/wtf`:
 
 ```sh
-scp target/musl/x86_64-unknown-linux-musl/release/thumbd \
-    deploy/thumbd/thumbd.toml deploy/thumbd/thumbd*.service deploy/thumbd/thumbd-scan.timer \
+cd ~/ai/wtf && scp target/musl/x86_64-unknown-linux-musl/release/thumbd \
+    deploy/thumbd/thumbd.toml deploy/thumbd/thumbd.service \
+    deploy/thumbd/thumbd-scan.service deploy/thumbd/thumbd-scan.timer \
     192.168.4.24:/tmp/
 ```
 
+(Add `user@` before the address if your server login differs.)
+
 ## 3. Install (on the server)
 
+thumbd is one static binary: the only other things it uses are `ffmpeg`
+and `ffprobe` (both in Ubuntu's `ffmpeg` package).
+
 ```sh
-sudo apt install ffmpeg
+ls /tmp/thumbd /tmp/thumbd.toml               # from step 2; "No such file" means step 2 didn't run
+sudo apt install ffmpeg                       # if it isn't there already
 ffmpeg -hide_banner -encoders | grep -i pfm   # must list pfm (ffmpeg 4.4 or newer), or EXR thumbnails fail
 
 sudo useradd --system --home /var/cache/thumbd --shell /usr/sbin/nologin thumbd
