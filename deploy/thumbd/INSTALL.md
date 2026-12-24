@@ -28,12 +28,14 @@ runs on the workstation, from `~/ai/wtf`:
 cd ~/ai/wtf && scp target/musl/x86_64-unknown-linux-musl/release/thumbd \
     deploy/thumbd/thumbd.toml deploy/thumbd/thumbd.service \
     deploy/thumbd/thumbd-scan.service deploy/thumbd/thumbd-scan.timer \
-    192.168.4.24:/tmp/
+    wopr:/tmp/
 ```
 
-(Add `user@` before the address if your server login differs.)
+`wopr` is the `~/.ssh/config` entry for the server (192.168.4.24, user
+brad, SSH on port 2222). With the bare address, ssh tries port 22, which
+the server drops, so the copy times out.
 
-## 3. Install (on the server)
+## 3. Install (on the server: `ssh wopr`)
 
 thumbd is one static binary: the only other things it uses are `ffmpeg`
 and `ffprobe` (both in Ubuntu's `ffmpeg` package).
