@@ -3,3 +3,4 @@
 /ui/dist
 /crates/wtf-app/gen
 /ui/.vite
+/.cargo-docker

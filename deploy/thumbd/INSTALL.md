@@ -1,0 +1,139 @@
+# Installing thumbd on the file server
+
+thumbd makes WTF's thumbnails and reads file metadata on the file server,
+next to the disks. Browsing a share then moves a few KB per item over the
+network instead of whole EXRs. WTF works without it, making everything
+locally as before; with it, WTF asks thumbd first and still falls back to
+local work for anything thumbd doesn't serve or while it's down.
+
+These steps assume the server layout from the asset-server doc: Ubuntu,
+exports under `/mnt/raid`, the workstation at 192.168.4.26.
+
+## 1. Build (on the workstation)
+
+```sh
+cd ~/ai/wtf
+deploy/thumbd/build.sh      # Docker; one static binary, about 2 minutes the first time
+```
+
+The binary is `target/musl/x86_64-unknown-linux-musl/release/thumbd`. It's
+static, so it runs whatever the server's Ubuntu version.
+
+## 2. Copy to the server
+
+```sh
+scp target/musl/x86_64-unknown-linux-musl/release/thumbd \
+    deploy/thumbd/thumbd.toml deploy/thumbd/thumbd*.service deploy/thumbd/thumbd-scan.timer \
+    192.168.4.24:/tmp/
+```
+
+## 3. Install (on the server)
+
+```sh
+sudo apt install ffmpeg
+ffmpeg -hide_banner -encoders | grep -i pfm   # must list pfm (ffmpeg 4.4 or newer), or EXR thumbnails fail
+
+sudo useradd --system --home /var/cache/thumbd --shell /usr/sbin/nologin thumbd
+sudo install -d -o thumbd -g thumbd -m 750 /var/cache/thumbd
+sudo install -m 755 /tmp/thumbd /usr/local/bin/thumbd
+sudo install -m 644 /tmp/thumbd.toml /etc/thumbd.toml
+sudo install -m 644 /tmp/thumbd.service /tmp/thumbd-scan.service /tmp/thumbd-scan.timer /etc/systemd/system/
+```
+
+Edit `/etc/thumbd.toml`:
+- `roots`: the folders thumbd may read. The example lists `assets`,
+  `archive` and `project-cold`. Leave private exports (`docs/secure`,
+  `media/work-samples`) out: thumbd has no login, so anything that can reach
+  it could ask for previews of whatever is under its roots.
+- `bind`: the server's LAN address and port.
+
+Check that the `thumbd` user can read the roots (files need to be
+world-readable, or put `thumbd` in their group):
+
+```sh
+sudo -u thumbd ls /mnt/raid/assets | head
+```
+
+If the server's ffmpeg is too old to list `pfm`, use a static ffmpeg build
+instead and point thumbd at it. Add this under `[Service]` in both
+`.service` files:
+
+```ini
+Environment=CUSS_FFMPEG=/opt/ffmpeg/ffmpeg CUSS_FFPROBE=/opt/ffmpeg/ffprobe
+```
+
+## 4. Start
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now thumbd.service thumbd-scan.timer
+journalctl -u thumbd -n 5      # "thumbd 0.1.0 on http://192.168.4.24:8484 serving ..."
+```
+
+Allow only the workstation through the firewall (if ufw is on):
+
+```sh
+sudo ufw allow from 192.168.4.26 to any port 8484 proto tcp
+```
+
+## 5. Check from the workstation
+
+```sh
+curl -s http://192.168.4.24:8484/health
+# {"ffmpeg":true,"meta_version":1,"roots":[...],"service":"thumbd","version":"0.1.0"}
+
+cd ~/ai/wtf
+cargo run --release -p wtf-core --example service -- http://192.168.4.24:8484 ~/assets/some/plate.1001.exr
+#   on the server: /mnt/raid/assets/some/plate.1001.exr
+#   grid    14 KB in 900 ms     (made now; about 0 ms once cached)
+```
+
+## 6. Point WTF at it
+
+In WTF's `config.toml` (`~/.config/cuss/wtf/config.toml`):
+
+```toml
+[server]
+thumb_service = "http://192.168.4.24:8484"
+```
+
+NFS mounts are mapped to server paths automatically (the mount says
+`192.168.4.24:/mnt/raid/assets`, so `~/assets/x.exr` is
+`/mnt/raid/assets/x.exr` there). Only mounts from thumbd's own host are
+sent to it. Restart WTF after changing this.
+
+## The first scan
+
+The timer runs `thumbd scan` nightly at 02:00, at idle CPU and disk
+priority. It makes a grid thumbnail and the metadata for every file and
+sequence under the roots, and skips what's already cached, so after the
+first run a scan only costs a stat per item. Previews (the detail panel)
+are made the first time someone selects the item. To start the first scan
+now instead of waiting:
+
+```sh
+sudo systemctl start thumbd-scan.service     # returns when it's done; follow it with:
+journalctl -u thumbd-scan -f                 # a progress line a minute
+```
+
+Several terabytes can take a night or two. It's safe to stop
+(`sudo systemctl stop thumbd-scan`) and run again: it picks up where the
+cache left off.
+
+## Updating
+
+Rebuild, copy the binary over `/usr/local/bin/thumbd`, then
+`sudo systemctl restart thumbd`. The cache stays valid.
+
+## Removing
+
+```sh
+sudo systemctl disable --now thumbd.service thumbd-scan.timer
+sudo rm /etc/systemd/system/thumbd.service /etc/systemd/system/thumbd-scan.{service,timer} \
+        /usr/local/bin/thumbd /etc/thumbd.toml
+sudo rm -r /var/cache/thumbd
+sudo userdel thumbd
+```
+
+thumbd never writes outside `/var/cache/thumbd`, so nothing else needs
+cleaning up.

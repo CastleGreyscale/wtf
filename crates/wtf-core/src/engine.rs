@@ -20,6 +20,7 @@ use crate::group::{EntryFlags, Flush, Grouper, ListingStats};
 use crate::item::Item;
 use crate::meta::Meta;
 use crate::paths;
+use crate::service::Service;
 use crate::storage::{self, Storage};
 use crate::thumbs::{self, Cache, ThumbSize, Thumbnailer};
 use crate::tools::Tools;
@@ -180,7 +181,9 @@ impl Core {
         let (ev_tx, ev_rx) = unbounded_channel::<Event>();
 
         let (cache, cache_dir) = open_cache(&settings);
-        let thumbnailer = Arc::new(Thumbnailer { cache, tools: settings.tools.clone() });
+        let mut thumbnailer = Thumbnailer::new(cache, settings.tools.clone());
+        thumbnailer.service = Service::new(&settings.config.server);
+        let thumbnailer = Arc::new(thumbnailer);
         let pool = Pool::start(thumbnailer, &settings.config, ev_tx.clone());
         let poll = settings.config.poll_interval();
 
@@ -248,7 +251,7 @@ impl Core {
         let dir = dir.into();
         let req = self.next_req.fetch_add(1, Ordering::Relaxed);
         let storage = storage::classify(&dir);
-        self.pool.reset(req, storage.is_remote());
+        self.pool.reset(req, storage.is_remote(), &dir);
         // The engine thread only stops when Core is dropped.
         let _ = self.commands.send(Command::OpenDir { req, dir, storage: storage.clone() });
         Opened { req, storage }
@@ -336,6 +339,9 @@ impl Task {
 struct Queue {
     req: RequestId,
     remote: bool,
+    /// A share thumbd serves: its thumbnails cost the server's CPU, not
+    /// the network, so the share limits don't apply while it answers.
+    served: bool,
     running: usize,
     /// Selection first, then the screen, then just off it.
     inspect: VecDeque<Task>,
@@ -363,6 +369,8 @@ struct Pool {
     local_jobs: usize,
     remote_jobs: usize,
     remote_max_bytes: u64,
+    /// A POST /enqueue in flight: at most one.
+    enqueuing: Arc<AtomicBool>,
 }
 
 impl Pool {
@@ -371,6 +379,7 @@ impl Pool {
             queue: Mutex::new(Queue {
                 req: 0,
                 remote: false,
+                served: false,
                 running: 0,
                 inspect: VecDeque::new(),
                 visible: VecDeque::new(),
@@ -385,6 +394,7 @@ impl Pool {
             local_jobs: config.local_jobs(),
             remote_jobs: config.remote_jobs(),
             remote_max_bytes: config.remote_max_bytes(),
+            enqueuing: Arc::default(),
         });
         let mut threads = Vec::new();
         for i in 0..pool.local_jobs.max(pool.remote_jobs) {
@@ -409,10 +419,12 @@ impl Pool {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn reset(&self, req: RequestId, remote: bool) {
+    fn reset(&self, req: RequestId, remote: bool, dir: &Path) {
+        let served = remote && self.thumbs.served(dir);
         let mut q = self.lock();
         q.req = req;
         q.remote = remote;
+        q.served = served;
         q.inspect.clear();
         q.visible.clear();
         q.prefetch.clear();
@@ -435,8 +447,37 @@ impl Pool {
         };
         q.visible = tasks(visible, &q);
         q.prefetch = tasks(prefetch, &q);
+        let ahead: Vec<(PathBuf, ThumbSize)> = if q.served {
+            q.prefetch
+                .iter()
+                .filter_map(|t| match t {
+                    Task::Thumb { size, job } => Some((job.source.clone(), *size)),
+                    Task::Meta { .. } => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         drop(q);
         self.wake.notify_all();
+        self.enqueue(ahead);
+    }
+
+    /// thumbd starts on what's just off screen while the visible ones are
+    /// being fetched; its own workers do it, with its cores. Off this
+    /// thread: the caller is the UI's.
+    fn enqueue(&self, items: Vec<(PathBuf, ThumbSize)>) {
+        if items.is_empty() || self.enqueuing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let thumbs = self.thumbs.clone();
+        let busy = self.enqueuing.clone();
+        std::thread::spawn(move || {
+            if let Some(s) = &thumbs.service {
+                s.enqueue(&items);
+            }
+            busy.store(false, Ordering::Release);
+        });
     }
 
     fn inspect(&self, req: RequestId, slot: usize, path: PathBuf, preview: Option<ThumbJob>) {
@@ -467,7 +508,10 @@ impl Pool {
                         return;
                     }
                     // Fewer at once on a share: the server is everyone's.
-                    let limit = if q.remote { self.remote_jobs } else { self.local_jobs };
+                    // Unless thumbd makes them, and is answering.
+                    let shared =
+                        q.remote && !(q.served && self.thumbs.service.as_ref().is_some_and(|s| s.is_up()));
+                    let limit = if shared { self.remote_jobs } else { self.local_jobs };
                     if q.running < limit
                         && let Some(t) = q.pop()
                     {
@@ -504,7 +548,13 @@ impl Pool {
                     && !force
                     && let Some(reason) = self.too_big(&source)
                 {
-                    return Event::ThumbSkipped { req, slot, size, source, reason };
+                    // Too big to read over the share unasked: only a cached
+                    // one or thumbd's (made next to the disk) will do.
+                    return match self.thumbs.without_decoding(&source, size) {
+                        Some(Ok(file)) => Event::Thumb { req, slot, size, source, file },
+                        Some(Err(reason)) => Event::ThumbFailed { req, slot, size, source, reason },
+                        None => Event::ThumbSkipped { req, slot, size, source, reason },
+                    };
                 }
                 match self.thumbs.thumbnail(&source, size) {
                     Ok(file) => Event::Thumb { req, slot, size, source, file },

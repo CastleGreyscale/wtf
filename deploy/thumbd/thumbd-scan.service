@@ -1,0 +1,20 @@
+# /etc/systemd/system/thumbd-scan.service: one pass over the roots, run by
+# thumbd-scan.timer. Lowest CPU and disk priority: the shares come first.
+[Unit]
+Description=thumbd: make thumbnails for everything under the roots
+After=remote-fs.target
+
+[Service]
+Type=oneshot
+User=thumbd
+Group=thumbd
+ExecStart=/usr/local/bin/thumbd scan --config /etc/thumbd.toml
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+ProtectSystem=strict
+ReadWritePaths=/var/cache/thumbd
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes

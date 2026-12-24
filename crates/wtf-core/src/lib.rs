@@ -14,6 +14,7 @@ pub mod places;
 pub mod project;
 pub mod pull;
 pub mod seq;
+pub mod service;
 pub mod storage;
 pub mod thumbs;
 pub mod tools;
