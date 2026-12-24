@@ -29,12 +29,13 @@ fn main() {
             continue;
         }
         match ev {
-            // Listing plus the inspection events this tool never asks for.
+            // Listing, plus the inspection and change events this tool never uses.
             Event::Listing { .. }
             | Event::Meta { .. }
             | Event::Thumb { .. }
             | Event::ThumbFailed { .. }
-            | Event::ThumbSkipped { .. } => {}
+            | Event::ThumbSkipped { .. }
+            | Event::Changed { .. } => {}
             Event::Batch { start, added, updated, .. } => {
                 batches += 1;
                 first_batch.get_or_insert_with(|| started.elapsed());

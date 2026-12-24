@@ -14,9 +14,11 @@ const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAR
 
 export default function App() {
   const { toasts, toast } = useToasts();
+  // The selection follows its item when a refresh moves it to a new slot.
+  const onRemap = useCallback((remap) => setSelected((s) => (s == null ? null : remap(s))), []);
   const {
-    items, version, status, cwd, open, thumbs, previews, metas, forced, force,
-  } = useListing({ onError: toast });
+    items, version, status, cwd, open, refresh: relist, thumbs, previews, metas, forced, force,
+  } = useListing({ onError: toast, onRemap });
   const [places, setPlaces] = useState([]);
   const [showHidden, setShowHidden] = useState(false);
   const [view, setView] = useState('grid');
@@ -62,7 +64,7 @@ export default function App() {
   const back = () => history.back.length && go(history.back.at(-1), 'back');
   const forward = () => history.forward.length && go(history.forward.at(-1), 'forward');
   const up = () => cwd?.parent && go(cwd.parent);
-  const refresh = () => cwd && go(cwd.dir, 'replace');
+  const refresh = () => cwd && relist();
 
   const activate = useCallback((slot) => {
     const item = items.current[slot];
@@ -151,9 +153,11 @@ export default function App() {
     if (!inspectKey || cwd?.req == null) return undefined;
     const item = selectedItem;
     const slot = selected;
-    const haveMeta = metas.current.get(slot)?.path === item.path;
+    // Stale ones were carried over a refresh: shown, but asked for again.
+    const m = metas.current.get(slot);
+    const haveMeta = m?.path === item.path && !m.stale;
     const p = current(previews.current, slot, item);
-    const havePreview = !item.thumb || (p && (p.state !== 'skipped' || !forced.current.has(slot)));
+    const havePreview = !item.thumb || (p && !p.stale && (p.state !== 'skipped' || !forced.current.has(slot)));
     if (haveMeta && havePreview) return undefined;
     const t = setTimeout(() => {
       const job = item.thumb ? { slot, source: item.thumb, force: forced.current.has(slot) } : null;

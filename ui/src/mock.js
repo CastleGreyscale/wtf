@@ -38,8 +38,12 @@ const folder = (dir, name) => ({
   name, path: `${dir}/${name}`, kind: 'dir', hidden: name.startsWith('.'), ext: null, media: 'other', thumb: null, seq: null,
 });
 
+// Files "written" since startup, per folder: see mockChange below.
+const added = new Map();
+
 function listing(dir) {
   const items = [
+    ...(added.get(dir) || []).map((name) => file(dir, name)),
     folder(dir, 'comp'), folder(dir, 'plates'), folder(dir, 'renders'), folder(dir, '.cache'),
     seq(dir, 'sh010_plate.', 'exr', 1001, 1240),
     seq(dir, 'sh010_comp_v003.', 'exr', 1001, 1240, [[1107, 1107], [1180, 1182]]),
@@ -72,13 +76,25 @@ const remote = (path) => path.startsWith('/mnt/server');
 
 let req = 0;
 // The listing thumbnails and metadata are for, and its pending timers.
-let current = { req: 0, onEvent: () => {}, timers: { thumbs: [], inspect: [] } };
+let current = { req: 0, dir: null, onEvent: () => {}, timers: { thumbs: [], inspect: [] } };
+
+/**
+ * Pretend `name` just appeared in the open folder, as the core's watcher
+ * would report it. From the devtools console or Playwright:
+ * `window.mockChange('new_plate.exr')`.
+ */
+function mockChange(name) {
+  if (!current.dir) return;
+  added.set(current.dir, [...(added.get(current.dir) || []), name]);
+  current.onEvent({ type: 'changed', req: current.req });
+}
+if (typeof window !== 'undefined') window.mockChange = mockChange;
 
 export async function openDir(path, onEvent) {
   const r = ++req;
   const items = listing(path);
   Object.values(current.timers).flat().forEach(clearTimeout);
-  current = { req: r, onEvent, timers: { thumbs: [], inspect: [] } };
+  current = { req: r, dir: path, onEvent, timers: { thumbs: [], inspect: [] } };
   const half = Math.ceil(items.length / 2);
   setTimeout(() => onEvent({ type: 'batch', req: r, start: 0, added: items.slice(0, half), updated: [] }), 30);
   setTimeout(() => {

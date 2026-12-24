@@ -13,6 +13,7 @@ pub mod seq;
 pub mod storage;
 pub mod thumbs;
 pub mod tools;
+pub mod watch;
 
 pub use config::Config;
 pub use engine::{Core, Event, Events, Opened, RequestId, Settings, ThumbJob};

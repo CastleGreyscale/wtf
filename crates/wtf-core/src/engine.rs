@@ -23,6 +23,7 @@ use crate::paths;
 use crate::storage::{self, Storage};
 use crate::thumbs::{self, Cache, ThumbSize, Thumbnailer};
 use crate::tools::Tools;
+use crate::watch::{self, Fingerprint, NameHasher, Watch};
 
 /// Identifies one listing; events from a superseded request are stale.
 pub type RequestId = u64;
@@ -86,6 +87,10 @@ pub enum Event {
         source: PathBuf,
         reason: String,
     },
+    /// The open folder changed on disk: list it again to see what's new.
+    Changed {
+        req: RequestId,
+    },
 }
 
 impl Event {
@@ -98,7 +103,8 @@ impl Event {
             | Event::Meta { req, .. }
             | Event::Thumb { req, .. }
             | Event::ThumbFailed { req, .. }
-            | Event::ThumbSkipped { req, .. } => *req,
+            | Event::ThumbSkipped { req, .. }
+            | Event::Changed { req } => *req,
         }
     }
 }
@@ -139,7 +145,13 @@ impl Settings {
 }
 
 enum Command {
-    OpenDir { req: RequestId, dir: PathBuf, storage: Storage },
+    OpenDir {
+        req: RequestId,
+        dir: PathBuf,
+        storage: Storage,
+    },
+    /// From `close`: stop watching and exit.
+    Stop,
 }
 
 /// Entries per batch, and the longest a batch waits before it's sent anyway.
@@ -170,8 +182,9 @@ impl Core {
         let (cache, cache_dir) = open_cache(&settings);
         let thumbnailer = Arc::new(Thumbnailer { cache, tools: settings.tools.clone() });
         let pool = Pool::start(thumbnailer, &settings.config, ev_tx.clone());
+        let poll = settings.config.poll_interval();
 
-        std::thread::Builder::new()
+        let core_thread = std::thread::Builder::new()
             .name("wtf-core".into())
             .spawn(move || {
                 let rt = tokio::runtime::Builder::new_multi_thread()
@@ -181,6 +194,7 @@ impl Core {
                     .expect("tokio runtime");
                 rt.block_on(async move {
                     let mut current: Option<Arc<AtomicBool>> = None;
+                    let mut watching: Option<Watch> = None;
                     while let Some(cmd) = cmd_rx.recv().await {
                         match cmd {
                             Command::OpenDir { req, dir, storage } => {
@@ -188,17 +202,32 @@ impl Core {
                                 if let Some(old) = current.take() {
                                     old.store(true, Ordering::Relaxed);
                                 }
+                                // Stop watching the old folder first.
+                                drop(watching.take());
                                 let cancel = Arc::new(AtomicBool::new(false));
                                 current = Some(cancel.clone());
+                                let listed = Arc::new(Fingerprint::default());
+                                // Watch before listing: a change while the
+                                // listing runs still gets reported after it.
+                                watching = watch::start(
+                                    req,
+                                    dir.clone(),
+                                    storage.is_remote(),
+                                    poll,
+                                    listed.clone(),
+                                    ev_tx.clone(),
+                                );
                                 let tx = ev_tx.clone();
                                 // readdir is blocking (and slow over SMB/NFS):
                                 // keep it off the async workers.
                                 tokio::task::spawn_blocking(move || {
-                                    list_dir(req, dir, storage, &cancel, &tx)
+                                    list_dir(req, dir, storage, &cancel, &listed, &tx)
                                 });
                             }
+                            Command::Stop => break,
                         }
                     }
+                    drop(watching);
                     if let Some(c) = current {
                         c.store(true, Ordering::Relaxed);
                     }
@@ -206,6 +235,7 @@ impl Core {
                 rt.shutdown_background();
             })
             .expect("spawn core thread");
+        pool.threads.lock().unwrap_or_else(|e| e.into_inner()).push(core_thread);
 
         (Core { commands: cmd_tx, next_req: AtomicU64::new(1), pool, cache_dir }, ev_rx)
     }
@@ -251,6 +281,9 @@ impl Core {
     /// Dropping only signals the workers, so quitting the app never waits
     /// on a slow share.
     pub fn close(self) {
+        // The engine thread holds the folder watch: on Windows a watched
+        // folder can't be deleted either.
+        let _ = self.commands.send(Command::Stop);
         self.pool.shutdown();
         let threads = std::mem::take(&mut *self.pool.threads.lock().unwrap_or_else(|e| e.into_inner()));
         for t in threads {
@@ -500,6 +533,7 @@ fn list_dir(
     dir: PathBuf,
     storage: Storage,
     cancel: &AtomicBool,
+    listed: &Fingerprint,
     tx: &UnboundedSender<Event>,
 ) {
     let started = Instant::now();
@@ -516,6 +550,7 @@ fn list_dir(
     let mut pending = 0usize;
     let mut last_send = Instant::now();
     let mut errors = 0usize;
+    let mut names = NameHasher::default();
     let send = |f: Flush| {
         if !f.is_empty() {
             let _ = tx.send(Event::Batch { req, start: f.start, added: f.added, updated: f.updated });
@@ -531,6 +566,7 @@ fn list_dir(
             continue;
         };
         let os_name = entry.file_name();
+        names.add(&os_name);
         let (name, lossy) = match os_name.to_str() {
             Some(s) => (s.to_owned(), false),
             None => (os_name.to_string_lossy().into_owned(), true),
@@ -558,6 +594,11 @@ fn list_dir(
     }
 
     send(g.flush());
+    // With unreadable entries the names aren't all known, and a poll would
+    // fail on them anyway: such a share is only refreshed by hand.
+    if errors == 0 {
+        listed.set(names.finish());
+    }
     let _ = tx.send(Event::ListingDone { req, stats: g.stats(), elapsed: started.elapsed(), errors });
 }
 

@@ -13,6 +13,7 @@ WTF is MIT OR Apache-2.0 (see `LICENSE-MIT`, `LICENSE-APACHE`). It bundles or li
 | [SQLite](https://sqlite.org) via [rusqlite](https://github.com/rusqlite/rusqlite) (bundled) | public domain; rusqlite MIT | the thumbnail and metadata index |
 | [xxhash-rust](https://github.com/DoumanAsh/xxhash-rust) | BSL-1.0 | thumbnail cache keys |
 | [toml](https://github.com/toml-rs/toml), [serde](https://serde.rs), serde_json | MIT OR Apache-2.0 | settings, cached metadata |
+| [notify](https://github.com/notify-rs/notify) | CC0-1.0 | watching the open folder for changes |
 
 ffmpeg and ffprobe aren't bundled or linked: WTF runs whichever copies it
 finds (see the README), as separate programs.
