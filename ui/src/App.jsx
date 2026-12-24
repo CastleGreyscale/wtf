@@ -2,38 +2,92 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import * as api from './api.js';
 import { copyText } from './format.js';
 import { current, useListing, useView } from './useListing.js';
+import {
+  EMPTY, all, inOrder, range, remapSel, single, these, toggle,
+} from './selection.js';
 import Header from './components/Header.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import Grid from './components/Grid.jsx';
 import ListView from './components/ListView.jsx';
 import Detail from './components/Detail.jsx';
 import Footer from './components/Footer.jsx';
+import ContextMenu from './components/ContextMenu.jsx';
 import Toasts, { useToasts } from './components/Toasts.jsx';
 
 const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+const READ_ONLY = 'A server share: WTF only reads here';
+// How long an operation's "select what it made" waits for the listing that
+// shows it, before giving up (a folder whose watch is slow, say).
+const SELECT_WAIT_MS = 4000;
+
+/** What to paste into an app: a sequence's `####` path, else the path. */
+const pathOf = (item) => item.seq?.patterns[0]?.full ?? item.path;
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export default function App() {
   const { toasts, toast } = useToasts();
-  // The selection follows its item when a refresh moves it to a new slot.
-  const onRemap = useCallback((remap) => setSelected((s) => (s == null ? null : remap(s))), []);
+  const [sel, setSel] = useState(EMPTY);
+  const pendingSelect = useRef(null); // { names, at }: see afterOp
+  const itemsRef = useRef(null);
+
+  // A refresh moved every item to a new slot: the selection follows, or,
+  // right after an operation, what it made becomes the selection.
+  const onRemap = useCallback((remap) => {
+    const want = pendingSelect.current;
+    if (want && Date.now() - want.at < SELECT_WAIT_MS) {
+      const list = itemsRef.current.current;
+      const found = [];
+      list.forEach((it, slot) => want.names.has(it.name) && found.push(slot));
+      if (found.length) {
+        pendingSelect.current = null;
+        setSel(these(found));
+        setReveal(found[0]);
+        return;
+      }
+    }
+    setSel((s) => remapSel(s, remap));
+    setRenaming((r) => (r == null ? null : remap(r)));
+  }, []);
+
   const {
-    items, version, status, cwd, open, refresh: relist, thumbs, previews, metas, forced, force,
+    items, version, status, cwd, open, refresh: relist, hold, thumbs, previews, metas, forced, force,
   } = useListing({ onError: toast, onRemap });
+  itemsRef.current = items;
   const [places, setPlaces] = useState([]);
   const [showHidden, setShowHidden] = useState(false);
   const [view, setView] = useState('grid');
-  const [selected, setSelected] = useState(null); // a slot, see useListing
   const [scrollTo, setScrollTo] = useState(null); // a position in `slots`
+  const [reveal, setReveal] = useState(null); // a slot to scroll to once it's in `slots`
   const [history, setHistory] = useState({ back: [], forward: [] });
+  const [renaming, setRenaming] = useState(null); // a slot
+  const [menu, setMenu] = useState(null); // { x, y, slot | null, undo }
+  const [clip, setClip] = useState(null); // cut items: { dir, items, names }
+  // A drag in progress: where it started, what it carries, and whether it
+  // has moved far enough to be a drag rather than a click.
+  const drag = useRef(null);
+  const [dragView, setDragView] = useState(null); // { x, y, label, over }
   const columns = useRef(1);
   const pathRef = useRef(null);
   const contentRef = useRef(null);
   const slots = useView(items, version, showHidden);
+  const selected = sel.focus;
+  const readOnly = !!cwd?.storage?.remote;
+
+  useEffect(() => hold(renaming != null), [renaming, hold]);
+
+  useEffect(() => {
+    if (reveal == null) return;
+    const at = slots.indexOf(reveal);
+    if (at >= 0) setScrollTo(at);
+    setReveal(null);
+  }, [reveal, slots]);
 
   const go = useCallback(async (path, how = 'push') => {
     const from = cwd?.dir;
-    setSelected(null);
+    setSel(EMPTY);
+    setRenaming(null);
     setScrollTo(null);
+    pendingSelect.current = null;
     try {
       const opened = await open(path);
       if (from && opened.dir !== from) {
@@ -70,12 +124,12 @@ export default function App() {
     const item = items.current[slot];
     if (!item) return;
     if (item.kind === 'dir') go(item.path);
-    else if (item.kind === 'file') api.openDefault(item.path).catch((e) => toast(String(e)));
-    else toast('Opening sequences arrives with Open With (milestone 3)');
+    // A configured default for the type, else the desktop's (see open_item).
+    else api.openItem(item).then((msg) => msg && toast(msg), (e) => toast(String(e), 7000));
   }, [items, go, toast]);
 
-  const copy = useCallback((text) => {
-    copyText(text).then(() => toast(`Copied ${text}`, 2000), () => toast("Couldn't copy to the clipboard"));
+  const copy = useCallback((text, label = text) => {
+    copyText(text).then(() => toast(`Copied ${label}`, 2000), () => toast("Couldn't copy to the clipboard"));
   }, [toast]);
 
   const onPath = async (text, revert) => {
@@ -87,24 +141,239 @@ export default function App() {
     }
   };
 
-  // Window-wide shortcuts (the same set as the GTK version).
+  // ── Operations ────────────────────────────────────────────────────────
+  // Each refreshes the folder straight away (the watch would too, a moment
+  // later) and selects what it made once that listing is in.
+
+  const pickedItems = () => inOrder(sel, slots).map((s) => items.current[s]).filter(Boolean);
+
+  const runOp = async (promise, hint = '') => {
+    try {
+      const out = await promise;
+      if (out.message) toast(out.message + hint, 4000);
+      if (out.dir && out.dir === cwd?.dir && out.select.length) {
+        pendingSelect.current = { names: new Set(out.select), at: Date.now() };
+      }
+      relist();
+      return true;
+    } catch (e) {
+      toast(String(e), 7000);
+      return false;
+    } finally {
+      contentRef.current?.focus();
+    }
+  };
+
+  const refuseReadOnly = () => {
+    if (readOnly) toast(READ_ONLY);
+    return readOnly;
+  };
+
+  const startRename = (slot = selected) => {
+    if (slot == null || refuseReadOnly()) return;
+    setSel(single(slot));
+    setRenaming(slot);
+  };
+
+  const commitRename = (slot, name) => {
+    setRenaming(null);
+    const item = items.current[slot];
+    if (!item || name.trim() === item.name) {
+      contentRef.current?.focus();
+      return;
+    }
+    runOp(api.rename(item, name));
+  };
+
+  const trash = () => {
+    const picked = pickedItems();
+    if (!picked.length || refuseReadOnly()) return;
+    runOp(api.trashItems(picked), ' · Ctrl+Z to undo');
+  };
+
+  const cut = () => {
+    const picked = pickedItems();
+    if (!picked.length || refuseReadOnly()) return;
+    setClip({ dir: cwd.dir, items: picked, names: new Set(picked.map((i) => i.name)) });
+    toast(`Cut ${picked.length === 1 ? picked[0].name : plural(picked.length, 'item')}: Ctrl+V pastes it in another folder`);
+  };
+
+  const paste = async (dest = cwd?.dir) => {
+    if (!clip || !dest) return;
+    if (dest === cwd?.dir && refuseReadOnly()) return;
+    if (await runOp(api.moveItems(clip.items, dest), ' · Ctrl+Z to undo')) setClip(null);
+  };
+
+  const undo = () => runOp(api.undo());
+
+  const copyPaths = () => {
+    const picked = pickedItems();
+    if (!picked.length) return;
+    copy(picked.map(pathOf).join('\n'), picked.length === 1 ? pathOf(picked[0]) : plural(picked.length, 'path'));
+  };
+
+  // ── Selection and menus ─────────────────────────────────────────────
+
+  const onPick = useCallback((slot, e) => {
+    if (e.button === 2) {
+      // Right-click on something already selected keeps the selection.
+      setSel((s) => (s.picked.has(slot) ? s : single(slot)));
+      return;
+    }
+    if (e.button !== 0) return;
+    if (e.shiftKey) {
+      e.preventDefault(); // no text selection
+      setSel((s) => range(s, slot, slots, e.ctrlKey || e.metaKey));
+    } else if (e.ctrlKey || e.metaKey) setSel((s) => toggle(s, slot));
+    else {
+      // A press on one of several selected items may start dragging them
+      // all; only a release without a drag narrows to the one.
+      const keep = sel.picked.has(slot) && sel.picked.size > 1;
+      if (!keep) setSel(single(slot));
+      drag.current = { x: e.clientX, y: e.clientY, slot, narrow: keep, active: false };
+    }
+  }, [slots, sel]);
+
+  // Dragging items onto a folder (in the view or the sidebar) moves them
+  // there. Pointer events rather than HTML drag and drop: the webview's
+  // own file drop handling stays out of it.
+  const dragItems = useRef([]);
+  dragItems.current = pickedItems();
+  useEffect(() => {
+    const target = (x, y) => document.elementFromPoint(x, y)?.closest('[data-drop]')?.dataset.drop ?? null;
+    const onMove = (e) => {
+      const d = drag.current;
+      if (!d) return;
+      if (!d.active) {
+        if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) return;
+        if (readOnly || !(e.buttons & 1)) {
+          drag.current = null;
+          return;
+        }
+        d.active = true;
+        d.items = dragItems.current;
+        d.paths = new Set(d.items.map((i) => i.path));
+      }
+      let over = target(e.clientX, e.clientY);
+      // Not onto one of the items being dragged, nor where they already are.
+      if (over != null && (d.paths.has(over) || over === cwd?.dir)) over = null;
+      d.over = over;
+      const n = d.items.length;
+      setDragView({
+        x: e.clientX, y: e.clientY, over, label: n === 1 ? d.items[0].name : plural(n, 'item'),
+      });
+    };
+    const onUp = () => {
+      const d = drag.current;
+      drag.current = null;
+      if (!d) return;
+      if (d.active) {
+        setDragView(null);
+        if (d.over) runOp(api.moveItems(d.items, d.over), ' · Ctrl+Z to undo');
+      } else if (d.narrow) setSel(single(d.slot));
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape' && drag.current?.active) {
+        drag.current = null;
+        setDragView(null);
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  });
+
+  const openMenu = async (slot, e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const at = { x: e.clientX, y: e.clientY };
+    if (slot == null) setSel(EMPTY);
+    // Apps only for a single item: one launch per pick.
+    const item = slot == null ? null : items.current[slot];
+    const one = item && (!sel.picked.has(slot) || sel.picked.size <= 1);
+    const [label, apps] = await Promise.all([
+      api.undoLabel().catch(() => null),
+      one ? api.openWithList(item).catch(() => []) : [],
+    ]);
+    setMenu({ ...at, slot, undo: label, apps });
+  };
+  const closeMenu = useCallback(() => setMenu(null), []);
+
+  const menuEntries = () => {
+    const undoEntry = {
+      label: menu.undo ?? 'Undo', keys: 'Ctrl+Z', disabled: !menu.undo, onClick: undo,
+    };
+    const ro = readOnly ? { disabled: true, title: READ_ONLY } : {};
+    if (menu.slot == null) {
+      return [
+        { label: clip ? `Paste ${plural(clip.items.length, 'item')}` : 'Paste', keys: 'Ctrl+V', disabled: !clip, onClick: () => paste(), ...ro },
+        undoEntry,
+        '-',
+        { label: 'Select all', keys: 'Ctrl+A', onClick: () => setSel((s) => all(slots, s)) },
+        { label: 'Refresh', keys: 'F5', onClick: refresh },
+        { label: 'Copy folder path', onClick: () => copy(cwd.dir) },
+      ];
+    }
+    const item = items.current[menu.slot];
+    const many = sel.picked.size > 1;
+    const n = sel.picked.size;
+    const launch = (app) => () => api.openWith(item, app.id).then(toast, (e) => toast(String(e), 7000));
+    const configured = menu.apps.filter((a) => a.configured);
+    const desktop = menu.apps.filter((a) => !a.configured);
+    // A sequence opens only through an app; a folder or file also by itself.
+    const canOpen = !many && (item?.kind !== 'seq' || menu.apps.some((a) => a.default));
+    return [
+      { label: 'Open', keys: 'Enter', disabled: !canOpen, onClick: () => activate(menu.slot) },
+      ...configured.map((a) => ({ label: `Open in ${a.name}`, keys: a.default ? 'default' : undefined, onClick: launch(a) })),
+      ...(desktop.length
+        ? [{ label: 'Open with', submenu: desktop.map((a) => ({ label: a.name, onClick: launch(a) })) }]
+        : []),
+      '-',
+      { label: 'Rename…', keys: 'F2', disabled: many, onClick: () => startRename(menu.slot), ...ro },
+      { label: many ? `Cut ${n} items` : 'Cut', keys: 'Ctrl+X', onClick: cut, ...ro },
+      ...(item?.kind === 'dir' && !many
+        ? [{ label: 'Paste into folder', disabled: !clip, onClick: () => paste(item.path), ...ro }]
+        : []),
+      { label: many ? `Copy ${n} paths` : 'Copy path', keys: 'Ctrl+Shift+C', onClick: copyPaths },
+      '-',
+      { label: many ? `Move ${n} items to the trash` : 'Move to the trash', keys: 'Delete', onClick: trash, ...ro },
+      '-',
+      undoEntry,
+    ];
+  };
+
+  // Window-wide shortcuts. The editing ones leave a text field alone.
   useEffect(() => {
     const onKey = (e) => {
       const ctrl = e.ctrlKey || e.metaKey;
       const typing = isTyping(e.target);
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       let done = true;
-      if (e.altKey && e.key === 'ArrowLeft') back();
-      else if (e.altKey && e.key === 'ArrowRight') forward();
-      else if (e.altKey && e.key === 'ArrowUp') up();
-      else if (e.key === 'Backspace' && !typing) up();
-      else if (ctrl && e.key.toLowerCase() === 'l') {
+      if (e.altKey && key === 'ArrowLeft') back();
+      else if (e.altKey && key === 'ArrowRight') forward();
+      else if (e.altKey && key === 'ArrowUp') up();
+      else if (key === 'Backspace' && !typing) up();
+      else if (ctrl && key === 'l') {
         pathRef.current?.focus();
         pathRef.current?.select();
-      } else if (ctrl && e.key.toLowerCase() === 'h') setShowHidden((s) => !s);
-      else if (ctrl && e.key === '1') setView('grid');
-      else if (ctrl && e.key === '2') setView('list');
-      else if (e.key === 'F5' || (ctrl && e.key.toLowerCase() === 'r')) refresh();
-      else if (e.key === 'Escape' && !typing) setSelected(null);
+      } else if (ctrl && key === 'h') setShowHidden((s) => !s);
+      else if (ctrl && key === '1') setView('grid');
+      else if (ctrl && key === '2') setView('list');
+      else if (key === 'F5' || (ctrl && key === 'r')) refresh();
+      else if (typing) done = false;
+      else if (key === 'Escape') setSel(EMPTY);
+      else if (key === 'F2') startRename();
+      else if (key === 'Delete') trash();
+      else if (ctrl && e.shiftKey && key === 'c') copyPaths();
+      else if (ctrl && key === 'x') cut();
+      else if (ctrl && key === 'v') paste();
+      else if (ctrl && key === 'z') undo();
+      else if (ctrl && key === 'a') setSel((s) => all(slots, s));
       else done = false;
       if (done) e.preventDefault();
     };
@@ -112,7 +381,8 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  // Arrow keys move the selection through the view; Enter opens it.
+  // Arrow keys move the selection through the view (Shift extends it);
+  // Enter opens the focused item.
   const onContentKey = (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey || !slots.length) return;
     const step = view === 'grid' ? columns.current : 1;
@@ -134,12 +404,32 @@ export default function App() {
     if (target == null) return;
     e.preventDefault();
     target = Math.min(slots.length - 1, Math.max(0, target));
-    setSelected(slots[target]);
+    const slot = slots[target];
+    setSel((s) => (e.shiftKey ? range(s, slot, slots) : single(slot)));
     setScrollTo(target);
   };
 
   const selectedItem = selected == null ? null : items.current[selected] ?? null;
-  const shared = { items: items.current, slots, selected, onSelect: setSelected, onActivate: activate, scrollTo };
+  const cutSlots = clip && cwd && clip.dir === cwd.dir
+    ? new Set(slots.filter((s) => clip.names.has(items.current[s]?.name)))
+    : null;
+  const shared = {
+    items: items.current,
+    slots,
+    sel,
+    onPick,
+    onMenu: openMenu,
+    onActivate: activate,
+    scrollTo,
+    cut: cutSlots,
+    renaming,
+    dropOver: dragView?.over,
+    onRename: commitRename,
+    onRenameCancel: () => {
+      setRenaming(null);
+      contentRef.current?.focus();
+    },
+  };
   const preview = current(previews.current, selected, selectedItem);
   const meta = selected == null ? null : metas.current.get(selected);
 
@@ -185,7 +475,7 @@ export default function App() {
         onView={setView}
       />
       <div className="wtf-body">
-        <Sidebar places={places} cwd={cwd} onNavigate={go} />
+        <Sidebar places={places} cwd={cwd} onNavigate={go} dropOver={dragView?.over} />
         <main
           className="wtf-main"
           ref={contentRef}
@@ -193,8 +483,9 @@ export default function App() {
           onKeyDown={onContentKey}
           onMouseDown={(e) => {
             // A click on empty space clears the selection, as in a file manager.
-            if (!e.target.closest('.wtf-cell, .wtf-list-row, .wtf-list-head')) setSelected(null);
+            if (!e.target.closest('.wtf-cell, .wtf-list-row, .wtf-list-head') && !e.ctrlKey && !e.shiftKey) setSel(EMPTY);
           }}
+          onContextMenu={(e) => openMenu(null, e)}
         >
           {view === 'grid'
             ? (
@@ -211,6 +502,7 @@ export default function App() {
         </main>
         <Detail
           item={selectedItem}
+          count={sel.picked.size}
           cwd={cwd}
           status={status}
           meta={meta}
@@ -221,6 +513,12 @@ export default function App() {
         />
       </div>
       <Footer status={status} count={items.current.length} storage={cwd?.storage} />
+      {dragView && (
+        <div className="wtf-drag" style={{ left: dragView.x + 14, top: dragView.y + 10 }}>
+          {dragView.over ? `Move ${dragView.label} to ${dragView.over.split(/[\\/]/).pop() || dragView.over}` : dragView.label}
+        </div>
+      )}
+      {menu && <ContextMenu x={menu.x} y={menu.y} entries={menuEntries()} onClose={closeMenu} />}
       <Toasts toasts={toasts} />
     </div>
   );

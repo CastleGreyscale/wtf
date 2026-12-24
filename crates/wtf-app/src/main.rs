@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex};
 
 use tauri::ipc::Channel;
 use tauri::{Manager, State};
-use wtf_core::{Core, RequestId, places};
+use wtf_core::launch::{self, Opening};
+use wtf_core::{Config, Core, Ops, RequestId, Target, paths, places};
 
-use dto::{JobDto, Opened, PlaceDto, UiEvent, path_str};
+use dto::{ChoiceDto, JobDto, Opened, OutcomeDto, PlaceDto, TargetDto, UiEvent, path_str};
 
 /// The listing the UI is looking at. Events for any other request are from a
 /// folder it has left, and are dropped here rather than sent.
@@ -22,6 +23,8 @@ type Sink = Arc<Mutex<Option<(RequestId, Channel<UiEvent>)>>>;
 
 struct App {
     core: Core,
+    /// File operations and their undo stack.
+    ops: Arc<Ops>,
     sink: Sink,
     start_dir: PathBuf,
 }
@@ -91,10 +94,109 @@ fn resolve_path(text: String) -> Result<String, String> {
     }
 }
 
-/// Open a file with the desktop's default app.
+/// Run a file operation off the async workers: a sequence is thousands of
+/// renames, and a move across disks copies. The open folder's watch
+/// notices the result and the UI refreshes.
+async fn run_op(
+    app: &State<'_, App>,
+    op: impl FnOnce(&Ops) -> Result<wtf_core::Outcome, String> + Send + 'static,
+) -> Result<OutcomeDto, String> {
+    let ops = app.ops.clone();
+    tauri::async_runtime::spawn_blocking(move || op(&ops))
+        .await
+        .map_err(|e| format!("The operation stopped: {e}"))?
+        .map(OutcomeDto::from)
+}
+
+/// Rename an item; for a sequence, `new_name` keeps the `####`.
 #[tauri::command]
-fn open_default(path: String) -> Result<(), String> {
-    tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| format!("Can't open {path}: {e}"))
+async fn rename(target: TargetDto, new_name: String, app: State<'_, App>) -> Result<OutcomeDto, String> {
+    let target = Target::from(target);
+    run_op(&app, move |ops| ops.rename(&target, &new_name)).await
+}
+
+/// Move items into the folder `dest` (cut and paste, or a drop on a folder).
+#[tauri::command]
+async fn move_items(
+    targets: Vec<TargetDto>,
+    dest: String,
+    app: State<'_, App>,
+) -> Result<OutcomeDto, String> {
+    let targets: Vec<Target> = targets.into_iter().map(Target::from).collect();
+    run_op(&app, move |ops| ops.move_to(&targets, Path::new(&dest))).await
+}
+
+#[tauri::command]
+async fn trash_items(targets: Vec<TargetDto>, app: State<'_, App>) -> Result<OutcomeDto, String> {
+    let targets: Vec<Target> = targets.into_iter().map(Target::from).collect();
+    run_op(&app, move |ops| ops.trash(&targets)).await
+}
+
+#[tauri::command]
+async fn undo(app: State<'_, App>) -> Result<OutcomeDto, String> {
+    run_op(&app, |ops| ops.undo()).await
+}
+
+/// "Undo rename", for the menu; None when there's nothing to undo.
+#[tauri::command]
+fn undo_label(app: State<'_, App>) -> Option<String> {
+    app.ops.undo_label()
+}
+
+/// config.toml as it is now: read per call, so a new `[[open_with]]` entry
+/// shows up without a restart.
+fn config_now() -> Config {
+    Config::load(&paths::config_dir().join("config.toml"))
+}
+
+/// Blocking work (it reads the disk, the desktop's app list, or starts a
+/// process) off the async workers.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| format!("Stopped: {e}"))?
+}
+
+/// The apps an item can be opened in: configured ones, then the desktop's.
+#[tauri::command]
+async fn open_with_list(target: TargetDto) -> Result<Vec<ChoiceDto>, String> {
+    let target = Target::from(target);
+    blocking(move || {
+        let o = Opening::from_target(&target)?;
+        Ok(launch::choices(&o, &config_now()).into_iter().map(ChoiceDto::from).collect())
+    })
+    .await
+}
+
+/// Open an item in the app `id` from `open_with_list`. Returns the toast line.
+#[tauri::command]
+async fn open_with(target: TargetDto, id: String) -> Result<String, String> {
+    let target = Target::from(target);
+    blocking(move || launch::launch(&Opening::from_target(&target)?, &config_now(), &id)).await
+}
+
+/// Double-click: a configured default for the type, else the desktop's
+/// default app for a file. A sequence has no desktop default, so without
+/// a configured app it uses the first one that opens its frames.
+#[tauri::command]
+async fn open_item(target: TargetDto) -> Result<Option<String>, String> {
+    let target = Target::from(target);
+    blocking(move || {
+        let o = Opening::from_target(&target)?;
+        let config = config_now();
+        if let Some(c) = launch::choices(&o, &config).into_iter().find(|c| c.default) {
+            return launch::launch(&o, &config, &c.id).map(Some);
+        }
+        match &target {
+            Target::Path(p) => tauri_plugin_opener::open_path(p, None::<&str>)
+                .map(|()| None)
+                .map_err(|e| format!("Can't open {}: {e}", p.display())),
+            Target::Sequence { .. } => {
+                Err("No app opens this sequence: add one under [[open_with]] in config.toml".into())
+            }
+        }
+    })
+    .await
 }
 
 /// Our own argument: the folder to open, else the home folder.
@@ -136,7 +238,7 @@ fn main() {
             app.asset_protocol_scope().allow_directory(&cache_dir, true)?;
             Ok(())
         })
-        .manage(App { core, sink, start_dir: start_dir_from_args() })
+        .manage(App { core, ops: Arc::default(), sink, start_dir: start_dir_from_args() })
         .invoke_handler(tauri::generate_handler![
             start_dir,
             places,
@@ -144,7 +246,14 @@ fn main() {
             want_thumbs,
             inspect,
             resolve_path,
-            open_default
+            rename,
+            move_items,
+            trash_items,
+            undo,
+            undo_label,
+            open_with_list,
+            open_with,
+            open_item
         ])
         .run(tauri::generate_context!())
         .expect("error while running WTF");

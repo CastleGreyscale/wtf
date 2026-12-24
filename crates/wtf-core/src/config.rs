@@ -10,6 +10,12 @@
 //! local_fallback_jobs = 2      # ... and on a server share, to go easy on it
 //! local_fallback_max_mb = 200  # bigger images on a share wait for a click
 //! poll_secs = 30               # re-read an open share folder this often; 0 = never
+//!
+//! [[open_with]]                # an app for the right-click menu (see `launch`)
+//! name = "Nuke"
+//! types = ["exr", "dpx", "sequence"]   # extensions, or sequence / folder / *
+//! cmd = "nuke {seq_hash}"      # {path} {first} {seq_hash} {seq_printf} {start} {end} {dir}
+//! default = false              # double-click opens with this one
 //! ```
 //!
 //! Local folders need no setting: they're watched, so changes show at once.
@@ -24,6 +30,18 @@ pub struct Config {
     pub cache: CacheConfig,
     pub thumbs: ThumbsConfig,
     pub server: ServerConfig,
+    pub open_with: Vec<OpenWith>,
+}
+
+/// An `[[open_with]]` entry: an app and the command that opens an item in it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OpenWith {
+    pub name: String,
+    #[serde(default)]
+    pub types: Vec<String>,
+    pub cmd: String,
+    #[serde(default)]
+    pub default: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -125,5 +143,9 @@ mod tests {
         assert_eq!(d.poll_interval().as_secs(), 30);
         assert!(Config::parse("[server]\npoll_secs = 0\n").unwrap().poll_interval().is_zero());
         assert!(Config::parse("[cache]\nmax_mb = \"lots\"\n").is_err());
+        let o = Config::parse("[[open_with]]\nname = \"mpv\"\ntypes = [\"mov\"]\ncmd = \"mpv {path}\"\n")
+            .unwrap();
+        assert_eq!((o.open_with[0].name.as_str(), o.open_with[0].default), ("mpv", false));
+        assert!(d.open_with.is_empty());
     }
 }

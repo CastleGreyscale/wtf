@@ -61,7 +61,7 @@ function Preview({ item, preview, thumb, onForce }) {
 }
 
 /** The selected item, or the open folder when nothing is selected. */
-export default function Detail({ item, cwd, status, meta, preview, thumb, onCopy, onForce }) {
+export default function Detail({ item, count = 0, cwd, status, meta, preview, thumb, onCopy, onForce }) {
   const facts = [];
   if (!item) {
     if (cwd) facts.push({ k: 'Path', v: cwd.dir, copy: cwd.dir });
@@ -96,6 +96,7 @@ export default function Detail({ item, cwd, status, meta, preview, thumb, onCopy
 
   return (
     <aside className="wtf-detail">
+      {count > 1 && <div className="wtf-detail-count">{count} items selected</div>}
       <Preview item={item} preview={preview} thumb={thumb} onForce={onForce} />
       <div className="wtf-detail-title">{item ? item.name : cwd?.name ?? ''}</div>
       <div className="wtf-detail-kind">{kindText(item)}</div>

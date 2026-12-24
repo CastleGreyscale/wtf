@@ -52,6 +52,9 @@ export function useListing({ onError, onRemap }) {
   const dir = useRef(null);
   const busy = useRef(false);
   const owed = useRef(false);
+  // While held (a rename is being typed), changes wait: a refresh would
+  // move the slot out from under the text field.
+  const held = useRef(false);
   const callbacks = useRef({});
   callbacks.current = { onError, onRemap };
 
@@ -136,7 +139,7 @@ export function useListing({ onError, onRemap }) {
           if (keep) swap();
           flush();
           setStatus({ state: 'done', stats: ev.stats, elapsedMs: ev.elapsedMs, errors: ev.errors });
-          if (owed.current) relistRef.current();
+          if (owed.current && !held.current) relistRef.current();
           break;
         case 'failed':
           // A folder that's gone (deleted, unmounted) clears, refresh or not.
@@ -153,7 +156,7 @@ export function useListing({ onError, onRemap }) {
         case 'changed':
           // One listing at a time, and one more after it if changes came in
           // meanwhile: a render writing frames mustn't keep restarting it.
-          if (busy.current) owed.current = true;
+          if (busy.current || held.current) owed.current = true;
           else relistRef.current();
           break;
         case 'meta':
@@ -202,6 +205,12 @@ export function useListing({ onError, onRemap }) {
   const relistRef = useRef(refresh);
   relistRef.current = refresh;
 
+  /** Hold off automatic refreshes (true), or let the owed one run (false). */
+  const hold = useCallback((on) => {
+    held.current = on;
+    if (!on && owed.current && !busy.current) relistRef.current();
+  }, []);
+
   /** Make a skipped (big, on a share) item's thumbnails anyway. */
   const force = useCallback((slot) => {
     forced.current.add(slot);
@@ -210,7 +219,7 @@ export function useListing({ onError, onRemap }) {
     tick();
   }, []);
 
-  return { items, version, status, cwd, open, refresh, thumbs, previews, metas, forced, thumbTick, force };
+  return { items, version, status, cwd, open, refresh, hold, thumbs, previews, metas, forced, thumbTick, force };
 }
 
 /** The entry in a thumbs/previews map if it's for the item's current source. */

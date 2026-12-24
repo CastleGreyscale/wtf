@@ -1,11 +1,15 @@
 import { useEffect, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import ItemIcon from './ItemIcon.jsx';
+import RenameField from './RenameField.jsx';
+import { rowClass } from './Grid.jsx';
 import { thousands, typeText } from '../format.js';
 
 const ROW_H = 24;
 
-export default function ListView({ items, slots, selected, onSelect, onActivate, scrollTo }) {
+export default function ListView({
+  items, slots, sel, onPick, onMenu, onActivate, scrollTo, cut, renaming, onRename, onRenameCancel, dropOver,
+}) {
   const scroller = useRef(null);
   const v = useVirtualizer({
     count: slots.length,
@@ -35,14 +39,18 @@ export default function ListView({ items, slots, selected, onSelect, onActivate,
           return (
             <div
               key={slot}
-              className={`wtf-list-row wtf-list-cols${item.kind === 'dir' ? ' dir' : ''}${slot === selected ? ' selected' : ''}`}
+              className={`wtf-list-row wtf-list-cols${item.kind === 'dir' ? ' dir' : ''}${rowClass(slot, sel, cut, item, dropOver)}`}
+              data-drop={item.kind === 'dir' ? item.path : undefined}
               style={{ transform: `translateY(${row.start}px)` }}
-              onMouseDown={() => onSelect(slot)}
+              onMouseDown={(e) => onPick(slot, e)}
+              onContextMenu={(e) => onMenu(slot, e)}
               onDoubleClick={() => onActivate(slot)}
             >
               <span className="wtf-list-name">
                 <ItemIcon item={item} size={15} className="wtf-row-icon" />
-                <span title={item.name}>{item.name}</span>
+                {renaming === slot
+                  ? <RenameField item={item} onCommit={(n) => onRename(slot, n)} onCancel={onRenameCancel} />
+                  : <span title={item.name}>{item.name}</span>}
               </span>
               <span className="mono">{s?.range ?? ''}</span>
               <span className="mono num">{s ? thousands(s.count) : ''}</span>

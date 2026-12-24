@@ -23,6 +23,20 @@ Footage → Files to leave room for wider scope).
       `cuss/paths.py`.
     - `config`: `config.toml`.
     - `tools`: runs ffmpeg/ffprobe with a timeout.
+  - `ops` (M3): rename, move, trash and the session undo stack (`Ops`),
+    owned by the app. A sequence `Target` is (dir, prefix, padding, ext);
+    its frames are re-listed from disk when the operation runs. Every
+    write checks `storage::classify`. Multi-file renames and moves check
+    all destinations first and put back what was done if one fails.
+    Cross-disk moves copy then delete. Trash via the `trash` crate; undo
+    finds the files in the trash by real path and time, then restores them.
+    The real-trash test is `#[ignore]`d: `cargo test -p wtf-core --
+    --ignored trash`.
+  - `launch` (M3): open with. `[[open_with]]` config entries (word split,
+    then tokens) and, on Linux, `.desktop` entries matched by MIME type
+    (hand parsers for desktop files, shared-mime-info `globs2` and
+    `mimeapps.list`; read once per session). A sequence offers desktop apps
+    on its first frame. `examples/openwith.rs` lists what a path gets.
   - `watch` (M3): the open folder's change detection. Local folders are
     watched (`notify`), and a burst becomes one `Event::Changed`. Shares
     are polled (`server.poll_secs`, 30 s): readdir names only, compared
@@ -36,7 +50,11 @@ Footage → Files to leave room for wider scope).
     acceptance tools.
 - `crates/wtf-app/` — the `wtf` binary: Tauri 2 shell.
   - `main.rs`: the commands `start_dir`, `places`, `open_dir`,
-    `want_thumbs`, `inspect`, `resolve_path`, `open_default`. It forwards
+    `want_thumbs`, `inspect`, `resolve_path`, the file operations `rename`,
+    `move_items`, `trash_items`, `undo`, `undo_label`, and open with:
+    `open_with_list`, `open_with`, `open_item` (double-click). The
+    blocking ones run with `spawn_blocking`; open with re-reads
+    config.toml each call. It forwards
     core events to the current listing's Channel, and scopes the asset
     protocol to the cache folder.
   - `dto.rs`: what crosses IPC. Display strings, including the metadata
@@ -47,7 +65,9 @@ Footage → Files to leave room for wider scope).
   Tauri, dev server only; it draws fake thumbnails, and `/mnt/server/...`
   acts as a share; `window.mockChange(name)` fakes a file appearing),
   `useListing.js` (slots, throttled re-sort, hidden filter, per-slot
-  thumbs/previews/metas, refresh in place), `components/` (Header, Sidebar, Grid, ListView, Detail, Footer,
+  thumbs/previews/metas, refresh in place, `hold` while renaming),
+  `selection.js` (the multi-selection: picked slots, focus, anchor),
+  `components/` (also `ContextMenu`, `RenameField`) (Header, Sidebar, Grid, ListView, Detail, Footer,
   Toasts), `styles/` (`variables.css` tokens, `cuss/base.css`, `app.css`).
 
 ## Run / test
@@ -98,8 +118,14 @@ Footage → Files to leave room for wider scope).
 ## Invariants (don't break these)
 - Grouper slots are append-only and equal positions in `useListing`'s
   `items` array: `Batch.start == items.length`; updated slots replace in place.
-- The selection is a slot, not a path: a sequence's name and first-frame path
-  can change while it streams in (a lower frame arrives later); its slot can't.
+- The selection is slots, not paths: a sequence's name and first-frame path
+  can change while it streams in (a lower frame arrives later); its slot
+  can't. `sel = { picked, focus, anchor }`; `focus` is what the detail
+  panel and arrows use.
+- After an operation the UI refreshes at once and selects the outcome's
+  `select` names in the first listing that has them (`pendingSelect`).
+  Drag-to-move uses pointer events and `data-drop` (folder paths), not
+  HTML drag and drop.
 - A refresh (a `changed` event, F5) is a new listing with new slots. The old
   items stay on screen until it's done, then `useListing` swaps everything
   at once and remaps slot-keyed state by (kind, name). Carried thumbnails
@@ -141,5 +167,11 @@ Footage → Files to leave room for wider scope).
 - M3 (local ops + open with), in parts:
   - Auto-refresh ✔ (branch `m3-watch`): `watch`, `Event::Changed`, the
     `changed` UI event, refresh in place.
-  - Next: file operations (rename, move, trash, sequence rename, undo),
-    then open with (config templates + desktop entries).
+  - File operations ✔ (branch `m3-ops`, on top of `m3-watch`): `ops`,
+    multi-select, F2 rename, cut/paste, drag to a folder, trash, undo,
+    right-click menu.
+  - Open with ✔ (branch `m3-open`, on top of `m3-ops`): `launch`,
+    `open_with_list` / `open_with` / `open_item`, "Open in …" plus an
+    "Open with" submenu (`ContextMenu` panels nest).
+  - M3 is complete once these three are merged. Windows lists configured
+    apps only (no registry "Open with" yet).
