@@ -1,11 +1,16 @@
 import { forwardRef, useEffect, useState } from 'react';
-import { ArrowUp, ChevronLeft, ChevronRight, Eye, FolderOpen, LayoutGrid, List, RefreshCw } from 'lucide-react';
+import {
+  ArrowUp, Briefcase, ChevronLeft, ChevronRight, Eye, FolderOpen, LayoutGrid, List, RefreshCw,
+} from 'lucide-react';
 
 const ICON = { size: 15, strokeWidth: 1.8, 'aria-hidden': true };
 
-/** Back / forward / up, the path field, then refresh, hidden and view mode. */
+/** Back / forward / up, the path field, the project, then refresh, hidden and view mode. */
 const Header = forwardRef(function Header(
-  { cwd, canBack, canForward, onBack, onForward, onUp, onPath, onRefresh, showHidden, onToggleHidden, view, onView },
+  {
+    cwd, canBack, canForward, onBack, onForward, onUp, onPath, onRefresh, showHidden, onToggleHidden, view, onView,
+    project, onProject,
+  },
   pathRef,
 ) {
   const [text, setText] = useState('');
@@ -52,6 +57,19 @@ const Header = forwardRef(function Header(
           <span className="wtf-chip" title="A server share: WTF only reads here">{cwd.storage.label}</span>
         )}
       </form>
+
+      <button
+        type="button"
+        className={`wtf-project${project ? '' : ' none'}`}
+        disabled={!project}
+        title={project
+          ? `Project: ${project.root}\nPulls go here. Click to open it.`
+          : 'No project: browse into one, or right-click a folder → Set as project'}
+        onClick={onProject}
+      >
+        <Briefcase {...ICON} size={13} />
+        <span>{project ? project.name : 'No project'}</span>
+      </button>
 
       <button type="button" className="wtf-icon-btn" title="Refresh (F5)" onClick={onRefresh}>
         <RefreshCw {...ICON} />

@@ -2,6 +2,7 @@
 // in a plain browser, a fake backend stands in (mock.js) so the UI can be
 // worked on and screenshotted without the app.
 import { invoke, Channel, convertFileSrc } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 
 const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 // Dev server only: release builds leave mock.js out entirely.
@@ -69,3 +70,28 @@ export const openWithList = (item) => call('open_with_list', { target: targetOf(
 export const openWith = (item, id) => call('open_with', { target: targetOf(item), id });
 /** Double-click: the configured default, else the desktop's; resolves to a toast line or null. */
 export const openItem = (item) => call('open_item', { target: targetOf(item) });
+
+// ── Pull to project ─────────────────────────────────────────────────────
+
+/** { root, name } for the project `dir` is in, or null. */
+export const projectFor = (dir) => call('project_for', { dir });
+/** Make any local folder the project ("Set as project"). */
+export const projectAt = (root) => call('project_at', { root });
+/** Per item, [base, dest]: the folder it's routed to and where its files land. */
+export const pullPreview = (items, project) => call('pull_preview', { targets: items.map(targetOf), project });
+/** Queue pulls; `into` overrides the routing (a folder). Resolves to job ids. */
+export const pull = (items, project, into = null) => call('pull', { targets: items.map(targetOf), project, into });
+export const pullJobs = () => call('pull_jobs');
+/** action: 'pause' | 'resume' | 'cancel' (with id), or 'clear' (finished ones). */
+export const pullControl = (action, id = null) => call('pull_control', { action, id });
+/** Sources the project's manifest says were pulled. */
+export const pulled = (project) => call('pulled', { project });
+
+/** Every change to a transfer, as a whole job. Resolves to an unsubscribe. */
+export async function onPull(handler) {
+  if (mock) return (await mock).onPull(handler);
+  return listen('pull', (e) => handler(e.payload));
+}
+
+/** What a manifest records as an item's source: a sequence's #### path. */
+export const sourceOf = (item) => item.seq?.patterns[0]?.full ?? item.path;

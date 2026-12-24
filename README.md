@@ -5,7 +5,7 @@
 *Where's The Footage?* A sequence-aware media browser for VFX work: a Rust core
 with a Tauri + React UI, the same stack as the rest of CUSS. It runs alongside Thunar: browse projects and the read-only asset
 server, see `shot_010.####.exr [1001–1240]` as one item with its gaps, and
-(soon) pull what a project needs.
+pull what a project needs.
 
 Part of the Castle Greyscale toolset with FUK and DAMMIT.
 
@@ -27,7 +27,7 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     folder) are detected and marked read-only. Thumbnails there are made
     more gently, and files over 200 MB wait for a click.
   - Camera RAW previews are still to come.
-- **Milestone 3 (local operations), in progress:**
+- **Milestone 3 (local operations):**
   - The open folder refreshes itself when it changes: local folders at once
     (they're watched); server shares are re-read every 30 s, names only,
     and the NFS client's own folder cache (`acdirmax`, 60 s by default) can
@@ -43,6 +43,25 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     commands, plus, on Linux, the desktop's installed apps for the type
     (your default first). Double-click uses a configured `default`, else
     the desktop's default app; a sequence opens in its first configured app.
+- **Milestone 4 (pull to project), in progress:**
+  - The project is the folder pulls go into: one holding `01_projects` and
+    `02_assets` (or a `.wtf` folder). Browsing inside one makes it current,
+    and it stays current while you browse the server; right-click a folder
+    and choose "Set as project" to pick another. The header shows it.
+  - Right-click → "Pull to *project*" (Ctrl+P) copies the selection in, by
+    type: stills and image sequences to `02_assets/02_images`, audio to
+    `02_assets/03_audio`, video and everything else to `02_assets/06_stock`.
+    A sequence gets a folder of its own (`plate/plate.####.exr`); a folder
+    is copied as itself. "Pull to…" picks another folder for one pull.
+  - Transfers run one at a time, from the footer button: progress, pause,
+    resume and cancel. Pulling again skips files already there at the
+    right size, so a stopped pull picks up where it left off; a file
+    there with a different size stops the pull rather than being
+    overwritten. Each copy is checked by size (or by xxHash, see below)
+    before it gets its real name.
+  - Each finished pull is recorded in `<project>/.wtf/pulls.toml`
+    (source, destination, time, frame range, files, size), and items
+    already pulled show a green check.
 
 ## Build and run
 
@@ -71,6 +90,7 @@ bun run tauri build                # plus installers (.deb, AppImage on Linux; N
 cargo test --workspace
 cargo run --release -p wtf-core --example scan -- /path/to/folder     # listing timing
 cargo run --release -p wtf-core --example thumbs -- /path/to/folder   # thumbnail timing
+cargo run --release -p wtf-core --example pull -- <source> <project> [--seq] [--xxhash]   # one pull, with its rate
 ```
 
 `bun run dev` alone serves the UI in a browser with a fake backend, for UI work
@@ -96,6 +116,17 @@ local_fallback_jobs = 2      # ... and on a server share
 local_fallback_max_mb = 200  # bigger images on a share wait for "Preview"
 poll_secs = 30               # re-read an open share folder this often; 0 = only on F5
 
+[project]
+markers = ["01_projects", "02_assets"]  # a folder holding all of these is a project
+
+[pull]                       # where "Pull to project" puts things, inside the project
+images = "02_assets/02_images"   # stills and image sequences
+video = "02_assets/06_stock"
+audio = "02_assets/03_audio"
+other = "02_assets/06_stock"     # everything else, folders included
+sequence_folders = true      # a sequence lands in a folder of its own
+verify = "size"              # or "xxhash": read each copy back and compare
+
 # Apps for the right-click menu, as many as you like. `types` are extensions
 # (files and sequences of that type), or sequence, folder or *. Tokens:
 # {path} (a file, or a sequence's first frame), {first}, {seq_hash}
@@ -112,7 +143,7 @@ types = ["mov", "mp4", "mxf"]
 cmd = "mpv {path}"
 ```
 
-Changes to `[[open_with]]` apply on the next right-click, without a restart.
+Changes to `[[open_with]]` and `[pull]` apply on the next right-click, without a restart.
 
 ## Keys
 
@@ -133,7 +164,8 @@ Changes to `[[open_with]]` apply on the next right-click, without a restart.
 | Delete | Move to the trash |
 | Ctrl+Z | Undo the last rename, move or trash |
 | Ctrl+Shift+C | Copy the selection's paths (a sequence's as `####`) |
-| Right-click | All of the above, plus "Paste into folder" |
+| Ctrl+P | Pull the selection to the project |
+| Right-click | All of the above, plus "Paste into folder", "Pull to…" and "Set as project" |
 
 ## Licence
 

@@ -13,6 +13,8 @@ import Detail from './components/Detail.jsx';
 import Footer from './components/Footer.jsx';
 import ContextMenu from './components/ContextMenu.jsx';
 import Toasts, { useToasts } from './components/Toasts.jsx';
+import Transfers, { usePulls } from './components/Transfers.jsx';
+import PullDialog from './components/PullDialog.jsx';
 
 const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
 const READ_ONLY = 'A server share: WTF only reads here';
@@ -23,6 +25,28 @@ const SELECT_WAIT_MS = 4000;
 /** What to paste into an app: a sequence's `####` path, else the path. */
 const pathOf = (item) => item.seq?.patterns[0]?.full ?? item.path;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** `dir` is `root` or somewhere under it. */
+const within = (dir, root) => !!dir && !!root && dir.startsWith(root)
+  && (dir.length === root.length || /[\\/]/.test(dir[root.length]) || /[\\/]$/.test(root));
+/** `path` as it reads from inside `root`. */
+const under = (path, root) => (within(path, root) ? path.slice(root.length).replace(/^[\\/]+/, '') || '.' : path);
+const NO_PROJECT = 'No project yet: browse into one, or right-click a folder → Set as project';
+
+/** The current project, kept across restarts. */
+function useProject() {
+  const [project, setProject] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('wtf.project')) ?? null;
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    if (project) localStorage.setItem('wtf.project', JSON.stringify(project));
+    else localStorage.removeItem('wtf.project');
+  }, [project]);
+  return [project, setProject];
+}
 
 export default function App() {
   const { toasts, toast } = useToasts();
@@ -72,6 +96,42 @@ export default function App() {
   const slots = useView(items, version, showHidden);
   const selected = sel.focus;
   const readOnly = !!cwd?.storage?.remote;
+
+  // ── Project and pulls ───────────────────────────────────────────────
+  // Browsing inside a project makes it current; it stays so while browsing
+  // elsewhere (the server), until another is found or set by hand.
+  const [project, setProject] = useProject();
+  const [inProject, setInProject] = useState(() => new Set()); // sources already pulled
+  const [pullDialog, setPullDialog] = useState(null); // { items, base }
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const inCurrent = within(cwd?.dir, project?.root);
+
+  useEffect(() => {
+    const dir = cwd?.dir;
+    if (!dir || cwd.storage?.remote || within(dir, projectRef.current?.root)) return undefined;
+    let live = true;
+    api.projectFor(dir).then((p) => {
+      if (live && p) setProject((cur) => (cur?.root === p.root ? cur : p));
+    }, () => {});
+    return () => { live = false; };
+  }, [cwd, setProject]);
+
+  useEffect(() => {
+    setInProject(new Set());
+    if (!project) return undefined;
+    let live = true;
+    api.pulled(project.root).then((list) => live && setInProject(new Set(list)), () => {});
+    return () => { live = false; };
+  }, [project]);
+
+  const { jobs, clear: clearPulls } = usePulls({
+    onDone: (job) => {
+      if (job.project && job.project === projectRef.current?.root) {
+        setInProject((s) => new Set(s).add(job.source));
+      }
+    },
+  });
 
   useEffect(() => hold(renaming != null), [renaming, hold]);
 
@@ -206,6 +266,35 @@ export default function App() {
 
   const undo = () => runOp(api.undo());
 
+  const pullItems = async (picked, into = null) => {
+    if (!picked.length) return;
+    if (!project) {
+      toast(NO_PROJECT, 6000);
+      return;
+    }
+    if (inCurrent) {
+      toast(`Already in ${project.name}`);
+      return;
+    }
+    try {
+      await api.pull(picked, project.root, into);
+      const what = picked.length === 1 ? picked[0].name : plural(picked.length, 'item');
+      toast(`Pulling ${what} into ${project.name}`, 3000);
+    } catch (e) {
+      toast(String(e), 7000);
+    }
+  };
+
+  const pickProject = async (dir) => {
+    try {
+      const p = await api.projectAt(dir);
+      setProject(p);
+      toast(`${p.name} is the project: pulls go there`, 3000);
+    } catch (e) {
+      toast(String(e), 7000);
+    }
+  };
+
   const copyPaths = () => {
     const picked = pickedItems();
     if (!picked.length) return;
@@ -296,11 +385,14 @@ export default function App() {
     // Apps only for a single item: one launch per pick.
     const item = slot == null ? null : items.current[slot];
     const one = item && (!sel.picked.has(slot) || sel.picked.size <= 1);
-    const [label, apps] = await Promise.all([
+    // Where the item would land, for the pull entry's note and "Pull to…".
+    const canPull = item && project && !within(cwd?.dir, project.root);
+    const [label, apps, landing] = await Promise.all([
       api.undoLabel().catch(() => null),
       one ? api.openWithList(item).catch(() => []) : [],
+      canPull ? api.pullPreview([item], project.root).then((l) => l[0], () => null) : null,
     ]);
-    setMenu({ ...at, slot, undo: label, apps });
+    setMenu({ ...at, slot, undo: label, apps, landing });
   };
   const closeMenu = useCallback(() => setMenu(null), []);
 
@@ -317,6 +409,9 @@ export default function App() {
         { label: 'Select all', keys: 'Ctrl+A', onClick: () => setSel((s) => all(slots, s)) },
         { label: 'Refresh', keys: 'F5', onClick: refresh },
         { label: 'Copy folder path', onClick: () => copy(cwd.dir) },
+        ...(!readOnly && project?.root !== cwd.dir
+          ? ['-', { label: 'Set this folder as project', onClick: () => pickProject(cwd.dir) }]
+          : []),
       ];
     }
     const item = items.current[menu.slot];
@@ -327,6 +422,28 @@ export default function App() {
     const desktop = menu.apps.filter((a) => !a.configured);
     // A sequence opens only through an app; a folder or file also by itself.
     const canOpen = !many && (item?.kind !== 'seq' || menu.apps.some((a) => a.default));
+    let pullOff = null;
+    if (!project) pullOff = NO_PROJECT;
+    else if (inCurrent) pullOff = `Already in ${project.name}`;
+    const off = pullOff ? { disabled: true, title: pullOff } : {};
+    const [base, dest] = menu.landing ?? [];
+    const pullEntries = [
+      {
+        label: project ? `Pull ${many ? `${n} items ` : ''}to ${project.name}` : 'Pull to project',
+        note: !many && dest ? under(dest, project.root) : undefined,
+        keys: 'Ctrl+P',
+        onClick: () => pullItems(pickedItems()),
+        ...off,
+      },
+      {
+        label: 'Pull to…',
+        onClick: () => setPullDialog({ items: pickedItems(), base: base ?? project.root }),
+        ...off,
+      },
+      ...(item?.kind === 'dir' && !many && !readOnly && project?.root !== item.path
+        ? [{ label: 'Set as project', onClick: () => pickProject(item.path) }]
+        : []),
+    ];
     return [
       { label: 'Open', keys: 'Enter', disabled: !canOpen, onClick: () => activate(menu.slot) },
       ...configured.map((a) => ({ label: `Open in ${a.name}`, keys: a.default ? 'default' : undefined, onClick: launch(a) })),
@@ -340,6 +457,8 @@ export default function App() {
         ? [{ label: 'Paste into folder', disabled: !clip, onClick: () => paste(item.path), ...ro }]
         : []),
       { label: many ? `Copy ${n} paths` : 'Copy path', keys: 'Ctrl+Shift+C', onClick: copyPaths },
+      '-',
+      ...pullEntries,
       '-',
       { label: many ? `Move ${n} items to the trash` : 'Move to the trash', keys: 'Delete', onClick: trash, ...ro },
       '-',
@@ -373,6 +492,7 @@ export default function App() {
       else if (ctrl && key === 'x') cut();
       else if (ctrl && key === 'v') paste();
       else if (ctrl && key === 'z') undo();
+      else if (ctrl && key === 'p') pullItems(pickedItems());
       else if (ctrl && key === 'a') setSel((s) => all(slots, s));
       else done = false;
       if (done) e.preventDefault();
@@ -424,6 +544,7 @@ export default function App() {
     cut: cutSlots,
     renaming,
     dropOver: dragView?.over,
+    pulled: inProject.size ? inProject : null,
     onRename: commitRename,
     onRenameCancel: () => {
       setRenaming(null);
@@ -473,6 +594,8 @@ export default function App() {
         onToggleHidden={() => setShowHidden((s) => !s)}
         view={view}
         onView={setView}
+        project={project}
+        onProject={() => project && go(project.root)}
       />
       <div className="wtf-body">
         <Sidebar places={places} cwd={cwd} onNavigate={go} dropOver={dragView?.over} />
@@ -512,11 +635,30 @@ export default function App() {
           onForce={() => force(selected)}
         />
       </div>
-      <Footer status={status} count={items.current.length} storage={cwd?.storage} />
+      <Footer status={status} count={items.current.length} storage={cwd?.storage}>
+        <Transfers jobs={jobs} onClear={clearPulls} onOpenDest={go} />
+      </Footer>
       {dragView && (
         <div className="wtf-drag" style={{ left: dragView.x + 14, top: dragView.y + 10 }}>
           {dragView.over ? `Move ${dragView.label} to ${dragView.over.split(/[\\/]/).pop() || dragView.over}` : dragView.label}
         </div>
+      )}
+      {pullDialog && project && (
+        <PullDialog
+          count={pullDialog.items.length}
+          name={pullDialog.items[0]?.name}
+          project={project}
+          base={pullDialog.base}
+          onPull={(dir) => {
+            setPullDialog(null);
+            pullItems(pullDialog.items, dir);
+            contentRef.current?.focus();
+          }}
+          onCancel={() => {
+            setPullDialog(null);
+            contentRef.current?.focus();
+          }}
+        />
       )}
       {menu && <ContextMenu x={menu.x} y={menu.y} entries={menuEntries()} onClose={closeMenu} />}
       <Toasts toasts={toasts} />

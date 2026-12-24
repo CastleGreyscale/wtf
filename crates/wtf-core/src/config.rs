@@ -11,6 +11,17 @@
 //! local_fallback_max_mb = 200  # bigger images on a share wait for a click
 //! poll_secs = 30               # re-read an open share folder this often; 0 = never
 //!
+//! [project]
+//! markers = ["01_projects", "02_assets"]  # a folder holding all of these is a project
+//!
+//! [pull]                       # where "Pull to project" puts things, in the project
+//! images = "02_assets/02_images"   # stills and image sequences
+//! video = "02_assets/06_stock"
+//! audio = "02_assets/03_audio"
+//! other = "02_assets/06_stock"     # everything else, folders included
+//! sequence_folders = true      # a sequence lands in its own folder
+//! verify = "size"              # or "xxhash": read the copy back and compare
+//!
 //! [[open_with]]                # an app for the right-click menu (see `launch`)
 //! name = "Nuke"
 //! types = ["exr", "dpx", "sequence"]   # extensions, or sequence / folder / *
@@ -30,7 +41,58 @@ pub struct Config {
     pub cache: CacheConfig,
     pub thumbs: ThumbsConfig,
     pub server: ServerConfig,
+    pub project: ProjectConfig,
+    pub pull: PullConfig,
     pub open_with: Vec<OpenWith>,
+}
+
+/// What makes a folder a project. A `.wtf` folder always does.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ProjectConfig {
+    pub markers: Vec<String>,
+}
+
+impl Default for ProjectConfig {
+    fn default() -> Self {
+        // Brad's project template: every project has these at its top.
+        ProjectConfig { markers: vec!["01_projects".into(), "02_assets".into()] }
+    }
+}
+
+/// Where pulls land, relative to the project, by kind of item.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct PullConfig {
+    pub images: String,
+    pub video: String,
+    pub audio: String,
+    pub other: String,
+    pub sequence_folders: bool,
+    pub verify: Verify,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Verify {
+    /// The copy's size matches the source's.
+    #[default]
+    Size,
+    /// ...and its xxHash, read back from the disk, matches the source's.
+    Xxhash,
+}
+
+impl Default for PullConfig {
+    fn default() -> Self {
+        PullConfig {
+            images: "02_assets/02_images".into(),
+            video: "02_assets/06_stock".into(),
+            audio: "02_assets/03_audio".into(),
+            other: "02_assets/06_stock".into(),
+            sequence_folders: true,
+            verify: Verify::Size,
+        }
+    }
 }
 
 /// An `[[open_with]]` entry: an app and the command that opens an item in it.
@@ -147,5 +209,12 @@ mod tests {
             .unwrap();
         assert_eq!((o.open_with[0].name.as_str(), o.open_with[0].default), ("mpv", false));
         assert!(d.open_with.is_empty());
+        assert_eq!((d.pull.images.as_str(), d.pull.verify), ("02_assets/02_images", Verify::Size));
+        let p = Config::parse("[pull]\nverify = \"xxhash\"\nother = \"stock\"\n").unwrap();
+        assert_eq!(
+            (p.pull.verify, p.pull.other.as_str(), p.pull.video.as_str()),
+            (Verify::Xxhash, "stock", "02_assets/06_stock")
+        );
+        assert_eq!(d.project.markers, ["01_projects", "02_assets"]);
     }
 }

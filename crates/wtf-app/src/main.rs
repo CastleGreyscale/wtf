@@ -11,11 +11,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tauri::ipc::Channel;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use wtf_core::launch::{self, Opening};
+use wtf_core::project::{self, Project};
+use wtf_core::pull::{Puller, Request};
 use wtf_core::{Config, Core, Ops, RequestId, Target, paths, places};
 
-use dto::{ChoiceDto, JobDto, Opened, OutcomeDto, PlaceDto, TargetDto, UiEvent, path_str};
+use dto::{
+    ChoiceDto, JobDto, Opened, OutcomeDto, PlaceDto, ProjectDto, PullJobDto, TargetDto, UiEvent, path_str,
+};
 
 /// The listing the UI is looking at. Events for any other request are from a
 /// folder it has left, and are dropped here rather than sent.
@@ -199,6 +203,112 @@ async fn open_item(target: TargetDto) -> Result<Option<String>, String> {
     .await
 }
 
+// ── Pull to project ─────────────────────────────────────────────────────
+
+/// The transfer queue. Its jobs report through the `pull` app event, not a
+/// listing's channel: they outlive the folder they were started from.
+struct Pulls(Puller);
+
+/// The project `dir` is in, if any (a local folder with the template, or
+/// with a `.wtf` folder).
+#[tauri::command]
+async fn project_for(dir: String) -> Result<Option<ProjectDto>, String> {
+    blocking(move || Ok(project::find(Path::new(&dir), &config_now()).map(ProjectDto::from))).await
+}
+
+/// Make `root` the project by hand ("Set as project"): any local folder.
+#[tauri::command]
+async fn project_at(root: String) -> Result<ProjectDto, String> {
+    blocking(move || {
+        let root = PathBuf::from(root);
+        if !root.is_dir() {
+            return Err(format!("Not a folder: {}", root.display()));
+        }
+        if wtf_core::storage::classify(&root).is_remote() {
+            return Err(format!("{} is on a server share: pulls can't go there", root.display()));
+        }
+        Ok(Project::at(&root).into())
+    })
+    .await
+}
+
+/// Where each item would go in `project`: the folder it's routed to
+/// (`base`, what the dialog offers to change) and where its files land
+/// (`dest`: a sequence's own folder, a folder's copy).
+#[tauri::command]
+async fn pull_preview(targets: Vec<TargetDto>, project: String) -> Result<Vec<[String; 2]>, String> {
+    blocking(move || {
+        let config = config_now();
+        let project = Project::at(Path::new(&project));
+        Ok(targets
+            .into_iter()
+            .map(|t| {
+                let t = Target::from(t);
+                let base = project::default_base(&t, &project, &config.pull);
+                [path_str(&base), path_str(&project::landing(&t, &base, &config.pull))]
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Queue pulls into `project`: each to its default place, or all into the
+/// folder `into` (still with a sequence's own folder).
+/// Async: routing stats each source (is it a folder?), over the network.
+#[tauri::command]
+async fn pull(
+    targets: Vec<TargetDto>,
+    project: String,
+    into: Option<String>,
+    pulls: State<'_, Pulls>,
+) -> Result<Vec<u64>, String> {
+    let config = config_now();
+    let project = Project::at(Path::new(&project));
+    let mut ids = Vec::new();
+    for t in targets {
+        let target = Target::from(t);
+        let base = match &into {
+            Some(dir) => PathBuf::from(dir),
+            None => project::default_base(&target, &project, &config.pull),
+        };
+        let dest = project::landing(&target, &base, &config.pull);
+        ids.push(pulls.0.add(Request {
+            target,
+            dest,
+            project: Some(project.clone()),
+            verify: config.pull.verify,
+        })?);
+    }
+    Ok(ids)
+}
+
+#[tauri::command]
+fn pull_jobs(pulls: State<'_, Pulls>) -> Vec<PullJobDto> {
+    pulls.0.jobs().iter().map(PullJobDto::from).collect()
+}
+
+/// "pause" | "resume" | "cancel" a job, or "clear" the finished ones.
+#[tauri::command]
+fn pull_control(action: String, id: Option<u64>, pulls: State<'_, Pulls>) -> Result<(), String> {
+    match (action.as_str(), id) {
+        ("pause", Some(id)) => pulls.0.pause(id),
+        ("resume", Some(id)) => pulls.0.resume(id),
+        ("cancel", Some(id)) => pulls.0.cancel(id),
+        ("clear", _) => pulls.0.clear_finished(),
+        _ => return Err(format!("Unknown pull action {action}")),
+    }
+    Ok(())
+}
+
+/// What `project`'s manifest says was pulled: sources, for the badges.
+#[tauri::command]
+async fn pulled(project: String) -> Result<Vec<String>, String> {
+    blocking(move || {
+        Ok(project::pulls(&Project::at(Path::new(&project))).into_iter().map(|p| p.source).collect())
+    })
+    .await
+}
+
 /// Our own argument: the folder to open, else the home folder.
 fn start_dir_from_args() -> PathBuf {
     std::env::args_os()
@@ -236,6 +346,10 @@ fn main() {
             // The webview may load images from the thumbnail cache and
             // nowhere else on disk.
             app.asset_protocol_scope().allow_directory(&cache_dir, true)?;
+            let handle = app.handle().clone();
+            app.manage(Pulls(Puller::start(move |job| {
+                let _ = handle.emit("pull", PullJobDto::from(job));
+            })));
             Ok(())
         })
         .manage(App { core, ops: Arc::default(), sink, start_dir: start_dir_from_args() })
@@ -253,7 +367,14 @@ fn main() {
             undo_label,
             open_with_list,
             open_with,
-            open_item
+            open_item,
+            project_for,
+            project_at,
+            pull_preview,
+            pull,
+            pull_jobs,
+            pull_control,
+            pulled
         ])
         .run(tauri::generate_context!())
         .expect("error while running WTF");
