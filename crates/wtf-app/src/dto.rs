@@ -617,6 +617,23 @@ impl From<Outcome> for OutcomeDto {
     }
 }
 
+/// An app in the Open with menu.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChoiceDto {
+    id: String,
+    name: String,
+    /// From config.toml: shown in the menu itself, not under "Open with".
+    configured: bool,
+    default: bool,
+}
+
+impl From<wtf_core::launch::Choice> for ChoiceDto {
+    fn from(c: wtf_core::launch::Choice) -> Self {
+        ChoiceDto { id: c.id, name: c.name, configured: c.configured, default: c.default }
+    }
+}
+
 /// Where a navigation landed: the folder plus what the header needs.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

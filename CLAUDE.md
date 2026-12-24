@@ -32,6 +32,11 @@ Footage → Files to leave room for wider scope).
     finds the files in the trash by real path and time, then restores them.
     The real-trash test is `#[ignore]`d: `cargo test -p wtf-core --
     --ignored trash`.
+  - `launch` (M3): open with. `[[open_with]]` config entries (word split,
+    then tokens) and, on Linux, `.desktop` entries matched by MIME type
+    (hand parsers for desktop files, shared-mime-info `globs2` and
+    `mimeapps.list`; read once per session). A sequence offers desktop apps
+    on its first frame. `examples/openwith.rs` lists what a path gets.
   - `watch` (M3): the open folder's change detection. Local folders are
     watched (`notify`), and a burst becomes one `Event::Changed`. Shares
     are polled (`server.poll_secs`, 30 s): readdir names only, compared
@@ -45,9 +50,11 @@ Footage → Files to leave room for wider scope).
     acceptance tools.
 - `crates/wtf-app/` — the `wtf` binary: Tauri 2 shell.
   - `main.rs`: the commands `start_dir`, `places`, `open_dir`,
-    `want_thumbs`, `inspect`, `resolve_path`, `open_default`, and the file
-    operations `rename`, `move_items`, `trash_items`, `undo`, `undo_label`
-    (run with `spawn_blocking`). It forwards
+    `want_thumbs`, `inspect`, `resolve_path`, the file operations `rename`,
+    `move_items`, `trash_items`, `undo`, `undo_label`, and open with:
+    `open_with_list`, `open_with`, `open_item` (double-click). The
+    blocking ones run with `spawn_blocking`; open with re-reads
+    config.toml each call. It forwards
     core events to the current listing's Channel, and scopes the asset
     protocol to the cache folder.
   - `dto.rs`: what crosses IPC. Display strings, including the metadata
@@ -163,4 +170,8 @@ Footage → Files to leave room for wider scope).
   - File operations ✔ (branch `m3-ops`, on top of `m3-watch`): `ops`,
     multi-select, F2 rename, cut/paste, drag to a folder, trash, undo,
     right-click menu.
-  - Next: open with (config templates + desktop entries).
+  - Open with ✔ (branch `m3-open`, on top of `m3-ops`): `launch`,
+    `open_with_list` / `open_with` / `open_item`, "Open in …" plus an
+    "Open with" submenu (`ContextMenu` panels nest).
+  - M3 is complete once these three are merged. Windows lists configured
+    apps only (no registry "Open with" yet).

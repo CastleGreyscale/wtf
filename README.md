@@ -39,6 +39,10 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     the frames already done. Ctrl+Z undoes renames and moves, and brings
     trashed files back from the trash.
   - Never on a server share: those stay read-only.
+  - Open with: apps from `config.toml` (below) with sequence-aware
+    commands, plus, on Linux, the desktop's installed apps for the type
+    (your default first). Double-click uses a configured `default`, else
+    the desktop's default app; a sequence opens in its first configured app.
 
 ## Build and run
 
@@ -91,7 +95,24 @@ local_jobs = 0               # thumbnails made at once on local disks; 0 = half 
 local_fallback_jobs = 2      # ... and on a server share
 local_fallback_max_mb = 200  # bigger images on a share wait for "Preview"
 poll_secs = 30               # re-read an open share folder this often; 0 = only on F5
+
+# Apps for the right-click menu, as many as you like. `types` are extensions
+# (files and sequences of that type), or sequence, folder or *. Tokens:
+# {path} (a file, or a sequence's first frame), {first}, {seq_hash}
+# (shot.####.exr), {seq_printf} (shot.%04d.exr), {start}, {end}, {dir}.
+[[open_with]]
+name = "Nuke"
+types = ["exr", "dpx", "sequence"]
+cmd = "nuke {seq_hash}"
+default = true               # double-click opens these with it
+
+[[open_with]]
+name = "mpv"
+types = ["mov", "mp4", "mxf"]
+cmd = "mpv {path}"
 ```
+
+Changes to `[[open_with]]` apply on the next right-click, without a restart.
 
 ## Keys
 
