@@ -9,7 +9,10 @@
 //! [server]
 //! local_fallback_jobs = 2      # ... and on a server share, to go easy on it
 //! local_fallback_max_mb = 200  # bigger images on a share wait for a click
+//! poll_secs = 30               # re-read an open share folder this often; 0 = never
 //! ```
+//!
+//! Local folders need no setting: they're watched, so changes show at once.
 
 use std::path::Path;
 
@@ -41,6 +44,7 @@ pub struct ThumbsConfig {
 pub struct ServerConfig {
     pub local_fallback_jobs: usize,
     pub local_fallback_max_mb: u64,
+    pub poll_secs: u64,
 }
 
 impl Default for CacheConfig {
@@ -53,7 +57,11 @@ impl Default for CacheConfig {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        ServerConfig { local_fallback_jobs: 2, local_fallback_max_mb: 200 }
+        // Spec: about 30 s. A poll is one readdir of the open folder, names
+        // only: 0.3-0.8 ms for 900 entries over NFS. The NFS client caches
+        // folders too (acdirmax, 60 s by default), so a server-side change
+        // can take that much longer to show.
+        ServerConfig { local_fallback_jobs: 2, local_fallback_max_mb: 200, poll_secs: 30 }
     }
 }
 
@@ -89,6 +97,11 @@ impl Config {
         self.cache.max_mb.saturating_mul(1 << 20)
     }
 
+    /// How often an open share folder is re-read; zero = never.
+    pub fn poll_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.server.poll_secs)
+    }
+
     pub fn remote_max_bytes(&self) -> u64 {
         self.server.local_fallback_max_mb.saturating_mul(1 << 20)
     }
@@ -109,6 +122,8 @@ mod tests {
 
         let c = Config::parse("[server]\nlocal_fallback_jobs = 1\n[thumbs]\nlocal_jobs = 3\n").unwrap();
         assert_eq!((c.remote_jobs(), c.local_jobs(), c.cache.max_mb), (1, 3, 2048));
+        assert_eq!(d.poll_interval().as_secs(), 30);
+        assert!(Config::parse("[server]\npoll_secs = 0\n").unwrap().poll_interval().is_zero());
         assert!(Config::parse("[cache]\nmax_mb = \"lots\"\n").is_err());
     }
 }

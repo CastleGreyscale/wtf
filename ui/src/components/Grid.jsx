@@ -101,7 +101,10 @@ export default function Grid({
       for (let r = first; r <= last; r++) {
         for (const slot of slots.slice(r * cols, r * cols + cols)) {
           const item = items[slot];
-          if (!item?.thumb || current(thumbs, slot, item)) continue;
+          if (!item?.thumb) continue;
+          // Stale: carried over a refresh, the file may have been rewritten.
+          const have = current(thumbs, slot, item);
+          if (have && !have.stale) continue;
           const job = { slot, source: item.thumb, force: forced.has(slot) };
           (r >= visFirst && r <= visLast ? visible : prefetch).push(job);
         }

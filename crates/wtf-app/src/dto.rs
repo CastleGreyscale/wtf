@@ -508,6 +508,10 @@ pub enum UiEvent {
         source: String,
         reason: String,
     },
+    /// The folder changed on disk; the UI lists it again in place.
+    Changed {
+        req: u64,
+    },
 }
 
 impl UiEvent {
@@ -542,6 +546,7 @@ impl UiEvent {
             Event::ThumbSkipped { req, slot, size, source, reason } => {
                 UiEvent::ThumbSkipped { req, slot, size: size_name(size), source: path_str(&source), reason }
             }
+            Event::Changed { req } => UiEvent::Changed { req },
         })
     }
 }
@@ -679,7 +684,12 @@ mod tests {
         assert_eq!(thumb["size"], "preview");
         assert!(thumb["file"].as_str().unwrap().ends_with(".jpg"));
         assert!(Path::new(thumb["file"].as_str().unwrap()).starts_with(core.cache_dir()));
-        drop(core);
+
+        // A new file in the open (local, so watched) folder.
+        std::fs::write(dir.join("sh010.1003.exr"), b"").unwrap();
+        let v = serde_json::to_value(UiEvent::from_core(events.blocking_recv().unwrap()).unwrap()).unwrap();
+        assert_eq!(v, json!({"type": "changed", "req": req}));
+        core.close();
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -26,7 +26,12 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
   - Server shares (NFS, SMB, sshfs; also when mounted inside your home
     folder) are detected and marked read-only. Thumbnails there are made
     more gently, and files over 200 MB wait for a click.
-  - Camera RAW previews and auto-refresh are still to come.
+  - Camera RAW previews are still to come.
+- **Milestone 3 (local operations), in progress:**
+  - The open folder refreshes itself when it changes: local folders at once
+    (they're watched); server shares are re-read every 30 s, names only,
+    and the NFS client's own folder cache (`acdirmax`, 60 s by default) can
+    add to that. The selection and scroll position stay put.
 
 ## Build and run
 
@@ -78,6 +83,7 @@ local_jobs = 0               # thumbnails made at once on local disks; 0 = half 
 [server]
 local_fallback_jobs = 2      # ... and on a server share
 local_fallback_max_mb = 200  # bigger images on a share wait for "Preview"
+poll_secs = 30               # re-read an open share folder this often; 0 = only on F5
 ```
 
 ## Keys

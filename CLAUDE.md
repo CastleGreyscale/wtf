@@ -23,9 +23,15 @@ Footage → Files to leave room for wider scope).
       `cuss/paths.py`.
     - `config`: `config.toml`.
     - `tools`: runs ffmpeg/ffprobe with a timeout.
+  - `watch` (M3): the open folder's change detection. Local folders are
+    watched (`notify`), and a burst becomes one `Event::Changed`. Shares
+    are polled (`server.poll_secs`, 30 s): readdir names only, compared
+    with the fingerprint the listing left.
+
   - `engine`: `Core`. Commands in, `Event` out. It owns the listing
     runtime thread plus the inspection pool (worker threads behind a
-    priority queue: inspect > visible > prefetch).
+    priority queue: inspect > visible > prefetch), and the open folder's
+    `watch`, started before its listing.
   - `examples/scan.rs` (M1) and `examples/thumbs.rs` (M2) are the
     acceptance tools.
 - `crates/wtf-app/` — the `wtf` binary: Tauri 2 shell.
@@ -39,8 +45,9 @@ Footage → Files to leave room for wider scope).
   `bun run tauri icon`).
 - `ui/` — React 18 + Vite, bun. `api.js` (IPC; `mock.js` stands in outside
   Tauri, dev server only; it draws fake thumbnails, and `/mnt/server/...`
-  acts as a share), `useListing.js` (slots, throttled re-sort, hidden filter,
-  per-slot thumbs/previews/metas), `components/` (Header, Sidebar, Grid, ListView, Detail, Footer,
+  acts as a share; `window.mockChange(name)` fakes a file appearing),
+  `useListing.js` (slots, throttled re-sort, hidden filter, per-slot
+  thumbs/previews/metas, refresh in place), `components/` (Header, Sidebar, Grid, ListView, Detail, Footer,
   Toasts), `styles/` (`variables.css` tokens, `cuss/base.css`, `app.css`).
 
 ## Run / test
@@ -93,6 +100,13 @@ Footage → Files to leave room for wider scope).
   `items` array: `Batch.start == items.length`; updated slots replace in place.
 - The selection is a slot, not a path: a sequence's name and first-frame path
   can change while it streams in (a lower frame arrives later); its slot can't.
+- A refresh (a `changed` event, F5) is a new listing with new slots. The old
+  items stay on screen until it's done, then `useListing` swaps everything
+  at once and remaps slot-keyed state by (kind, name). Carried thumbnails
+  and metadata are marked `stale`: shown, but asked for again. The new req
+  goes live (`setCwd`) only at the swap, so no thumbnail is requested under
+  the new req with old slots. One listing at a time; changes during one
+  queue one more.
 - Sequence key = (prefix, padding width, ext). Only the last digit run before
   the extension is a frame; `v003`-style versions (a `v` not inside a word)
   are not frames. One-frame groups display as plain files.
@@ -106,8 +120,7 @@ Footage → Files to leave room for wider scope).
 - UI moved from GTK4/relm4 to Tauri + React ✔ (CUSS decision, before M2).
 - M2 ✔: metadata panel, local thumbnails, SQLite cache, local vs remote
   detection.
-  - Deferred with Brad: camera RAW previews (later) and auto-refresh /
-    watching (M3, with file operations).
+  - Deferred with Brad: camera RAW previews (later).
 - Windows build + CI ✔ (PR #5): `.github/workflows/ci.yml`.
   - Runs clippy `-D warnings` and tests on Linux and Windows at the MSRV,
     plus fmt on Linux. Linux has ffmpeg, so the thumbnail route tests run
@@ -125,3 +138,8 @@ Footage → Files to leave room for wider scope).
       install, with no console flashes;
     - a drive root hides `$RECYCLE.BIN` and `System Volume Information`;
     - `start_dir` works from an argument, and drives show in the sidebar.
+- M3 (local ops + open with), in parts:
+  - Auto-refresh ✔ (branch `m3-watch`): `watch`, `Event::Changed`, the
+    `changed` UI event, refresh in place.
+  - Next: file operations (rename, move, trash, sequence rename, undo),
+    then open with (config templates + desktop entries).
