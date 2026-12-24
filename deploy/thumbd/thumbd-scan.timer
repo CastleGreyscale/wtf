@@ -1,0 +1,11 @@
+# /etc/systemd/system/thumbd-scan.timer: the scan, nightly at 02:00 (or at
+# the next boot, if the server was off then).
+[Unit]
+Description=Nightly thumbd scan
+
+[Timer]
+OnCalendar=*-*-* 02:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

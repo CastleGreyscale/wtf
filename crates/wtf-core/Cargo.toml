@@ -17,6 +17,8 @@ serde_json = "1.0.157"
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 toml = "1.2.3"
 trash = "5.4.2"
+# thumbd client: plain HTTP on the LAN, so no TLS stack.
+ureq = { version = "3.6.0", default-features = false }
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 
 [target."cfg(windows)".dependencies]

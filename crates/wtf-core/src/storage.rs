@@ -3,7 +3,7 @@
 //! shares mounted anywhere, including nested inside `$HOME` (systemd
 //! automount puts NFS under ~/Projects, for example).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Storage {
@@ -41,25 +41,93 @@ fn remote_fs(fs: &str) -> bool {
         )
 }
 
-/// The file system holding `dir`, from /proc/self/mountinfo text: the
-/// longest mount point that contains it. Several mounts can share one point
-/// (autofs with NFS mounted over it); the last listed is the one on top.
-pub fn fs_type_for(mountinfo: &str, dir: &Path) -> Option<String> {
-    let mut best: Option<(usize, String)> = None;
+/// A mount, as /proc/self/mountinfo lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mount {
+    pub point: PathBuf,
+    /// `nfs4`, `cifs`, `ext4`...
+    pub fs: String,
+    /// What's mounted: `host:/export` for NFS, `//host/share` for SMB.
+    pub source: String,
+}
+
+impl Mount {
+    /// Where `path` (under `point`) is on the server: `host` and its path
+    /// there, for NFS (`host:/export` + the rest). Other file systems don't
+    /// say, so None.
+    pub fn server_path(&self, path: &Path) -> Option<(String, String)> {
+        if !self.fs.starts_with("nfs") {
+            return None;
+        }
+        // An export is absolute, so the first ":/" ends the host, even an
+        // IPv6 one ([fd00::1]:/export).
+        let (host, export) = self.source.split_once(":/")?;
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let rest = path.strip_prefix(&self.point).ok()?;
+        Some((host.to_owned(), join_server(&format!("/{export}"), rest)?))
+    }
+}
+
+/// `prefix` (a server path, `/`-separated) plus the local `rest`, whatever
+/// the local separator. None for a name that isn't UTF-8.
+pub fn join_server(prefix: &str, rest: &Path) -> Option<String> {
+    let mut out = prefix.trim_end_matches('/').to_owned();
+    for c in rest.components() {
+        match c {
+            std::path::Component::Normal(n) => {
+                out.push('/');
+                out.push_str(n.to_str()?);
+            }
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if out.is_empty() {
+        out.push('/');
+    }
+    Some(out)
+}
+
+/// The mount holding `dir`, from /proc/self/mountinfo text: the longest
+/// mount point that contains it. Several mounts can share one point (autofs
+/// with NFS mounted over it); the last listed is the one on top.
+pub fn mount_for(mountinfo: &str, dir: &Path) -> Option<Mount> {
+    let mut best: Option<(usize, Mount)> = None;
     for line in mountinfo.lines() {
         // 36 35 98:0 /root /mnt/point opts [optional...] - fstype source superopts
         let Some((left, right)) = line.split_once(" - ") else { continue };
         let Some(point) = left.split(' ').nth(4) else { continue };
-        let Some(fs) = right.split(' ').next() else { continue };
+        let mut right = right.split(' ');
+        let (Some(fs), Some(source)) = (right.next(), right.next()) else { continue };
         let point = unescape_mount(point);
         if dir.starts_with(&point) {
             let depth = Path::new(&point).components().count();
             if best.as_ref().is_none_or(|(d, _)| depth >= *d) {
-                best = Some((depth, fs.to_owned()));
+                let m = Mount { point: point.into(), fs: fs.to_owned(), source: unescape_mount(source) };
+                best = Some((depth, m));
             }
         }
     }
-    best.map(|(_, fs)| fs)
+    best.map(|(_, m)| m)
+}
+
+/// The file system holding `dir` (see `mount_for`).
+pub fn fs_type_for(mountinfo: &str, dir: &Path) -> Option<String> {
+    mount_for(mountinfo, dir).map(|m| m.fs)
+}
+
+/// The mount `path` is on, read fresh (Linux; None elsewhere).
+pub fn mount_of(path: &Path) -> Option<Mount> {
+    #[cfg(target_os = "linux")]
+    {
+        let info = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+        mount_for(&info, path)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 /// mountinfo writes space, tab, newline and backslash as `\040`-style octal.
@@ -179,6 +247,30 @@ mod tests {
         assert_eq!(kind("/home/brad/remote/x"), remote("fuse.sshfs"));
         assert_eq!(kind("/mnt/studio share/plates"), remote("cifs"));
         assert_eq!(kind("/mnt/scratch"), Storage::Local);
+    }
+
+    #[test]
+    fn server_paths_from_nfs_mounts() {
+        let at = |p: &str| {
+            let m = mount_for(MOUNTINFO, Path::new(p)).unwrap();
+            m.server_path(Path::new(p))
+        };
+        assert_eq!(
+            at("/home/brad/Projects/archive/2024/sh010.1001.exr"),
+            Some(("wopr".into(), "/archive/2024/sh010.1001.exr".into()))
+        );
+        assert_eq!(at("/home/brad/Projects/archive"), Some(("wopr".into(), "/archive".into())));
+        // Not NFS: the source doesn't name a server path.
+        assert_eq!(at("/mnt/studio share/plates"), None);
+        assert_eq!(at("/home/brad/remote/x"), None);
+        assert_eq!(mount_for(MOUNTINFO, Path::new("/mnt/studio share/a")).unwrap().source, "//nas/studio");
+        assert_eq!(
+            join_server("/mnt/raid/assets/", Path::new("a/b.exr")).as_deref(),
+            Some("/mnt/raid/assets/a/b.exr")
+        );
+        assert_eq!(join_server("/x", Path::new("../etc")), None);
+        let v6 = Mount { point: "/m".into(), fs: "nfs4".into(), source: "[fd00::1]:/srv".into() };
+        assert_eq!(v6.server_path(Path::new("/m/a")), Some(("fd00::1".into(), "/srv/a".into())));
     }
 
     #[test]

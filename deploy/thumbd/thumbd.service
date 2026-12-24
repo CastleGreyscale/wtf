@@ -1,0 +1,27 @@
+# /etc/systemd/system/thumbd.service: the API, always on.
+[Unit]
+Description=thumbd: thumbnails and metadata for WTF
+Wants=network-online.target
+After=network-online.target remote-fs.target
+
+[Service]
+User=thumbd
+Group=thumbd
+ExecStart=/usr/local/bin/thumbd serve --config /etc/thumbd.toml
+Restart=on-failure
+RestartSec=5
+# Read-only everywhere except its cache.
+ProtectSystem=strict
+ReadWritePaths=/var/cache/thumbd
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

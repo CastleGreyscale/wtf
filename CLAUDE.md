@@ -18,7 +18,8 @@ Footage → Files to leave room for wider scope).
     - `thumbs`: decode routes, the sRGB view, `Cache` (JPEGs plus
       `index.sqlite`, LRU), and `Thumbnailer`.
     - `storage`: local vs server, from `/proc/self/mountinfo` on Linux and
-      `GetDriveTypeW` / UNC paths on Windows.
+      `GetDriveTypeW` / UNC paths on Windows. `Mount::server_path` turns
+      an NFS path into its path on the server (`host:/export` + the rest).
     - `paths`: the cuss folder layout and `find_tool`, mirroring
       `cuss/paths.py`.
     - `config`: `config.toml`.
@@ -57,6 +58,17 @@ Footage → Files to leave room for wider scope).
     runs one pull and prints its rate (≈ 70 MB/s from the NFS share: the
     1 GbE link, not the copy loop).
 
+  - `service` (M5): the thumbd client (ureq, plain HTTP, no connection
+    reuse: tiny_http doesn't set TCP_NODELAY, and a reused connection
+    waited 40 ms per answer). `Fetch::{Got, Failed, Here}`: `Failed` is
+    final (thumbd couldn't decode it either); `Here` means make it locally
+    (unmapped, 403/404/409/5xx, or unreachable; unreachable rests the
+    service for 30 s). Only mounts from `thumb_service`'s host are sent;
+    `[server.thumb_map]` overrides. `Thumbnailer` tries cache → thumbd →
+    local; `without_decoding` is cache → thumbd only, for files too big to
+    read over a share (the engine's size gate). The engine lifts the
+    two-at-a-time share limit while thumbd answers, and POSTs the prefetch
+    list to `/enqueue`. `examples/service.rs` asks thumbd about files.
   - `engine`: `Core`. Commands in, `Event` out. It owns the listing
     runtime thread plus the inspection pool (worker threads behind a
     priority queue: inspect > visible > prefetch), and the open folder's
@@ -78,6 +90,14 @@ Footage → Files to leave room for wider scope).
     fact rows, are computed here, with the contract test. `tauri.conf.json`,
   `capabilities/`, `icons/` (generated from `assets/wtf_mark_1024.png` with
   `bun run tauri icon`).
+- `crates/thumbd/` (M5) — the server: `serve` (tiny_http; `GET /thumb`,
+  `/meta`, `/health`, `POST /enqueue`) and `scan` (nightly: grid thumbnail
+  + metadata per item, same grouper so the same middle frame; previews on
+  demand). Reuses wtf-core's `Thumbnailer` and `Cache` (`open_with` for a
+  bigger metadata table). `config::allowed` canonicalises every path and
+  refuses anything outside `roots` (403), so symlinks and `..` can't leave
+  them. `deploy/thumbd/`: `build.sh` (static musl binary via Docker
+  `rust:1.93-alpine`), example `thumbd.toml`, systemd units, `INSTALL.md`.
 - `ui/` — React 18 + Vite, bun. `api.js` (IPC; `mock.js` stands in outside
   Tauri, dev server only; it draws fake thumbnails, and `/mnt/server/...`
   acts as a share; `~/shows/demo` is a project and pulls into it are
@@ -106,6 +126,11 @@ Footage → Files to leave room for wider scope).
   - NFS: a 63 MB EXR ≈ 1.6 s.
   - A second run is all cache hits (≈ 0 s).
   - Set `WTF_CACHE_DIR` to keep test runs out of the real cache.
+- thumbd without the server: a local `thumbd serve --config <scratch>.toml`
+  with `bind = "127.0.0.1:18484"` and a root on the NFS mount, then WTF's
+  side with `WTF_CONFIG_DIR` pointing at a config.toml that has
+  `thumb_service = "http://127.0.0.1:18484"` and an identity
+  `[server.thumb_map]` for that root (`examples/thumbs` runs the engine).
 - Port 1420 is often taken by Brad's own `tauri dev`. For screenshots, run
   `bunx vite --port 1421` in the worktree instead.
 
@@ -194,7 +219,7 @@ Footage → Files to leave room for wider scope).
     `open_with_list` / `open_with` / `open_item`, "Open in …" plus an
     "Open with" submenu (`ContextMenu` panels nest).
   - Windows lists configured apps only (no registry "Open with" yet).
-- M4 (pull to project), branch `m4-pull`. Decided with Brad:
+- M4 ✔ (pull to project, PR #10). Decided with Brad:
   - Project = auto + pin: browsing inside one makes it current, it stays
     while browsing the server, "Set as project" pins any local folder.
   - Destination by type (`[pull]`), overridable per pull ("Pull to…").
@@ -202,3 +227,12 @@ Footage → Files to leave room for wider scope).
   - Badges: `pulled` returns the manifest's sources; the UI matches them
     against `sourceOf(item)` (a sequence's `####` path).
   - Not yet: frame-range pulls (M6), parallel transfers.
+- M5 (server thumbnails), branch `m5-thumbd`. Decided with Brad:
+  - Build thumbd too (it didn't exist), in this repo, reusing wtf-core.
+  - Allow-listed roots only: no login on the LAN, so private exports
+    (`docs/secure`, `media/work-samples`) stay out.
+  - Brad installs it (`deploy/thumbd/INSTALL.md`); never deploy over SSH.
+  - API: thumbs, meta, enqueue, nightly scan. Listing stays over NFS (no
+    `/dir`).
+  - The real server: 192.168.4.24, gigabit, exports under `/mnt/raid`
+    mounted under `~` (not the doc's 10.10.10.1 and `/srv/assets`).

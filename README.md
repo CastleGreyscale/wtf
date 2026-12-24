@@ -43,7 +43,7 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     commands, plus, on Linux, the desktop's installed apps for the type
     (your default first). Double-click uses a configured `default`, else
     the desktop's default app; a sequence opens in its first configured app.
-- **Milestone 4 (pull to project), in progress:**
+- **Milestone 4 (pull to project):**
   - The project is the folder pulls go into: one holding `01_projects` and
     `02_assets` (or a `.wtf` folder). Browsing inside one makes it current,
     and it stays current while you browse the server; right-click a folder
@@ -62,6 +62,17 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
   - Each finished pull is recorded in `<project>/.wtf/pulls.toml`
     (source, destination, time, frame range, files, size), and items
     already pulled show a green check.
+- **Milestone 5 (server thumbnails), in progress:**
+  - thumbd, a small service that runs on the file server
+    (`crates/thumbd`), makes the thumbnails and reads the metadata there,
+    next to the disks, so browsing a share moves a few KB per item instead
+    of whole files. It reads only the folders it's configured for, and a
+    nightly scan has the grid thumbnails waiting by morning.
+  - WTF asks thumbd first for files on its shares (set `thumb_service`,
+    below) and keeps everything it gets in its own cache. Anything thumbd
+    doesn't serve, or everything while it's down, is made locally as
+    before. With thumbd up, big files on a share no longer wait for a click.
+  - Installing it: [`deploy/thumbd/INSTALL.md`](deploy/thumbd/INSTALL.md).
 
 ## Build and run
 
@@ -91,6 +102,8 @@ cargo test --workspace
 cargo run --release -p wtf-core --example scan -- /path/to/folder     # listing timing
 cargo run --release -p wtf-core --example thumbs -- /path/to/folder   # thumbnail timing
 cargo run --release -p wtf-core --example pull -- <source> <project> [--seq] [--xxhash]   # one pull, with its rate
+cargo run --release -p wtf-core --example service -- <thumbd url> <file>...   # what thumbd answers, timed
+deploy/thumbd/build.sh                                                # thumbd as one static Linux binary (Docker)
 ```
 
 `bun run dev` alone serves the UI in a browser with a fake backend, for UI work
@@ -115,6 +128,9 @@ local_jobs = 0               # thumbnails made at once on local disks; 0 = half 
 local_fallback_jobs = 2      # ... and on a server share
 local_fallback_max_mb = 200  # bigger images on a share wait for "Preview"
 poll_secs = 30               # re-read an open share folder this often; 0 = only on F5
+thumb_service = ""           # thumbd on the file server, e.g. "http://192.168.4.24:8484"
+[server.thumb_map]           # only where a mount doesn't say its server path (SMB,
+# "Z:\\assets" = "/mnt/raid/assets"   # Windows drives); NFS mounts need nothing here
 
 [project]
 markers = ["01_projects", "02_assets"]  # a folder holding all of these is a project

@@ -15,9 +15,11 @@ WTF is MIT OR Apache-2.0 (see `LICENSE-MIT`, `LICENSE-APACHE`). It bundles or li
 | [toml](https://github.com/toml-rs/toml), [serde](https://serde.rs), serde_json | MIT OR Apache-2.0 | settings, cached metadata |
 | [notify](https://github.com/notify-rs/notify) | CC0-1.0 | watching the open folder for changes |
 | [trash](https://github.com/Byron/trash-rs) | MIT | moving files to the trash / Recycle Bin, and back for undo |
+| [ureq](https://github.com/algesten/ureq) (no TLS) | MIT OR Apache-2.0 | asking thumbd for thumbnails and metadata |
+| [tiny_http](https://github.com/tiny-http/tiny-http) | MIT OR Apache-2.0 | thumbd's HTTP server (`crates/thumbd`) |
 
-ffmpeg and ffprobe aren't bundled or linked: WTF runs whichever copies it
-finds (see the README), as separate programs.
+ffmpeg and ffprobe aren't bundled or linked: WTF and thumbd run whichever
+copies they find (see the README), as separate programs.
 
 Rust crate dependencies are listed in `Cargo.lock`; `cargo about` or
 `cargo license` prints their licences.

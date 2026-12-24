@@ -9,6 +9,9 @@
 //! - DPX, video and the rest come back as 8-bit RGB (PPM), shown as stored:
 //!   log DPX looks flat, which is honest about what's on disk.
 //!
+//! On a share served by thumbd (see `service`), the server makes them and
+//! sends the JPEG; this module only falls back to doing it here.
+//!
 //! Cache: `<cache>/thumbs/ab/<key>.jpg`, keyed on (path, size, mtime, edge
 //! length), so a changed file simply misses. `index.sqlite` records
 //! bytes and last use for least-recently-used eviction, and caches metadata.
@@ -23,6 +26,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::item::{MediaClass, media_class};
 use crate::meta::{self, Format, Meta};
+use crate::service::{Fetch, Service};
 use crate::storage;
 use crate::tools::{self, Tools};
 
@@ -41,13 +45,31 @@ impl ThumbSize {
             ThumbSize::Preview => 768,
         }
     }
+
+    /// As thumbd's API names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            ThumbSize::Grid => "grid",
+            ThumbSize::Preview => "preview",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<ThumbSize> {
+        match name {
+            "grid" => Some(ThumbSize::Grid),
+            "preview" => Some(ThumbSize::Preview),
+            _ => None,
+        }
+    }
 }
 
 const JPEG_QUALITY: u8 = 82;
 /// A whole EXR read over a slow share; past this something is wrong.
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(60);
-/// Bump when `Meta`'s shape changes: older cached rows are then misses.
-const META_VERSION: i64 = 1;
+/// Bump when `Meta`'s shape changes: older cached rows are then misses, and
+/// a thumbd of another version is not asked for metadata.
+pub const META_VERSION: i64 = 1;
+/// Metadata rows kept by default: plenty for one person's browsing.
 const META_ROWS_KEPT: i64 = 200_000;
 /// Writes between eviction passes.
 const EVICT_EVERY: u64 = 200;
@@ -104,11 +126,18 @@ pub struct Cache {
     dir: PathBuf,
     db: Mutex<Connection>,
     max_bytes: u64,
+    meta_rows: i64,
     writes: AtomicU64,
 }
 
 impl Cache {
     pub fn open(dir: &Path, max_bytes: u64) -> Result<Cache, String> {
+        Cache::open_with(dir, max_bytes, META_ROWS_KEPT as u64)
+    }
+
+    /// With room for `meta_rows` metadata entries (thumbd indexes a whole
+    /// library, not one person's browsing).
+    pub fn open_with(dir: &Path, max_bytes: u64, meta_rows: u64) -> Result<Cache, String> {
         std::fs::create_dir_all(dir.join("thumbs")).map_err(|e| format!("{}: {e}", dir.display()))?;
         let db = Connection::open(dir.join("index.sqlite")).map_err(|e| e.to_string())?;
         // WAL needs shared memory, which network file systems don't give
@@ -127,7 +156,13 @@ impl Cache {
              CREATE INDEX IF NOT EXISTS entries_lru ON entries (last_used);"
         ))
         .map_err(|e| e.to_string())?;
-        Ok(Cache { dir: dir.to_path_buf(), db: Mutex::new(db), max_bytes, writes: AtomicU64::new(0) })
+        Ok(Cache {
+            dir: dir.to_path_buf(),
+            db: Mutex::new(db),
+            max_bytes,
+            meta_rows: meta_rows.min(i64::MAX as u64) as i64,
+            writes: AtomicU64::new(0),
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -216,7 +251,7 @@ impl Cache {
         let _ = db.execute(
             "DELETE FROM entries WHERE rowid IN
              (SELECT rowid FROM entries ORDER BY last_used DESC LIMIT -1 OFFSET ?1)",
-            params![META_ROWS_KEPT],
+            params![self.meta_rows],
         );
         if total <= self.max_bytes {
             return 0;
@@ -251,16 +286,34 @@ impl Cache {
 pub struct Thumbnailer {
     pub cache: Cache,
     pub tools: Tools,
+    /// thumbd, when configured: asked first for files on its shares. None
+    /// in thumbd itself.
+    pub service: Option<Service>,
 }
 
 impl Thumbnailer {
-    /// Metadata, from the cache when the file hasn't changed.
+    pub fn new(cache: Cache, tools: Tools) -> Thumbnailer {
+        Thumbnailer { cache, tools, service: None }
+    }
+
+    /// Whether thumbd would make `path`'s thumbnail right now.
+    pub fn served(&self, path: &Path) -> bool {
+        self.service.as_ref().is_some_and(|s| s.serves(path))
+    }
+
+    /// Metadata, from the cache when the file hasn't changed, else from
+    /// thumbd or the file's header.
     pub fn meta(&self, path: &Path) -> Meta {
         let Ok((size, mtime)) = meta::stat(path) else { return meta::read(path, &self.tools) };
         if let Some(m) = self.cache.meta(path, size, mtime) {
             return m;
         }
-        let m = meta::read(path, &self.tools);
+        // Headers are cheap to read over the share too, so anything but an
+        // answer from thumbd reads here.
+        let m = match self.service.as_ref().map(|s| s.meta(path)) {
+            Some(Fetch::Got(m)) => m,
+            _ => meta::read(path, &self.tools),
+        };
         // A failed read isn't cached: the next attempt may have ffprobe, or
         // the share may answer.
         if m.error.is_none() {
@@ -269,16 +322,45 @@ impl Thumbnailer {
         m
     }
 
-    /// The thumbnail's JPEG file, from the cache or made now.
-    pub fn thumbnail(&self, src: &Path, size: ThumbSize) -> Result<PathBuf, String> {
+    /// How `src` is drawn, and its cache key at `size`.
+    fn key(&self, src: &Path, size: ThumbSize) -> Result<(Route, String), String> {
         let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
         let route = route(ext).ok_or("no preview for this type")?;
         let (bytes, mtime) = meta::stat(src).map_err(|e| e.to_string())?;
-        let px = size.px();
-        let key = cache_key(src, bytes, mtime, px);
-        if let Some(hit) = self.cache.lookup(&key, src) {
-            return Ok(hit);
+        Ok((route, cache_key(src, bytes, mtime, size.px())))
+    }
+
+    /// The cached thumbnail, else thumbd's. None when it would have to be
+    /// decoded here.
+    fn lookup_or_fetch(&self, src: &Path, size: ThumbSize, key: &str) -> Option<Result<PathBuf, String>> {
+        if let Some(hit) = self.cache.lookup(key, src) {
+            return Some(Ok(hit));
         }
+        match self.service.as_ref()?.thumb(src, size) {
+            Fetch::Got(jpeg) => Some(self.cache.store(key, src, &jpeg)),
+            // thumbd read the file next to the disk with the same decoders:
+            // trying again here would only cost the network.
+            Fetch::Failed(why) => Some(Err(why)),
+            Fetch::Here => None,
+        }
+    }
+
+    /// The thumbnail if it costs no decoding here (cached, or made by
+    /// thumbd); None otherwise. For files too big to read over a share.
+    pub fn without_decoding(&self, src: &Path, size: ThumbSize) -> Option<Result<PathBuf, String>> {
+        match self.key(src, size) {
+            Ok((_, key)) => self.lookup_or_fetch(src, size, &key),
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    /// The thumbnail's JPEG file, from the cache or thumbd, or made now.
+    pub fn thumbnail(&self, src: &Path, size: ThumbSize) -> Result<PathBuf, String> {
+        let (route, key) = self.key(src, size)?;
+        if let Some(r) = self.lookup_or_fetch(src, size, &key) {
+            return r;
+        }
+        let px = size.px();
         let rgb = match route {
             Route::Image => decode_image(src, px).or_else(|e| {
                 // TIFF in particular has variants the image crate doesn't
@@ -586,7 +668,7 @@ mod tests {
     }
 
     fn thumbnailer(dir: &Path) -> Thumbnailer {
-        Thumbnailer { cache: Cache::open(&dir.join("cache"), 64 << 20).unwrap(), tools: Tools::find() }
+        Thumbnailer::new(Cache::open(&dir.join("cache"), 64 << 20).unwrap(), Tools::find())
     }
 
     fn jpeg_size(p: &Path) -> (u32, u32) {

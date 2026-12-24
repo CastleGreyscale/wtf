@@ -1,0 +1,20 @@
+# /etc/thumbd.toml: thumbd on the file server. Only `roots` is required.
+
+# The LAN address to answer on. thumbd has no login: anything that can
+# reach this port can ask for previews of files under the roots (the
+# firewall rule in INSTALL.md narrows that to the workstation).
+bind = "192.168.4.24:8484"
+
+# The only folders thumbd reads. Anything else, including through a symlink,
+# is refused. Keep private exports out of this list.
+roots = [
+  "/mnt/raid/assets",
+  "/mnt/raid/archive",
+  "/mnt/raid/project-cold",
+]
+
+cache_dir = "/var/cache/thumbd"
+cache_max_gb = 100        # least recently used thumbnails go past this
+meta_rows = 2000000       # metadata entries kept
+workers = 8               # requests answered at once
+background_jobs = 4       # thumbnails made ahead (POST /enqueue, and each scan worker)

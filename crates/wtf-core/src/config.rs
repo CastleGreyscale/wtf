@@ -10,6 +10,9 @@
 //! local_fallback_jobs = 2      # ... and on a server share, to go easy on it
 //! local_fallback_max_mb = 200  # bigger images on a share wait for a click
 //! poll_secs = 30               # re-read an open share folder this often; 0 = never
+//! thumb_service = "http://192.168.4.24:8484"  # thumbd on the file server; "" = none
+//! [server.thumb_map]           # optional: local folder → its path on the server, where the
+//! "/mnt/studio" = "/srv/studio"   # mount doesn't say (SMB, Windows drives); NFS needs none
 //!
 //! [project]
 //! markers = ["01_projects", "02_assets"]  # a folder holding all of these is a project
@@ -125,6 +128,11 @@ pub struct ServerConfig {
     pub local_fallback_jobs: usize,
     pub local_fallback_max_mb: u64,
     pub poll_secs: u64,
+    /// thumbd's address (`http://host:port`); empty = make everything here.
+    pub thumb_service: String,
+    /// Local folder → the same folder's path on the thumbd machine. NFS
+    /// mounts are mapped from mountinfo without this.
+    pub thumb_map: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for CacheConfig {
@@ -141,7 +149,13 @@ impl Default for ServerConfig {
         // only: 0.3-0.8 ms for 900 entries over NFS. The NFS client caches
         // folders too (acdirmax, 60 s by default), so a server-side change
         // can take that much longer to show.
-        ServerConfig { local_fallback_jobs: 2, local_fallback_max_mb: 200, poll_secs: 30 }
+        ServerConfig {
+            local_fallback_jobs: 2,
+            local_fallback_max_mb: 200,
+            poll_secs: 30,
+            thumb_service: String::new(),
+            thumb_map: Default::default(),
+        }
     }
 }
 
@@ -216,5 +230,12 @@ mod tests {
             (Verify::Xxhash, "stock", "02_assets/06_stock")
         );
         assert_eq!(d.project.markers, ["01_projects", "02_assets"]);
+        assert!(d.server.thumb_service.is_empty() && d.server.thumb_map.is_empty());
+        let t = Config::parse(
+            "[server]\nthumb_service = \"http://wopr:8484\"\n[server.thumb_map]\n\"Z:\\\\assets\" = \"/mnt/raid/assets\"\n",
+        )
+        .unwrap();
+        assert_eq!(t.server.thumb_service, "http://wopr:8484");
+        assert_eq!(t.server.thumb_map["Z:\\assets"], "/mnt/raid/assets");
     }
 }
