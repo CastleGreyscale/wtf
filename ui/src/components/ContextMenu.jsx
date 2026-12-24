@@ -1,28 +1,132 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
+
+/** Keep a panel of size `r` at (x, y) on screen, flipping to `alt` (x or y) near an edge. */
+function place(x, y, r, altX = x - r.width, altY = y - r.height) {
+  return {
+    left: x + r.width > window.innerWidth - 4 ? Math.max(4, altX) : x,
+    top: y + r.height > window.innerHeight - 4 ? Math.max(4, altY) : y,
+  };
+}
 
 /**
- * A right-click menu at (x, y). `entries` are { label, keys, onClick,
- * disabled, title } or '-' for a separator. Any click elsewhere, Esc, a
- * scroll or a resize closes it; choosing an entry closes it first.
+ * One panel of entries: { label, keys, onClick, disabled, title } or
+ * { label, submenu: [...] }, or '-' for a separator. A submenu opens to
+ * the right on hover, ArrowRight or Enter, and ArrowLeft closes it.
  */
-export default function ContextMenu({ x, y, entries, onClose }) {
+function Panel({ entries, at, onChoose, onBack, autoFocus }) {
   const ref = useRef(null);
-  const [pos, setPos] = useState({ left: x, top: y });
-  const [active, setActive] = useState(-1);
+  // Invisible until measured and placed. Opacity, not visibility: a hidden
+  // element can't take focus, and the keyboard needs it to.
+  const [pos, setPos] = useState({ left: at.x, top: at.y, opacity: 0 });
+  const [active, setActive] = useState(autoFocus === 'first' ? -2 : -1);
+  const [sub, setSub] = useState(null); // { index, at, focus }
+  const buttons = useRef([]);
 
-  // Keep it on screen: open up or left of the pointer near an edge.
   useLayoutEffect(() => {
     const r = ref.current.getBoundingClientRect();
-    setPos({
-      left: x + r.width > window.innerWidth - 4 ? Math.max(4, x - r.width) : x,
-      top: y + r.height > window.innerHeight - 4 ? Math.max(4, y - r.height) : y,
-    });
+    setPos(place(at.x, at.y, r, at.altX, at.altY));
     ref.current.focus();
-  }, [x, y]);
+  }, [at]);
 
+  const usable = entries.map((e, i) => (e !== '-' && !e.disabled ? i : -1)).filter((i) => i >= 0);
+  useEffect(() => {
+    if (active === -2) setActive(usable[0] ?? -1);
+  }, [active, usable]);
+
+  const openSub = (i, focus) => {
+    const r = buttons.current[i].getBoundingClientRect();
+    setSub({ index: i, focus, at: { x: r.right - 2, y: r.top - 4, altX: r.left - 2 - 220, altY: r.bottom } });
+  };
+
+  const choose = (i) => {
+    const e = entries[i];
+    if (e.submenu) openSub(i, 'first');
+    else onChoose(e);
+  };
+
+  const onKeyDown = (ev) => {
+    ev.stopPropagation();
+    const at = usable.indexOf(active);
+    const e = entries[active];
+    if (ev.key === 'Escape') onBack();
+    else if (ev.key === 'ArrowDown') setActive(usable[(at + 1) % usable.length]);
+    else if (ev.key === 'ArrowUp') setActive(usable[(at - 1 + usable.length) % usable.length]);
+    else if (ev.key === 'ArrowRight' && e?.submenu) openSub(active, 'first');
+    else if (ev.key === 'ArrowLeft' && onBack.isSub) onBack();
+    else if (ev.key === 'Enter' && active >= 0) choose(active);
+    else return;
+    ev.preventDefault();
+  };
+
+  const closeSub = () => {
+    setSub(null);
+    ref.current?.focus();
+  };
+  closeSub.isSub = true;
+
+  return (
+    <div
+      className="wtf-menu"
+      role="menu"
+      ref={ref}
+      tabIndex={-1}
+      style={pos}
+      onKeyDown={onKeyDown}
+      onContextMenu={(ev) => ev.preventDefault()}
+    >
+      {entries.map((e, i) => (e === '-'
+        // eslint-disable-next-line react/no-array-index-key
+        ? <div key={`sep${i}`} className="wtf-menu-sep" role="separator" />
+        : (
+          <button
+            key={e.label}
+            ref={(el) => { buttons.current[i] = el; }}
+            type="button"
+            role="menuitem"
+            aria-haspopup={e.submenu ? 'menu' : undefined}
+            className={`wtf-menu-item${i === active || sub?.index === i ? ' active' : ''}`}
+            disabled={e.disabled}
+            title={e.title}
+            onMouseEnter={() => {
+              setActive(e.disabled ? -1 : i);
+              if (e.submenu && !e.disabled) openSub(i);
+              else if (sub) setSub(null);
+            }}
+            onClick={() => choose(i)}
+          >
+            <span>{e.label}</span>
+            {e.keys && <span className="wtf-menu-keys">{e.keys}</span>}
+            {e.submenu && <ChevronRight size={13} strokeWidth={1.8} aria-hidden="true" className="wtf-menu-keys" />}
+          </button>
+        )))}
+      {sub && (
+        <Panel
+          key={sub.index}
+          entries={entries[sub.index].submenu}
+          at={sub.at}
+          autoFocus={sub.focus}
+          onChoose={onChoose}
+          onBack={closeSub}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * A right-click menu at (x, y); see Panel for the entries. Any click
+ * elsewhere, Esc, a scroll or a resize closes it; choosing an entry closes
+ * it first.
+ */
+export default function ContextMenu({ x, y, entries, onClose }) {
+  const root = useRef(null);
+  // Stable: the app re-renders often (thumbnails arriving), and a new
+  // position would re-place the panel and pull focus out of a submenu.
+  const at = useMemo(() => ({ x, y }), [x, y]);
   useEffect(() => {
     const close = (e) => {
-      if (e.type === 'mousedown' && ref.current?.contains(e.target)) return;
+      if (e.type === 'mousedown' && root.current?.contains(e.target)) return;
       onClose();
     };
     window.addEventListener('mousedown', close, true);
@@ -38,51 +142,14 @@ export default function ContextMenu({ x, y, entries, onClose }) {
     };
   }, [onClose]);
 
-  const usable = entries.map((e, i) => (e !== '-' && !e.disabled ? i : -1)).filter((i) => i >= 0);
   const choose = (e) => {
     onClose();
     e.onClick();
   };
 
-  const onKeyDown = (ev) => {
-    ev.stopPropagation();
-    const at = usable.indexOf(active);
-    if (ev.key === 'Escape') onClose();
-    else if (ev.key === 'ArrowDown') setActive(usable[(at + 1) % usable.length]);
-    else if (ev.key === 'ArrowUp') setActive(usable[(at - 1 + usable.length) % usable.length]);
-    else if (ev.key === 'Enter' && active >= 0) choose(entries[active]);
-    else return;
-    ev.preventDefault();
-  };
-
   return (
-    <div
-      className="wtf-menu"
-      role="menu"
-      ref={ref}
-      tabIndex={-1}
-      style={pos}
-      onKeyDown={onKeyDown}
-      onContextMenu={(e) => e.preventDefault()}
-    >
-      {entries.map((e, i) => (e === '-'
-        // eslint-disable-next-line react/no-array-index-key
-        ? <div key={`sep${i}`} className="wtf-menu-sep" role="separator" />
-        : (
-          <button
-            key={e.label}
-            type="button"
-            role="menuitem"
-            className={`wtf-menu-item${i === active ? ' active' : ''}`}
-            disabled={e.disabled}
-            title={e.title}
-            onMouseEnter={() => setActive(e.disabled ? -1 : i)}
-            onClick={() => choose(e)}
-          >
-            <span>{e.label}</span>
-            {e.keys && <span className="wtf-menu-keys">{e.keys}</span>}
-          </button>
-        )))}
+    <div ref={root}>
+      <Panel entries={entries} at={at} onChoose={choose} onBack={onClose} />
     </div>
   );
 }

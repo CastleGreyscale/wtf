@@ -83,7 +83,6 @@ export async function call(cmd, args) {
       { label: 'plates', kind: 'bookmark', path: `${HOME}/plates` },
     ];
     case 'resolve_path': return args.text.replace(/^~/, HOME).replace(/\/+$/, '') || '/';
-    case 'open_default': return null;
     case 'want_thumbs': return wantThumbs(args.req, args.visible, args.prefetch);
     case 'inspect': return inspect(args.req, args.slot, args.path, args.preview);
     case 'rename': return renameOp(args.target, args.newName);
@@ -91,6 +90,14 @@ export async function call(cmd, args) {
     case 'trash_items': return trashOp(args.targets);
     case 'undo': return undoOp();
     case 'undo_label': return undoStack.at(-1)?.label ?? null;
+    case 'open_with_list': return openWithList(args.target);
+    case 'open_with': return `Opened ${nameOf(args.target)} in ${openWithList(args.target).find((a) => a.id === args.id)?.name}`;
+    case 'open_item': {
+      const d = openWithList(args.target).find((a) => a.default);
+      if (d) return `Opened ${nameOf(args.target)} in ${d.name}`;
+      if (args.target.seq) throw new Error('No app opens this sequence: add one under [[open_with]] in config.toml');
+      return null;
+    }
     default: throw new Error(`mock: no ${cmd}`);
   }
 }
@@ -320,6 +327,20 @@ function trashOp(targets) {
   touched(dir);
   const names = taken.map((t) => t.item.name);
   return { message: `Moved ${names.length === 1 ? names[0] : `${names.length} items`} to the trash`, dir: null, select: [] };
+}
+
+// As if config.toml had Nuke (EXR, sequences) and mpv (video, the
+// default), and the desktop had a couple of viewers.
+function openWithList(t) {
+  const ext = (t.seq ? t.seq.ext : t.path.split('.').pop()).toLowerCase();
+  const out = [];
+  if (t.seq || ext === 'exr') out.push({ id: 'config:0', name: 'Nuke', configured: true, default: !!t.seq });
+  if (['mov', 'mp4'].includes(ext)) out.push({ id: 'config:1', name: 'mpv', configured: true, default: true });
+  if (['exr', 'png', 'jpg'].includes(ext)) {
+    out.push({ id: 'desktop:djv.desktop', name: 'DJV', configured: false, default: false });
+    out.push({ id: 'desktop:org.gimp.GIMP.desktop', name: 'GIMP', configured: false, default: false });
+  }
+  return out;
 }
 
 function undoOp() {

@@ -124,8 +124,8 @@ export default function App() {
     const item = items.current[slot];
     if (!item) return;
     if (item.kind === 'dir') go(item.path);
-    else if (item.kind === 'file') api.openDefault(item.path).catch((e) => toast(String(e)));
-    else toast('Opening sequences arrives with Open With (milestone 3)');
+    // A configured default for the type, else the desktop's (see open_item).
+    else api.openItem(item).then((msg) => msg && toast(msg), (e) => toast(String(e), 7000));
   }, [items, go, toast]);
 
   const copy = useCallback((text, label = text) => {
@@ -293,8 +293,14 @@ export default function App() {
     e.stopPropagation();
     const at = { x: e.clientX, y: e.clientY };
     if (slot == null) setSel(EMPTY);
-    const label = await api.undoLabel().catch(() => null);
-    setMenu({ ...at, slot, undo: label });
+    // Apps only for a single item: one launch per pick.
+    const item = slot == null ? null : items.current[slot];
+    const one = item && (!sel.picked.has(slot) || sel.picked.size <= 1);
+    const [label, apps] = await Promise.all([
+      api.undoLabel().catch(() => null),
+      one ? api.openWithList(item).catch(() => []) : [],
+    ]);
+    setMenu({ ...at, slot, undo: label, apps });
   };
   const closeMenu = useCallback(() => setMenu(null), []);
 
@@ -316,8 +322,17 @@ export default function App() {
     const item = items.current[menu.slot];
     const many = sel.picked.size > 1;
     const n = sel.picked.size;
+    const launch = (app) => () => api.openWith(item, app.id).then(toast, (e) => toast(String(e), 7000));
+    const configured = menu.apps.filter((a) => a.configured);
+    const desktop = menu.apps.filter((a) => !a.configured);
+    // A sequence opens only through an app; a folder or file also by itself.
+    const canOpen = !many && (item?.kind !== 'seq' || menu.apps.some((a) => a.default));
     return [
-      { label: 'Open', keys: 'Enter', disabled: many || item?.kind === 'seq', onClick: () => activate(menu.slot) },
+      { label: 'Open', keys: 'Enter', disabled: !canOpen, onClick: () => activate(menu.slot) },
+      ...configured.map((a) => ({ label: `Open in ${a.name}`, keys: a.default ? 'default' : undefined, onClick: launch(a) })),
+      ...(desktop.length
+        ? [{ label: 'Open with', submenu: desktop.map((a) => ({ label: a.name, onClick: launch(a) })) }]
+        : []),
       '-',
       { label: 'Rename…', keys: 'F2', disabled: many, onClick: () => startRename(menu.slot), ...ro },
       { label: many ? `Cut ${n} items` : 'Cut', keys: 'Ctrl+X', onClick: cut, ...ro },

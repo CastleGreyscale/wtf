@@ -15,7 +15,6 @@ async function call(cmd, args) {
 export const startDir = () => call('start_dir');
 export const places = () => call('places');
 export const resolvePath = (text) => call('resolve_path', { text });
-export const openDefault = (path) => call('open_default', { path });
 
 /**
  * List `path`. `onEvent` gets this listing's events (batch, done, failed,
@@ -61,3 +60,12 @@ export const trashItems = (items) => call('trash_items', { targets: items.map(ta
 export const undo = () => call('undo');
 /** "Undo rename", or null when there's nothing to undo. */
 export const undoLabel = () => call('undo_label');
+
+// ── Open with ───────────────────────────────────────────────────────────
+
+/** [{ id, name, configured, default }]: config.toml's apps, then the desktop's. */
+export const openWithList = (item) => call('open_with_list', { target: targetOf(item) });
+/** Resolves to the toast line ("Opened … in Nuke"). */
+export const openWith = (item, id) => call('open_with', { target: targetOf(item), id });
+/** Double-click: the configured default, else the desktop's; resolves to a toast line or null. */
+export const openItem = (item) => call('open_item', { target: targetOf(item) });

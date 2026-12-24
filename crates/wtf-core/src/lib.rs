@@ -6,6 +6,7 @@ pub mod config;
 pub mod engine;
 pub mod group;
 pub mod item;
+pub mod launch;
 pub mod meta;
 pub mod ops;
 pub mod paths;

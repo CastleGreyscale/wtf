@@ -68,7 +68,8 @@ impl Target {
         }
     }
 
-    fn frames(&self) -> Result<Vec<(u64, String)>, String> {
+    /// A sequence's frames on disk now, (number, file name), lowest first.
+    pub(crate) fn frames(&self) -> Result<Vec<(u64, String)>, String> {
         let Target::Sequence { dir, prefix, padding, ext } = self else { return Ok(Vec::new()) };
         let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut frames = Vec::new();
