@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { TriangleAlert } from 'lucide-react';
 import ItemIcon from './ItemIcon.jsx';
+import RenameField from './RenameField.jsx';
 import * as api from '../api.js';
 import { current } from '../useListing.js';
 import { thousands, typeText } from '../format.js';
@@ -62,8 +63,19 @@ function Thumb({ item, thumb, onForce }) {
   );
 }
 
+/** A cell's or row's state classes: picked, the focus within several, cut. */
+export function rowClass(slot, sel, cut, item, dropOver) {
+  let c = '';
+  if (dropOver != null && item?.path === dropOver) c += ' drop';
+  if (sel.picked.has(slot)) c += ' selected';
+  if (slot === sel.focus && sel.picked.size > 1) c += ' focus';
+  if (cut?.has(slot)) c += ' cut';
+  return c;
+}
+
 export default function Grid({
-  items, slots, selected, onSelect, onActivate, onColumns, scrollTo, req, thumbs, forced, onForce,
+  items, slots, sel, onPick, onMenu, onActivate, onColumns, scrollTo, req, thumbs, forced, onForce,
+  cut, renaming, onRename, onRenameCancel, dropOver,
 }) {
   const scroller = useRef(null);
   const width = useWidth(scroller);
@@ -133,12 +145,16 @@ export default function Grid({
               return (
                 <div
                   key={slot}
-                  className={`wtf-cell${item.kind === 'dir' ? ' dir' : ''}${slot === selected ? ' selected' : ''}`}
-                  onMouseDown={() => onSelect(slot)}
+                  className={`wtf-cell${item.kind === 'dir' ? ' dir' : ''}${rowClass(slot, sel, cut, item, dropOver)}`}
+                  data-drop={item.kind === 'dir' ? item.path : undefined}
+                  onMouseDown={(e) => onPick(slot, e)}
+                  onContextMenu={(e) => onMenu(slot, e)}
                   onDoubleClick={() => onActivate(slot)}
                 >
                   <Thumb item={item} thumb={current(thumbs, slot, item)} onForce={() => onForce(slot)} />
-                  <div className="wtf-cell-name" title={item.name}>{item.name}</div>
+                  {renaming === slot
+                    ? <RenameField item={item} className="wtf-cell-rename" onCommit={(n) => onRename(slot, n)} onCancel={onRenameCancel} />
+                    : <div className="wtf-cell-name" title={item.name}>{item.name}</div>}
                   <Sub item={item} />
                 </div>
               );

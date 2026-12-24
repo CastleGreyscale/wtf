@@ -10,7 +10,8 @@ use wtf_core::meta::{DpxInfo, ExrInfo, ExrPart, ImageInfo, VideoInfo, box_size, 
 use wtf_core::seq::format_gaps;
 use wtf_core::thumbs::route;
 use wtf_core::{
-    Event, Format, Item, ItemKind, ListingStats, MediaClass, Meta, PatternStyle, Place, Storage, ThumbSize,
+    Event, Format, Item, ItemKind, ListingStats, MediaClass, Meta, Outcome, PatternStyle, Place, Storage,
+    Target, ThumbSize,
 };
 
 /// Gaps listed before "…": enough for the detail panel, short for a tooltip.
@@ -49,6 +50,9 @@ pub struct SeqDto {
     gaps: String,
     padding: usize,
     dir: String,
+    /// Everything before the frame number (`sh010.`): with `padding`, the
+    /// item's `ext` and `dir`, what file operations name the sequence by.
+    prefix: String,
     patterns: Vec<PatternDto>,
 }
 
@@ -85,6 +89,7 @@ impl From<Item> for ItemDto {
                     gaps: format_gaps(&s.gaps, GAPS_SHOWN),
                     padding: s.padding,
                     dir: path_str(&s.dir),
+                    prefix: s.prefix.clone(),
                     patterns: PatternStyle::ALL
                         .iter()
                         .map(|&st| PatternDto {
@@ -565,6 +570,53 @@ impl From<Place> for PlaceDto {
     }
 }
 
+/// An item a file operation acts on, as the UI has it: a file or folder by
+/// `path`, a sequence by its parts (the core lists its frames itself).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetDto {
+    path: String,
+    seq: Option<SeqTargetDto>,
+}
+
+#[derive(Deserialize)]
+pub struct SeqTargetDto {
+    dir: String,
+    prefix: String,
+    padding: usize,
+    ext: String,
+}
+
+impl From<TargetDto> for Target {
+    fn from(t: TargetDto) -> Self {
+        match t.seq {
+            Some(s) => Target::Sequence {
+                dir: PathBuf::from(s.dir),
+                prefix: s.prefix,
+                padding: s.padding,
+                ext: s.ext,
+            },
+            None => Target::Path(PathBuf::from(t.path)),
+        }
+    }
+}
+
+/// A finished operation: a toast line, and what to select in `dir` once
+/// it's listed (the renamed item, the moved ones, what undo brought back).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutcomeDto {
+    message: String,
+    dir: Option<String>,
+    select: Vec<String>,
+}
+
+impl From<Outcome> for OutcomeDto {
+    fn from(o: Outcome) -> Self {
+        OutcomeDto { message: o.message, dir: o.dir.as_deref().map(path_str), select: o.select }
+    }
+}
+
 /// Where a navigation landed: the folder plus what the header needs.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -663,6 +715,18 @@ mod tests {
         );
         assert_eq!(s["gaps"], "1003");
         assert_eq!(s["patterns"][1]["name"], "sh010.%04d.exr");
+        assert_eq!(s["prefix"], "sh010.");
+        // ...which is how the UI names it back for a file operation.
+        let target: TargetDto = serde_json::from_value(json!({
+            "path": seq["path"], "seq": {"dir": s["dir"], "prefix": s["prefix"], "padding": s["padding"], "ext": seq["ext"]},
+        }))
+        .unwrap();
+        assert_eq!(
+            Target::from(target),
+            Target::Sequence { dir: dir.clone(), prefix: "sh010.".into(), padding: 4, ext: "exr".into() }
+        );
+        let file: TargetDto = serde_json::from_value(json!({"path": notes["path"], "seq": null})).unwrap();
+        assert_eq!(Target::from(file), Target::Path(dir.join("notes.txt")));
         assert!(s["patterns"][2]["full"].as_str().unwrap().ends_with("sh010.$F4.exr"));
 
         // Inspect the PNG: metadata, then its preview, as the UI gets them.

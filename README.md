@@ -32,6 +32,13 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     (they're watched); server shares are re-read every 30 s, names only,
     and the NFS client's own folder cache (`acdirmax`, 60 s by default) can
     add to that. The selection and scroll position stay put.
+  - Rename (F2, in place), move (cut and paste, or drag onto a folder or a
+    sidebar place) and move to the trash (Delete), for several items at
+    once (Ctrl/Shift+click). A sequence counts as one item: renaming
+    `plate.####.exr` renames every frame, and a failure part way puts back
+    the frames already done. Ctrl+Z undoes renames and moves, and brings
+    trashed files back from the trash.
+  - Never on a server share: those stay read-only.
 
 ## Build and run
 
@@ -97,8 +104,15 @@ poll_secs = 30               # re-read an open share folder this often; 0 = only
 | Ctrl+1 / Ctrl+2 | Grid / list |
 | F5, Ctrl+R | Refresh |
 | Esc | Clear selection |
-| Arrows, Home/End, Page Up/Down | Move the selection |
+| Arrows, Home/End, Page Up/Down | Move the selection (Shift extends it) |
+| Ctrl+click, Shift+click, Ctrl+A | Add to the selection, select a range, select all |
 | Enter, double-click | Open a folder or file |
+| F2 | Rename |
+| Ctrl+X, then Ctrl+V | Move (cut, then paste in another folder) |
+| Delete | Move to the trash |
+| Ctrl+Z | Undo the last rename, move or trash |
+| Ctrl+Shift+C | Copy the selection's paths (a sequence's as `####`) |
+| Right-click | All of the above, plus "Paste into folder" |
 
 ## Licence
 

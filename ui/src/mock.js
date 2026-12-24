@@ -5,6 +5,7 @@
 // real thing does. Never loaded inside the app.
 
 const HOME = '/home/artist';
+const START = `${HOME}/shows/demo/sh010`;
 
 function seq(dir, prefix, ext, first, last, gaps = []) {
   const pad = 4;
@@ -16,8 +17,9 @@ function seq(dir, prefix, ext, first, last, gaps = []) {
   return {
     name, path: frame(first), kind: 'seq', hidden: false,
     ext, media: 'image', thumb: frame(Math.round((first + last) / 2)),
+    remake: (d, p = prefix, e = ext) => seq(d, p, e, first, last, gaps),
     seq: {
-      range: `[${first}–${last}]`, count: span - missing, span, missing, gaps: fmt(gaps), padding: pad, dir,
+      range: `[${first}–${last}]`, count: span - missing, span, missing, gaps: fmt(gaps), padding: pad, dir, prefix,
       patterns: [
         { label: '####', name, full: `${dir}/${name}` },
         { label: '%04d', name: `${prefix}%04d.${ext}`, full: `${dir}/${prefix}%04d.${ext}` },
@@ -32,18 +34,24 @@ const file = (dir, name) => {
   const ext = name.includes('.') ? name.split('.').pop() : null;
   const media = MEDIA[ext] || 'other';
   const thumb = media === 'image' || media === 'video' ? `${dir}/${name}` : null;
-  return { name, path: `${dir}/${name}`, kind: 'file', hidden: name.startsWith('.'), ext, media, thumb, seq: null };
+  return {
+    name, path: `${dir}/${name}`, kind: 'file', hidden: name.startsWith('.'), ext, media, thumb, seq: null,
+    remake: (d, n = name) => file(d, n),
+  };
 };
 const folder = (dir, name) => ({
   name, path: `${dir}/${name}`, kind: 'dir', hidden: name.startsWith('.'), ext: null, media: 'other', thumb: null, seq: null,
+  remake: (d, n = name) => folder(d, n),
 });
 
-// Files "written" since startup, per folder: see mockChange below.
-const added = new Map();
-
-function listing(dir) {
+function initial(dir) {
+  // Folders other than the start one hold a few files of their own, so a
+  // paste into them doesn't clash.
+  if (dir !== START) {
+    const base = dir.split('/').pop() || 'root';
+    return [folder(dir, 'old'), ...[1, 2, 3].map((i) => file(dir, `${base}_${i}.jpg`)), file(dir, 'notes.txt')];
+  }
   const items = [
-    ...(added.get(dir) || []).map((name) => file(dir, name)),
     folder(dir, 'comp'), folder(dir, 'plates'), folder(dir, 'renders'), folder(dir, '.cache'),
     seq(dir, 'sh010_plate.', 'exr', 1001, 1240),
     seq(dir, 'sh010_comp_v003.', 'exr', 1001, 1240, [[1107, 1107], [1180, 1182]]),
@@ -55,9 +63,19 @@ function listing(dir) {
   return items;
 }
 
+// The fake disk: each folder's items, made up the first time it's listed
+// and changed by the file operations below.
+const disk = new Map();
+const folderItems = (dir) => {
+  if (!disk.has(dir)) disk.set(dir, initial(dir));
+  return disk.get(dir);
+};
+// What crosses "IPC": plain data, as the real backend sends.
+const listing = (dir) => folderItems(dir).map(({ remake, ...item }) => item);
+
 export async function call(cmd, args) {
   switch (cmd) {
-    case 'start_dir': return `${HOME}/shows/demo/sh010`;
+    case 'start_dir': return START;
     case 'places': return [
       { label: 'Home', kind: 'home', path: HOME },
       { label: 'Filesystem', kind: 'drive', path: '/' },
@@ -68,6 +86,11 @@ export async function call(cmd, args) {
     case 'open_default': return null;
     case 'want_thumbs': return wantThumbs(args.req, args.visible, args.prefetch);
     case 'inspect': return inspect(args.req, args.slot, args.path, args.preview);
+    case 'rename': return renameOp(args.target, args.newName);
+    case 'move_items': return moveOp(args.targets, args.dest);
+    case 'trash_items': return trashOp(args.targets);
+    case 'undo': return undoOp();
+    case 'undo_label': return undoStack.at(-1)?.label ?? null;
     default: throw new Error(`mock: no ${cmd}`);
   }
 }
@@ -85,7 +108,7 @@ let current = { req: 0, dir: null, onEvent: () => {}, timers: { thumbs: [], insp
  */
 function mockChange(name) {
   if (!current.dir) return;
-  added.set(current.dir, [...(added.get(current.dir) || []), name]);
+  folderItems(current.dir).push(file(current.dir, name));
   current.onEvent({ type: 'changed', req: current.req });
 }
 if (typeof window !== 'undefined') window.mockChange = mockChange;
@@ -207,4 +230,102 @@ export function inspect(r, slot, path, preview) {
     type: 'meta', req: r, slot, meta: { path, modifiedMs: Date.UTC(2026, 11, 8, 15, 42), error: null, ...m },
   }));
   if (preview) later('inspect', 160, () => current.onEvent(thumbEvent(r, preview, 'preview')));
+}
+
+// ── File operations on the fake disk ───────────────────────────────────
+// Enough of the real rules to see the UI's side: shares refuse, clashes
+// refuse, undo puts things back. A change in the open folder is reported
+// the way the core's watch reports it.
+
+const undoStack = [];
+const dirOf = (t) => (t.seq ? t.seq.dir : t.path.slice(0, t.path.lastIndexOf('/')) || '/');
+const nameOf = (t) => (t.seq ? `${t.seq.prefix}${'#'.repeat(t.seq.padding)}.${t.seq.ext}` : t.path.split('/').pop());
+const touched = (...dirs) => {
+  if (dirs.includes(current.dir)) setTimeout(() => current.onEvent({ type: 'changed', req: current.req }), 30);
+};
+const refuseShare = (dir) => {
+  if (remote(dir)) throw new Error(`${dir} is on a server share: WTF never changes files there`);
+};
+function take(t) {
+  const dir = dirOf(t);
+  const list = folderItems(dir);
+  const at = list.findIndex((i) => i.name === nameOf(t));
+  if (at < 0) throw new Error(`${dir}/${nameOf(t)}: No such file or directory`);
+  return { dir, list, at, item: list[at] };
+}
+
+function renameOp(target, newName) {
+  const { dir, list, at, item } = take(target);
+  refuseShare(dir);
+  const name = newName.trim();
+  if (!name) throw new Error("A name can't be empty");
+  if (name.includes('/')) throw new Error('A name can\'t contain “/”');
+  if (list.some((i) => i.name === name)) throw new Error(`${dir}/${name} already exists`);
+  let next;
+  if (item.kind === 'seq') {
+    const m = name.match(/^([^#]*)(#+)\.([A-Za-z0-9]+)$/);
+    if (!m || m[2].length !== item.seq.padding) throw new Error(`Keep ${'#'.repeat(item.seq.padding)} for the frame number`);
+    next = item.remake(dir, m[1], m[3]);
+  } else next = item.remake(dir, name);
+  list[at] = next;
+  undoStack.push({ label: 'Undo rename', undo: () => { list[list.indexOf(next)] = item; return [dir, [item.name]]; } });
+  touched(dir);
+  return { message: `Renamed ${item.name} to ${name}`, dir, select: [name] };
+}
+
+function moveOp(targets, dest) {
+  refuseShare(dest);
+  const taken = targets.map(take);
+  taken.forEach((t) => refuseShare(t.dir));
+  const destList = folderItems(dest);
+  for (const t of taken) {
+    if (t.dir === dest) throw new Error(`${t.item.name} is already in ${dest}`);
+    if (destList.some((i) => i.name === t.item.name)) throw new Error(`${dest}/${t.item.name} already exists`);
+  }
+  const moved = taken.map((t) => {
+    t.list.splice(t.list.indexOf(t.item), 1);
+    const n = t.item.remake(dest);
+    destList.push(n);
+    return [t, n];
+  });
+  const from = taken[0].dir;
+  undoStack.push({
+    label: 'Undo move',
+    undo: () => {
+      for (const [t, n] of moved) {
+        destList.splice(destList.indexOf(n), 1);
+        t.list.push(t.item);
+      }
+      touched(dest, ...taken.map((t) => t.dir));
+      return [from, taken.map((t) => t.item.name)];
+    },
+  });
+  touched(dest, ...taken.map((t) => t.dir));
+  const names = taken.map((t) => t.item.name);
+  return { message: `Moved ${names.length === 1 ? names[0] : `${names.length} items`} to ${dest.split('/').pop()}`, dir: dest, select: names };
+}
+
+function trashOp(targets) {
+  const taken = targets.map(take);
+  taken.forEach((t) => refuseShare(t.dir));
+  taken.forEach((t) => t.list.splice(t.list.indexOf(t.item), 1));
+  const dir = taken[0].dir;
+  undoStack.push({
+    label: 'Undo move to trash',
+    undo: () => {
+      taken.forEach((t) => t.list.push(t.item));
+      return [dir, taken.map((t) => t.item.name)];
+    },
+  });
+  touched(dir);
+  const names = taken.map((t) => t.item.name);
+  return { message: `Moved ${names.length === 1 ? names[0] : `${names.length} items`} to the trash`, dir: null, select: [] };
+}
+
+function undoOp() {
+  const op = undoStack.pop();
+  if (!op) throw new Error('Nothing to undo');
+  const [dir, select] = op.undo();
+  touched(dir);
+  return { message: `Undid ${op.label.replace(/^Undo /, '')}`, dir, select };
 }

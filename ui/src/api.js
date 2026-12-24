@@ -43,3 +43,21 @@ export const inspect = (req, slot, path, preview) => call('inspect', { req, slot
 
 /** A thumbnail file (in the cache) as an <img> URL. The mock hands out data: URLs already. */
 export const imageUrl = (file) => (inTauri ? convertFileSrc(file) : file);
+
+// ── File operations ─────────────────────────────────────────────────────
+// Each resolves to { message, dir, select }: a toast line, and the names to
+// select in `dir` once it's listed again. They reject with a message the
+// UI can show as is (a clash, a server share, a bad name).
+
+/** How an operation names an item: a sequence by its parts, else its path. */
+export function targetOf(item) {
+  const s = item.seq;
+  return { path: item.path, seq: s ? { dir: s.dir, prefix: s.prefix, padding: s.padding, ext: item.ext } : null };
+}
+
+export const rename = (item, newName) => call('rename', { target: targetOf(item), newName });
+export const moveItems = (items, dest) => call('move_items', { targets: items.map(targetOf), dest });
+export const trashItems = (items) => call('trash_items', { targets: items.map(targetOf) });
+export const undo = () => call('undo');
+/** "Undo rename", or null when there's nothing to undo. */
+export const undoLabel = () => call('undo_label');

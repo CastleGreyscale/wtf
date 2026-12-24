@@ -331,7 +331,84 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   border: 1px solid var(--color-border-light);
   border-radius: var(--radius-lg);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  /* Operation errors name paths and what was put back: wrap, don't cut. */
+  overflow-wrap: anywhere;
+}
+
+/* ── File operations ────────────────────────────────────────────────── */
+
+/* The focus within a multi-selection: where arrows and the detail panel are. */
+.wtf-cell.focus, .wtf-list-row.focus { box-shadow: inset 0 0 0 1px var(--color-accent-strong); }
+/* Cut, waiting for a paste. */
+.wtf-cell.cut, .wtf-list-row.cut { opacity: 0.45; }
+
+.wtf-rename {
+  width: 100%;
+  min-width: 0;
+  padding: 0 var(--spacing-xs);
+  background: var(--color-gray-950);
+  border: 1px solid var(--color-accent-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  font: inherit;
+  outline: none;
+}
+.wtf-cell-rename { display: block; margin-top: var(--spacing-xs-sm); }
+
+.wtf-detail-count {
+  margin-bottom: var(--spacing-sm);
+  padding: var(--spacing-xs-sm) var(--spacing-sm);
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-dim);
+  color: var(--color-accent);
+  font-size: var(--font-size-xs);
+}
+
+.wtf-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 220px;
+  padding: var(--spacing-xs) 0;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  outline: none;
+}
+.wtf-menu-item {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: var(--spacing-lg);
+  padding: var(--spacing-xs-sm) var(--spacing-md);
+  background: none;
+  border: 0;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+.wtf-menu-item.active { background: var(--color-accent-dim); }
+.wtf-menu-item:disabled { color: var(--color-text-muted); }
+.wtf-menu-keys { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.wtf-menu-sep { height: 1px; margin: var(--spacing-xs) 0; background: var(--color-border); }
+
+/* Dragging items to a folder. */
+.wtf-cell.drop, .wtf-list-row.drop, .wtf-place.drop {
+  background: var(--color-accent-dim);
+  box-shadow: inset 0 0 0 1px var(--color-accent);
+}
+.wtf-drag {
+  position: fixed;
+  z-index: 60;
+  max-width: 360px;
+  padding: var(--spacing-2xs) var(--spacing-sm);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-accent-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  pointer-events: none;
 }
