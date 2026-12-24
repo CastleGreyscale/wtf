@@ -41,6 +41,21 @@ Footage → Files to leave room for wider scope).
     watched (`notify`), and a burst becomes one `Event::Changed`. Shares
     are polled (`server.poll_secs`, 30 s): readdir names only, compared
     with the fingerprint the listing left.
+  - `project` (M4): what a project is (`[project] markers`, default
+    `01_projects` + `02_assets`, or a `.wtf/` folder), `find` (walks up,
+    local only, never home or a root), routing by type (`[pull]`), where a
+    target lands (`landing`: a sequence in its own folder, a folder as
+    itself, a file in the base), and the manifest `.wtf/pulls.toml`
+    (`Pulled`, appended as TOML text; `pulls` reads it back).
+  - `pull` (M4): `Puller`, one worker thread, one job at a time; the app
+    owns it and forwards each job change as the `pull` app event. Scan
+    first: a destination file of the same size is skipped (that's resume),
+    a different size fails the job (no overwrite). Copies go through
+    `<name>.wtfpart` in 4 MiB chunks, keep the mtime, are checked by size
+    (or xxh3, `verify = "xxhash"`) and then renamed. Pause = stop + requeue
+    on resume. A destination on a share is refused. `examples/pull.rs`
+    runs one pull and prints its rate (≈ 70 MB/s from the NFS share: the
+    1 GbE link, not the copy loop).
 
   - `engine`: `Core`. Commands in, `Event` out. It owns the listing
     runtime thread plus the inspection pool (worker threads behind a
@@ -52,7 +67,9 @@ Footage → Files to leave room for wider scope).
   - `main.rs`: the commands `start_dir`, `places`, `open_dir`,
     `want_thumbs`, `inspect`, `resolve_path`, the file operations `rename`,
     `move_items`, `trash_items`, `undo`, `undo_label`, and open with:
-    `open_with_list`, `open_with`, `open_item` (double-click). The
+    `open_with_list`, `open_with`, `open_item` (double-click), and pulls:
+    `project_for`, `project_at`, `pull_preview`, `pull`, `pull_jobs`,
+    `pull_control`, `pulled`. The
     blocking ones run with `spawn_blocking`; open with re-reads
     config.toml each call. It forwards
     core events to the current listing's Channel, and scopes the asset
@@ -63,12 +80,15 @@ Footage → Files to leave room for wider scope).
   `bun run tauri icon`).
 - `ui/` — React 18 + Vite, bun. `api.js` (IPC; `mock.js` stands in outside
   Tauri, dev server only; it draws fake thumbnails, and `/mnt/server/...`
-  acts as a share; `window.mockChange(name)` fakes a file appearing),
+  acts as a share; `~/shows/demo` is a project and pulls into it are
+  simulated, ~4 s each; `window.mockChange(name)` fakes a file appearing),
   `useListing.js` (slots, throttled re-sort, hidden filter, per-slot
   thumbs/previews/metas, refresh in place, `hold` while renaming),
   `selection.js` (the multi-selection: picked slots, focus, anchor),
-  `components/` (also `ContextMenu`, `RenameField`) (Header, Sidebar, Grid, ListView, Detail, Footer,
-  Toasts), `styles/` (`variables.css` tokens, `cuss/base.css`, `app.css`).
+  `components/` (Header, Sidebar, Grid, ListView, Detail, Footer, Toasts,
+  `ContextMenu`, `RenameField`, `Transfers` with `usePulls`, `PullDialog`).
+  `styles/` (`variables.css` tokens, `cuss/base.css`, `app.css`). The
+  current project lives in `App.jsx`, kept in `localStorage` (`wtf.project`).
 
 ## Run / test
 - `cd ui && bun install`, then `bun run tauri dev` (the CLI runs from the repo
@@ -164,7 +184,7 @@ Footage → Files to leave room for wider scope).
       install, with no console flashes;
     - a drive root hides `$RECYCLE.BIN` and `System Volume Information`;
     - `start_dir` works from an argument, and drives show in the sidebar.
-- M3 (local ops + open with), in parts:
+- M3 ✔ (local ops + open with), merged in parts:
   - Auto-refresh ✔ (branch `m3-watch`): `watch`, `Event::Changed`, the
     `changed` UI event, refresh in place.
   - File operations ✔ (branch `m3-ops`, on top of `m3-watch`): `ops`,
@@ -173,5 +193,12 @@ Footage → Files to leave room for wider scope).
   - Open with ✔ (branch `m3-open`, on top of `m3-ops`): `launch`,
     `open_with_list` / `open_with` / `open_item`, "Open in …" plus an
     "Open with" submenu (`ContextMenu` panels nest).
-  - M3 is complete once these three are merged. Windows lists configured
-    apps only (no registry "Open with" yet).
+  - Windows lists configured apps only (no registry "Open with" yet).
+- M4 (pull to project), branch `m4-pull`. Decided with Brad:
+  - Project = auto + pin: browsing inside one makes it current, it stays
+    while browsing the server, "Set as project" pins any local folder.
+  - Destination by type (`[pull]`), overridable per pull ("Pull to…").
+  - A sequence lands in its own folder: `<dest>/plate/plate.####.exr`.
+  - Badges: `pulled` returns the manifest's sources; the UI matches them
+    against `sourceOf(item)` (a sequence's `####` path).
+  - Not yet: frame-range pulls (M6), parallel transfers.

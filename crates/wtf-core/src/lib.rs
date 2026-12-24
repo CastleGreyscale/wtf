@@ -11,6 +11,8 @@ pub mod meta;
 pub mod ops;
 pub mod paths;
 pub mod places;
+pub mod project;
+pub mod pull;
 pub mod seq;
 pub mod storage;
 pub mod thumbs;

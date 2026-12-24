@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { TriangleAlert } from 'lucide-react';
+import { CircleCheck, TriangleAlert } from 'lucide-react';
 import ItemIcon from './ItemIcon.jsx';
 import RenameField from './RenameField.jsx';
 import * as api from '../api.js';
@@ -43,7 +43,7 @@ function Sub({ item }) {
   );
 }
 
-function Thumb({ item, thumb, onForce }) {
+function Thumb({ item, thumb, onForce, pulled }) {
   const tag = item.kind === 'seq' ? 'SEQ' : item.kind === 'file' ? typeText(item) : '';
   return (
     <div className="wtf-thumb">
@@ -51,6 +51,11 @@ function Thumb({ item, thumb, onForce }) {
         ? <img className="wtf-thumb-img" src={thumb.url} alt="" draggable={false} decoding="async" />
         : <ItemIcon item={item} size={34} className="wtf-thumb-icon" />}
       {tag && <span className="wtf-badge">{tag}</span>}
+      {pulled && (
+        <span className="wtf-pulled" title="Already pulled into the project">
+          <CircleCheck size={14} strokeWidth={2.2} aria-hidden="true" />
+        </span>
+      )}
       {thumb?.state === 'failed' && (
         <span className="wtf-thumb-flag" title={`No preview: ${thumb.reason}`}>
           <TriangleAlert size={12} strokeWidth={2} aria-hidden="true" />
@@ -75,7 +80,7 @@ export function rowClass(slot, sel, cut, item, dropOver) {
 
 export default function Grid({
   items, slots, sel, onPick, onMenu, onActivate, onColumns, scrollTo, req, thumbs, forced, onForce,
-  cut, renaming, onRename, onRenameCancel, dropOver,
+  cut, renaming, onRename, onRenameCancel, dropOver, pulled,
 }) {
   const scroller = useRef(null);
   const width = useWidth(scroller);
@@ -151,7 +156,12 @@ export default function Grid({
                   onContextMenu={(e) => onMenu(slot, e)}
                   onDoubleClick={() => onActivate(slot)}
                 >
-                  <Thumb item={item} thumb={current(thumbs, slot, item)} onForce={() => onForce(slot)} />
+                  <Thumb
+                    item={item}
+                    thumb={current(thumbs, slot, item)}
+                    onForce={() => onForce(slot)}
+                    pulled={pulled?.has(api.sourceOf(item))}
+                  />
                   {renaming === slot
                     ? <RenameField item={item} className="wtf-cell-rename" onCommit={(n) => onRename(slot, n)} onCancel={onRenameCancel} />
                     : <div className="wtf-cell-name" title={item.name}>{item.name}</div>}

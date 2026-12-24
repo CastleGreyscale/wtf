@@ -634,6 +634,60 @@ impl From<wtf_core::launch::Choice> for ChoiceDto {
     }
 }
 
+/// The project pulls go into.
+#[derive(Serialize)]
+pub struct ProjectDto {
+    root: String,
+    name: String,
+}
+
+impl From<wtf_core::project::Project> for ProjectDto {
+    fn from(p: wtf_core::project::Project) -> Self {
+        ProjectDto { root: path_str(&p.root), name: p.name }
+    }
+}
+
+/// A transfer, sent whole on every change (the `pull` app event).
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PullJobDto {
+    id: u64,
+    name: String,
+    source: String,
+    dest: String,
+    project: Option<String>,
+    /// "queued" | "scanning" | "copying" | "paused" | "done" | "failed" | "cancelled"
+    status: &'static str,
+    files: u64,
+    files_done: u64,
+    files_skipped: u64,
+    bytes: u64,
+    bytes_done: u64,
+    /// Bytes per second.
+    rate: u64,
+    error: Option<String>,
+}
+
+impl From<&wtf_core::pull::JobView> for PullJobDto {
+    fn from(v: &wtf_core::pull::JobView) -> Self {
+        PullJobDto {
+            id: v.id,
+            name: v.name.clone(),
+            source: v.source.clone(),
+            dest: path_str(&v.dest),
+            project: v.project.as_deref().map(path_str),
+            status: v.status.name(),
+            files: v.files,
+            files_done: v.files_done,
+            files_skipped: v.files_skipped,
+            bytes: v.bytes,
+            bytes_done: v.bytes_done,
+            rate: v.rate,
+            error: v.error.clone(),
+        }
+    }
+}
+
 /// Where a navigation landed: the folder plus what the header needs.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -846,5 +900,65 @@ mod tests {
         assert_eq!(label("cifs"), "Server · SMB · read-only");
         assert_eq!(label("fuse.sshfs"), "Server · sshfs · read-only");
         assert_eq!(duration_text(3723.5), "01:02:03.50");
+    }
+
+    #[test]
+    fn a_pull_reaches_the_ui_in_its_shape() {
+        use wtf_core::pull::{JobView, Status};
+        let view = JobView {
+            id: 7,
+            name: "plate.####.exr".into(),
+            source: "/srv/plate.####.exr".into(),
+            dest: "/p/02_assets/02_images/plate".into(),
+            project: Some("/p".into()),
+            status: Status::Copying,
+            files: 10,
+            files_done: 4,
+            files_skipped: 1,
+            bytes: 1000,
+            bytes_done: 400,
+            rate: 50,
+            error: None,
+        };
+        let v = serde_json::to_value(PullJobDto::from(&view)).unwrap();
+        // The keys Transfers.jsx reads.
+        let keys = [
+            "id",
+            "name",
+            "source",
+            "dest",
+            "project",
+            "status",
+            "files",
+            "filesDone",
+            "filesSkipped",
+            "bytes",
+            "bytesDone",
+            "rate",
+            "error",
+        ];
+        let got: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(got.len(), keys.len(), "{got:?}");
+        for k in keys {
+            assert!(v.get(k).is_some(), "no {k} in {v}");
+        }
+        assert_eq!(v["status"], "copying");
+        // Every status Transfers.jsx knows.
+        let names: Vec<&str> = [
+            Status::Queued,
+            Status::Scanning,
+            Status::Copying,
+            Status::Paused,
+            Status::Done,
+            Status::Failed,
+            Status::Cancelled,
+        ]
+        .into_iter()
+        .map(Status::name)
+        .collect();
+        assert_eq!(names, ["queued", "scanning", "copying", "paused", "done", "failed", "cancelled"]);
+        let p = serde_json::to_value(ProjectDto::from(wtf_core::project::Project::at(Path::new("/x/demo"))))
+            .unwrap();
+        assert_eq!(p, json!({ "root": "/x/demo", "name": "demo" }));
     }
 }

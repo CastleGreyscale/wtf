@@ -412,3 +412,171 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   text-overflow: ellipsis;
   pointer-events: none;
 }
+
+/* ── Pull to project ────────────────────────────────────────────────── */
+
+/* The current project, in the header: where pulls go. */
+.wtf-project {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  max-width: 220px;
+  height: 24px;
+  padding: 0 var(--spacing-sm);
+  background: var(--color-accent-dim);
+  border: 1px solid var(--color-accent-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-accent);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+.wtf-project span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtf-project:hover { background: var(--color-surface-hover); }
+.wtf-project.none {
+  background: none;
+  border-color: var(--color-border-light);
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+/* Already pulled into the project. */
+.wtf-pulled {
+  position: absolute;
+  top: var(--spacing-xs-sm);
+  left: var(--spacing-xs-sm);
+  display: flex;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: var(--color-success-400);
+}
+.wtf-pulled-row { flex: none; color: var(--color-success-400); }
+
+/* A menu entry's second line: where a pull lands. */
+.wtf-menu-label { display: flex; flex-direction: column; min-width: 0; }
+.wtf-menu-note {
+  max-width: 340px;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-2xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The transfers button in the footer, and the panel it opens above it. */
+.wtf-transfers { position: relative; flex: none; }
+.wtf-transfers-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: 1px var(--spacing-sm);
+  background: none;
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wtf-transfers-btn:hover { background: var(--color-surface-hover); }
+.wtf-transfers-btn.busy { border-color: var(--color-accent-strong); color: var(--color-accent); }
+.wtf-transfers-btn.failed { border-color: var(--color-error-500); color: var(--color-error-400); }
+.wtf-transfers-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--spacing-sm));
+  z-index: 45;
+  width: 440px;
+  max-height: 60vh;
+  overflow-y: auto;
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.wtf-transfers-head {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--spacing-sm) var(--spacing-md);
+  background: var(--color-surface-2);
+  border-bottom: 1px solid var(--color-border);
+  font-weight: 600;
+}
+.wtf-job { padding: var(--spacing-sm) var(--spacing-md); border-bottom: 1px solid var(--color-border); }
+.wtf-job:last-child { border-bottom: 0; }
+.wtf-job-top { display: flex; align-items: center; gap: var(--spacing-xs); }
+.wtf-job-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtf-job-top .wtf-icon-btn { width: 22px; height: 22px; }
+.wtf-job-dest {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-2xs);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wtf-job-dest:hover { color: var(--color-accent); text-decoration: underline; }
+.wtf-job-bar {
+  height: 3px;
+  margin: var(--spacing-xs) 0;
+  background: var(--color-gray-800);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.wtf-job-bar div { height: 100%; background: var(--color-accent-strong); transition: width 0.2s linear; }
+.wtf-job.done .wtf-job-bar div { background: var(--color-success-500); }
+.wtf-job.failed .wtf-job-bar div { background: var(--color-error-500); }
+.wtf-job.paused .wtf-job-bar div, .wtf-job.cancelled .wtf-job-bar div { background: var(--color-gray-500); }
+.wtf-job-status { color: var(--color-text-secondary); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
+.wtf-job.failed .wtf-job-status { color: var(--color-error-400); }
+
+/* "Pull to…" and any later dialog. */
+.wtf-modal-back {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 18vh;
+  background: rgba(0, 0, 0, 0.45);
+}
+.wtf-modal {
+  width: min(560px, calc(100vw - 2 * var(--spacing-xl)));
+  padding: var(--spacing-lg);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+.wtf-modal-title { margin-bottom: var(--spacing-md); font-size: var(--font-size-md); font-weight: 600; overflow-wrap: anywhere; }
+.wtf-modal-label { display: block; margin-bottom: var(--spacing-xs); color: var(--color-text-secondary); font-size: var(--font-size-xs); }
+.wtf-modal-input {
+  width: 100%;
+  height: 26px;
+  padding: 0 var(--spacing-sm);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  outline: none;
+}
+.wtf-modal-input:focus { border-color: var(--color-accent-strong); }
+.wtf-modal-note { margin-top: var(--spacing-xs); color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.wtf-modal-buttons { display: flex; justify-content: flex-end; gap: var(--spacing-sm); margin-top: var(--spacing-lg); }
+.wtf-modal-buttons .wtf-btn { padding: var(--spacing-2xs) var(--spacing-md); font-size: var(--font-size-sm); }
+.wtf-btn.primary { background: var(--color-accent-strong); border-color: var(--color-accent-strong); color: var(--color-gray-950); font-weight: 600; }
+.wtf-btn.primary:hover { background: var(--color-accent); }

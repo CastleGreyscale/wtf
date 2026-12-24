@@ -32,6 +32,8 @@
 
   --color-error-400: #f87171;
   --color-error-500: #ef4444;
+  --color-success-400: #4ade80;
+  --color-success-500: #22c55e;
 
   /* Semantic */
   --color-background: #1c1c1c;   /* app chrome */

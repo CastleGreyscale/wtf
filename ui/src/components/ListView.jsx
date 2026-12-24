@@ -1,14 +1,16 @@
 import { useEffect, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { CircleCheck } from 'lucide-react';
 import ItemIcon from './ItemIcon.jsx';
 import RenameField from './RenameField.jsx';
 import { rowClass } from './Grid.jsx';
 import { thousands, typeText } from '../format.js';
+import { sourceOf } from '../api.js';
 
 const ROW_H = 24;
 
 export default function ListView({
-  items, slots, sel, onPick, onMenu, onActivate, scrollTo, cut, renaming, onRename, onRenameCancel, dropOver,
+  items, slots, sel, onPick, onMenu, onActivate, scrollTo, cut, renaming, onRename, onRenameCancel, dropOver, pulled,
 }) {
   const scroller = useRef(null);
   const v = useVirtualizer({
@@ -51,6 +53,9 @@ export default function ListView({
                 {renaming === slot
                   ? <RenameField item={item} onCommit={(n) => onRename(slot, n)} onCancel={onRenameCancel} />
                   : <span title={item.name}>{item.name}</span>}
+                {pulled?.has(sourceOf(item)) && (
+                  <CircleCheck size={13} strokeWidth={2.2} className="wtf-pulled-row" aria-label="Already pulled into the project" />
+                )}
               </span>
               <span className="mono">{s?.range ?? ''}</span>
               <span className="mono num">{s ? thousands(s.count) : ''}</span>

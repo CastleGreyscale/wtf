@@ -2,10 +2,13 @@
 // folders, files and sequences (one with gaps), streamed in two batches the
 // way wtf-core does, plus drawn thumbnails and made-up metadata. Anything
 // under /mnt/server is a "share": big EXRs there wait for a click, as the
-// real thing does. Never loaded inside the app.
+// real thing does. ~/shows/demo is a project (01_projects + 02_assets) to
+// pull into. Never loaded inside the app.
 
 const HOME = '/home/artist';
-const START = `${HOME}/shows/demo/sh010`;
+const remote = (path) => path.startsWith('/mnt/server');
+const PROJECT = `${HOME}/shows/demo`;
+const START = `${PROJECT}/sh010`;
 
 function seq(dir, prefix, ext, first, last, gaps = []) {
   const pad = 4;
@@ -45,11 +48,19 @@ const folder = (dir, name) => ({
 });
 
 function initial(dir) {
+  if (dir === PROJECT) return [folder(dir, '01_projects'), folder(dir, '02_assets'), folder(dir, 'sh010')];
+  if (dir === `${PROJECT}/02_assets`) return ['02_images', '03_audio', '06_stock'].map((n) => folder(dir, n));
+  // Under the project's asset folders: empty until something's pulled there.
+  if (dir.startsWith(`${PROJECT}/02_assets/`)) return [];
   // Folders other than the start one hold a few files of their own, so a
-  // paste into them doesn't clash.
+  // paste into them doesn't clash. Shares have plates and refs to pull.
   if (dir !== START) {
     const base = dir.split('/').pop() || 'root';
-    return [folder(dir, 'old'), ...[1, 2, 3].map((i) => file(dir, `${base}_${i}.jpg`)), file(dir, 'notes.txt')];
+    const own = [folder(dir, 'old'), ...[1, 2, 3].map((i) => file(dir, `${base}_${i}.jpg`)), file(dir, 'notes.txt')];
+    if (remote(dir)) {
+      own.push(seq(dir, `${base}_plate.`, 'exr', 1001, 1100), file(dir, `${base}_ref.mov`), file(dir, 'room_tone.wav'));
+    }
+    return own;
   }
   const items = [
     folder(dir, 'comp'), folder(dir, 'plates'), folder(dir, 'renders'), folder(dir, '.cache'),
@@ -92,6 +103,13 @@ export async function call(cmd, args) {
     case 'undo_label': return undoStack.at(-1)?.label ?? null;
     case 'open_with_list': return openWithList(args.target);
     case 'open_with': return `Opened ${nameOf(args.target)} in ${openWithList(args.target).find((a) => a.id === args.id)?.name}`;
+    case 'project_for': return projectFor(args.dir);
+    case 'project_at': return projectAt(args.root);
+    case 'pull_preview': return args.targets.map((t) => landing(t, route(t, args.project)));
+    case 'pull': return pullOp(args.targets, args.project, args.into);
+    case 'pull_jobs': return jobs.map(view);
+    case 'pull_control': return pullControl(args.action, args.id);
+    case 'pulled': return [...(manifests.get(args.project) ?? [])];
     case 'open_item': {
       const d = openWithList(args.target).find((a) => a.default);
       if (d) return `Opened ${nameOf(args.target)} in ${d.name}`;
@@ -102,7 +120,6 @@ export async function call(cmd, args) {
   }
 }
 
-const remote = (path) => path.startsWith('/mnt/server');
 
 let req = 0;
 // The listing thumbnails and metadata are for, and its pending timers.
@@ -349,4 +366,168 @@ function undoOp() {
   const [dir, select] = op.undo();
   touched(dir);
   return { message: `Undid ${op.label.replace(/^Undo /, '')}`, dir, select };
+}
+
+// ── Pull to project ────────────────────────────────────────────────────
+// The real puller's shape: one job at a time, a scan, then bytes moving
+// (faster than any network, so a pull takes seconds), pause / resume /
+// cancel, and a manifest of sources per project.
+
+const projects = new Set([PROJECT]);
+const manifests = new Map(); // project root → Set of sources
+const projectOf = (root) => ({ root, name: root.split('/').pop() || root });
+
+function projectFor(dir) {
+  let at = dir;
+  while (at && at !== '/' && at !== HOME) {
+    if (projects.has(at)) return projectOf(at);
+    at = at.slice(0, at.lastIndexOf('/')) || '/';
+  }
+  return null;
+}
+
+function projectAt(root) {
+  refuseShare(root);
+  return projectOf(root);
+}
+
+const ROUTES = { image: '02_assets/02_images', video: '02_assets/06_stock', audio: '02_assets/03_audio' };
+const seqFolder = (prefix) => prefix.replace(/^[._\- ]+|[._\- ]+$/g, '') || 'sequence';
+
+/** The folder an item goes to in the current project. */
+function route(t, project) {
+  const { item } = take(t);
+  const sub = item.kind === 'seq' ? ROUTES.image : ROUTES[item.media] ?? '02_assets/06_stock';
+  return `${project}/${sub}`;
+}
+
+/** [base, dest]: a folder copies as itself, a sequence into its own folder. */
+function landing(t, base) {
+  const { item } = take(t);
+  if (item.kind === 'seq') return [base, `${base}/${seqFolder(item.seq.prefix)}`];
+  if (item.kind === 'dir') return [base, `${base}/${item.name}`];
+  return [base, base];
+}
+
+const jobs = [];
+const pullHandlers = new Set();
+let nextJob = 1;
+let worker = null; // { job, timer }
+
+const SIZES = { exr: 48_234_112, png: 6_120_448, jpg: 2_402_011, mov: 220_331_008, wav: 31_457_280 };
+
+function pullOp(targets, project, into) {
+  refuseShare(project);
+  const ids = targets.map((t) => {
+    const { item } = take(t);
+    const [, dest] = landing(t, into ?? route(t, project));
+    refuseShare(dest);
+    const each = SIZES[item.ext] ?? 18_204;
+    const files = item.kind === 'seq' ? item.seq.count : item.kind === 'dir' ? 4 : 1;
+    const job = {
+      id: nextJob++, name: item.name, source: item.seq ? item.seq.patterns[0].full : item.path, dest, project,
+      status: 'queued', files, filesDone: 0, filesSkipped: 0, bytes: files * each, bytesDone: 0, rate: 0, error: null,
+      item, target: t,
+    };
+    jobs.push(job);
+    emit(job);
+    return job.id;
+  });
+  pump();
+  return ids;
+}
+
+/** What crosses "IPC" for a job. */
+const view = ({ item, target, ...j }) => j;
+const emit = (job) => pullHandlers.forEach((h) => h(view(job)));
+
+export async function onPull(handler) {
+  pullHandlers.add(handler);
+  return () => pullHandlers.delete(handler);
+}
+
+function pump() {
+  if (worker) return;
+  const job = jobs.find((j) => j.status === 'queued');
+  if (!job) return;
+  job.status = 'scanning';
+  emit(job);
+  const step = () => {
+    if (job.status === 'scanning') job.status = 'copying';
+    else {
+      // About four seconds a job, however big.
+      job.rate = Math.round(job.bytes / 4);
+      job.bytesDone = Math.min(job.bytes, job.bytesDone + job.bytes / 16);
+      job.filesDone = Math.min(job.files, Math.floor((job.files * job.bytesDone) / job.bytes));
+      if (job.bytesDone >= job.bytes) {
+        job.status = 'done';
+        job.rate = 0;
+        land(job);
+      }
+    }
+    emit(job);
+    if (job.status === 'done') {
+      worker = null;
+      pump();
+    } else worker.timer = setTimeout(step, 250);
+  };
+  worker = { job, timer: setTimeout(step, 400) };
+}
+
+function stop(job, status) {
+  if (worker?.job === job) {
+    clearTimeout(worker.timer);
+    worker = null;
+  }
+  job.status = status;
+  job.rate = 0;
+  emit(job);
+  pump();
+}
+
+function pullControl(action, id) {
+  if (action === 'clear') {
+    for (let i = jobs.length - 1; i >= 0; i--) {
+      if (['done', 'failed', 'cancelled'].includes(jobs[i].status)) jobs.splice(i, 1);
+    }
+    return null;
+  }
+  const job = jobs.find((j) => j.id === id);
+  if (!job) throw new Error(`No transfer ${id}`);
+  if (action === 'pause' && ['queued', 'scanning', 'copying'].includes(job.status)) stop(job, 'paused');
+  else if (action === 'cancel' && !['done', 'failed', 'cancelled'].includes(job.status)) stop(job, 'cancelled');
+  else if (action === 'resume' && ['paused', 'failed'].includes(job.status)) {
+    // As the real one: what's already there and the right size is skipped.
+    job.filesSkipped = job.filesDone;
+    job.status = 'queued';
+    job.error = null;
+    emit(job);
+    pump();
+  }
+  return null;
+}
+
+/** The pulled item shows up in its destination, folders made on the way. */
+function land(job) {
+  const { item, dest, project } = job;
+  const mkdirs = (dir) => {
+    if (dir === project) return;
+    const parent = dir.slice(0, dir.lastIndexOf('/'));
+    mkdirs(parent);
+    const siblings = folderItems(parent);
+    const name = dir.split('/').pop();
+    if (!siblings.some((i) => i.name === name)) {
+      siblings.push(folder(parent, name));
+      disk.set(dir, []);
+      touched(parent);
+    }
+  };
+  const into = item.kind === 'dir' ? dest.slice(0, dest.lastIndexOf('/')) : dest;
+  mkdirs(into);
+  const list = folderItems(into);
+  if (!list.some((i) => i.name === item.name)) list.push(item.remake(into));
+  touched(into);
+  if (!manifests.has(project)) manifests.set(project, new Set());
+  manifests.get(project).add(job.source);
+  projects.add(project);
 }

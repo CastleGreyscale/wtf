@@ -10,7 +10,7 @@ function place(x, y, r, altX = x - r.width, altY = y - r.height) {
 }
 
 /**
- * One panel of entries: { label, keys, onClick, disabled, title } or
+ * One panel of entries: { label, note, keys, onClick, disabled, title } or
  * { label, submenu: [...] }, or '-' for a separator. A submenu opens to
  * the right on hover, ArrowRight or Enter, and ArrowLeft closes it.
  */
@@ -95,7 +95,10 @@ function Panel({ entries, at, onChoose, onBack, autoFocus }) {
             }}
             onClick={() => choose(i)}
           >
-            <span>{e.label}</span>
+            <span className="wtf-menu-label">
+              {e.label}
+              {e.note && <span className="wtf-menu-note mono">{e.note}</span>}
+            </span>
             {e.keys && <span className="wtf-menu-keys">{e.keys}</span>}
             {e.submenu && <ChevronRight size={13} strokeWidth={1.8} aria-hidden="true" className="wtf-menu-keys" />}
           </button>
