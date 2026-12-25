@@ -580,3 +580,116 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-modal-buttons .wtf-btn { padding: var(--spacing-2xs) var(--spacing-md); font-size: var(--font-size-sm); }
 .wtf-btn.primary { background: var(--color-accent-strong); border-color: var(--color-accent-strong); color: var(--color-gray-950); font-weight: 600; }
 .wtf-btn.primary:hover { background: var(--color-accent); }
+
+/* ── Viewer (Space): one item large, over the body ──────────────────── */
+.wtf-body { position: relative; }
+.wtf-viewer {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-well);
+}
+.wtf-viewer-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  /* The well, not black: true black in a frame stays visible. */
+  background: var(--color-image-well);
+  user-select: none;
+}
+.wtf-viewer-stage.zoomed { cursor: grab; }
+.wtf-viewer-stage.zoomed:active { cursor: grabbing; }
+.wtf-viewer-img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  transform-origin: 0 0;
+  box-shadow: 0 0 0 1px var(--color-image-well-border);
+}
+.wtf-viewer-img.stale { opacity: 0.35; }
+.wtf-viewer-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-sm);
+  color: var(--color-text-secondary);
+}
+.wtf-viewer-note {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.wtf-viewer-note svg { color: var(--color-error-400); flex: none; }
+.wtf-viewer-close {
+  position: absolute;
+  top: var(--spacing-sm);
+  right: var(--spacing-sm);
+  background: rgba(28, 28, 28, 0.7);
+}
+.wtf-scrub {
+  position: relative;
+  flex: none;
+  height: 22px;
+  padding: 0 var(--spacing-md);
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+  cursor: pointer;
+  touch-action: none;
+}
+.wtf-scrub-track {
+  position: absolute;
+  top: 9px;
+  left: var(--spacing-md);
+  right: var(--spacing-md);
+  height: 4px;
+  background: var(--color-gray-700);
+  border-radius: 2px;
+}
+.wtf-scrub-gap { position: absolute; top: -2px; height: 8px; background: var(--color-error-500); border-radius: 1px; }
+.wtf-scrub-head {
+  position: absolute;
+  top: -5px;
+  width: 2px;
+  height: 14px;
+  margin-left: -1px;
+  background: var(--color-accent);
+  pointer-events: none;
+}
+.wtf-viewer-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-md);
+  height: 28px;
+  padding: 0 var(--spacing-md);
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+}
+.wtf-viewer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.wtf-viewer-keys { margin-left: auto; overflow: hidden; text-overflow: ellipsis; font-size: var(--font-size-xs); }
+.wtf-viewer-tag {
+  padding: 0 var(--spacing-xs);
+  border: 1px solid var(--color-accent-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-accent);
+  font-size: var(--font-size-xs);
+}

@@ -15,6 +15,7 @@ roots = [
 
 cache_dir = "/var/cache/thumbd"
 cache_max_gb = 100        # least recently used thumbnails go past this
+full_cache_gb = 20        # full frames for WTF's viewer at 100% (PNG, in cache_dir/full)
 meta_rows = 2000000       # metadata entries kept
 workers = 8               # requests answered at once
 background_jobs = 4       # thumbnails made ahead (POST /enqueue, and each scan worker)

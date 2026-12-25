@@ -15,7 +15,7 @@ use tauri::{Emitter, Manager, State};
 use wtf_core::launch::{self, Opening};
 use wtf_core::project::{self, Project};
 use wtf_core::pull::{Puller, Request};
-use wtf_core::{Config, Core, Ops, RequestId, Target, paths, places};
+use wtf_core::{Config, Core, Ops, RequestId, Target, ThumbSize, paths, places};
 
 use dto::{
     ChoiceDto, JobDto, Opened, OutcomeDto, PlaceDto, ProjectDto, PullJobDto, TargetDto, UiEvent, path_str,
@@ -82,6 +82,30 @@ fn want_thumbs(req: RequestId, visible: Vec<JobDto>, prefetch: Vec<JobDto>, app:
 #[tauri::command]
 fn inspect(req: RequestId, slot: usize, path: String, preview: Option<JobDto>, app: State<'_, App>) {
     app.core.inspect(req, slot, PathBuf::from(path), preview.map(Into::into));
+}
+
+/// The viewer's picture of `target` (a sequence's `frame`; a video `at`
+/// seconds in) at `size`, "large" or "full": its file in the cache. Only
+/// the newest request that isn't `ahead` is made; the ones it replaced
+/// reject with "superseded", which the UI ignores.
+#[tauri::command]
+async fn view_frame(
+    target: TargetDto,
+    frame: Option<u64>,
+    size: String,
+    at: Option<f64>,
+    ahead: bool,
+    app: State<'_, App>,
+) -> Result<String, String> {
+    let size = match ThumbSize::from_name(&size) {
+        Some(s @ (ThumbSize::Large | ThumbSize::Full)) => s,
+        _ => return Err(format!("no viewer size {size:?}")),
+    };
+    let at = at.filter(|t| t.is_finite() && *t >= 0.0);
+    // The existence check can wake an automount: off the IPC thread.
+    let src = blocking(move || target.view_source(frame)).await?;
+    let answer = app.core.view(src, size, at, ahead);
+    blocking(move || answer.recv().map_err(|_| "stopped".to_owned())?.map(|f| path_str(&f))).await
 }
 
 /// The folder a typed path means: itself, or a file's parent folder.
@@ -359,6 +383,7 @@ fn main() {
             open_dir,
             want_thumbs,
             inspect,
+            view_frame,
             resolve_path,
             rename,
             move_items,

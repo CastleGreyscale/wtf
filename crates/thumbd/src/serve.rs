@@ -4,9 +4,9 @@
 //! | Request | Answer |
 //! | --- | --- |
 //! | `GET /health` | JSON: version, metadata version, roots |
-//! | `GET /thumb?path=&size=grid\|preview` | JPEG; 422 with the reason when it can't be made |
+//! | `GET /thumb?path=&size=grid\|preview\|large\|full&at=` | JPEG (`full`: PNG, never scaled); `at` = seconds into a video; 422 with the reason when it can't be made |
 //! | `GET /meta?path=&v=` | metadata JSON (`v` must match `META_VERSION`, else 409) |
-//! | `POST /enqueue` | `[{"path", "size"}]` to make in the background; 202 |
+//! | `POST /enqueue` | `[{"path", "size"}]` to make in the background (not `full`); 202 |
 //!
 //! Paths are the server's own, absolute. 400 bad request, 403 outside the
 //! roots, 404 no such file. A request makes what it asks for on its own
@@ -68,7 +68,8 @@ impl Server {
     pub fn start(config: &Config) -> Result<Server, String> {
         let roots = config.real_roots()?;
         let cache = Cache::open_with(&config.cache_dir, config.cache_bytes(), config.meta_rows)?;
-        let thumbs = Thumbnailer::new(cache, Tools::find());
+        let mut thumbs = Thumbnailer::new(cache, Tools::find());
+        thumbs.full = Some(Cache::open(&config.cache_dir.join("full"), config.full_cache_bytes())?.png());
         let http = tiny_http::Server::http(&config.bind).map_err(|e| format!("bind {}: {e}", config.bind))?;
         let shared = Arc::new(Shared {
             roots,
@@ -99,6 +100,9 @@ impl Server {
         // Trim the cache once at startup, off the request threads.
         threads.push(spawn("thumbd-evict".into(), move || {
             s.thumbs.cache.evict();
+            if let Some(full) = &s.thumbs.full {
+                full.evict();
+            }
         }));
         Ok(Server { http, shared, threads })
     }
@@ -154,7 +158,7 @@ impl Shared {
         let q = |key: &str| query_value(query, key);
         let response = match (rq.method(), route) {
             (Method::Get, "/health") => self.health(),
-            (Method::Get, "/thumb") => self.thumb(q("path"), q("size")),
+            (Method::Get, "/thumb") => self.thumb(q("path"), q("size"), q("at")),
             (Method::Get, "/meta") => self.meta(q("path"), q("v")),
             (Method::Post, "/enqueue") => {
                 let mut body = String::new();
@@ -184,18 +188,31 @@ impl Shared {
         text(200, body.to_string()).with_header(header("Content-Type", "application/json"))
     }
 
-    fn thumb(&self, path: Option<String>, size: Option<String>) -> Response<std::io::Cursor<Vec<u8>>> {
+    fn thumb(
+        &self,
+        path: Option<String>,
+        size: Option<String>,
+        at: Option<String>,
+    ) -> Response<std::io::Cursor<Vec<u8>>> {
         let Some(size) = size.as_deref().map_or(Some(ThumbSize::Grid), ThumbSize::from_name) else {
-            return text(400, "size is grid or preview");
+            return text(400, "size is grid, preview, large or full");
+        };
+        let at = match at.as_deref().map(str::parse::<f64>) {
+            None => None,
+            Some(Ok(t)) if t.is_finite() && t >= 0.0 => Some(t),
+            Some(_) => return text(400, "at is seconds into the video"),
         };
         let real = match allowed(&self.roots, path.as_deref().unwrap_or("")) {
             Ok(p) => p,
             Err(r) => return self.refused(r),
         };
-        match self.thumbs.thumbnail(&real, size).and_then(|f| std::fs::read(f).map_err(|e| e.to_string())) {
-            Ok(jpeg) => {
+        let made = self.thumbs.frame(&real, size, at);
+        match made.and_then(|f| std::fs::read(&f).map(|b| (f, b)).map_err(|e| e.to_string())) {
+            Ok((file, bytes)) => {
                 self.counts.thumbs.fetch_add(1, Ordering::Relaxed);
-                Response::from_data(jpeg).with_header(header("Content-Type", "image/jpeg"))
+                let png = file.extension().is_some_and(|e| e == "png");
+                let kind = if png { "image/png" } else { "image/jpeg" };
+                Response::from_data(bytes).with_header(header("Content-Type", kind))
             }
             Err(why) => {
                 self.counts.failed.fetch_add(1, Ordering::Relaxed);
@@ -235,6 +252,9 @@ impl Shared {
             let mut bg = self.background.lock().unwrap_or_else(|e| e.into_inner());
             for w in wants {
                 let size = w.size.as_deref().map_or(Some(ThumbSize::Grid), ThumbSize::from_name);
+                // Full frames are made when looked at, never on a guess:
+                // several MB each.
+                let size = size.filter(|s| *s != ThumbSize::Full);
                 let (Some(size), Ok(real)) = (size, allowed(&self.roots, &w.path)) else { continue };
                 if bg.queue.len() >= QUEUE_MAX || !bg.queued.insert((real.clone(), size)) {
                     continue;

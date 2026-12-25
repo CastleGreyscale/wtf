@@ -41,6 +41,18 @@ export const wantThumbs = (req, visible, prefetch) => call('want_thumbs', { req,
 /** Metadata for the selection's `path`, plus its large preview ({ slot, source, force } or null). */
 export const inspect = (req, slot, path, preview) => call('inspect', { req, slot, path, preview });
 
+/**
+ * The viewer's picture of `item` (a sequence's `frame`; a video `at`
+ * seconds in) at `size`, 'large' (about 2.5K) or 'full' (every pixel):
+ * resolves to an <img> URL. `ahead` is a guess at what's next and never
+ * replaces anything; otherwise this replaces requests still waiting, which
+ * reject with 'superseded'.
+ */
+export async function viewFrame(item, { frame = null, size = 'large', at = null, ahead = false } = {}) {
+  const file = await call('view_frame', { target: targetOf(item), frame, size, at, ahead });
+  return imageUrl(file);
+}
+
 /** A thumbnail file (in the cache) as an <img> URL. The mock hands out data: URLs already. */
 export const imageUrl = (file) => (inTauri ? convertFileSrc(file) : file);
 

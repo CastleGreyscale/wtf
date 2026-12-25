@@ -179,3 +179,42 @@ fn wtf_thumbnailer_uses_the_service_and_caches_locally() {
     assert_eq!(image::image_dimensions(t.thumbnail(&other, ThumbSize::Grid).unwrap()).unwrap(), (352, 176));
     assert!(!t.served(&other), "resting after a refused connection");
 }
+
+#[test]
+fn viewer_sizes_over_http() {
+    let rig = Rig::new("viewer");
+    let plate = rig.root.join("plates/wide.png");
+    png(&plate, 3200, 1600);
+    let s = rig.client();
+
+    // Large is a JPEG about 2.5K across; full every pixel, as PNG.
+    let Fetch::Got(jpeg) = s.thumb(&plate, ThumbSize::Large) else { panic!("no large") };
+    assert_eq!(image::guess_format(&jpeg).unwrap(), image::ImageFormat::Jpeg);
+    assert_eq!(image::load_from_memory(&jpeg).unwrap().width(), 2560);
+    let Fetch::Got(png_bytes) = s.thumb(&plate, ThumbSize::Full) else { panic!("no full") };
+    assert_eq!(image::guess_format(&png_bytes).unwrap(), image::ImageFormat::Png);
+    let full = image::load_from_memory(&png_bytes).unwrap();
+    assert_eq!((full.width(), full.height()), (3200, 1600));
+    assert!(rig.base.join("server-cache/full").read_dir().unwrap().next().is_some(), "kept apart");
+
+    // The client keeps a full frame in its own PNG cache, too.
+    let mut t = Thumbnailer::new(Cache::open(&rig.base.join("c"), 64 << 20).unwrap(), Tools::find());
+    t.full = Some(Cache::open(&rig.base.join("c/full"), 64 << 20).unwrap().png());
+    t.service = Some(rig.client());
+    let f = t.frame(&plate, ThumbSize::Full, None).unwrap();
+    assert!(f.starts_with(rig.base.join("c/full")) && f.extension().unwrap() == "png");
+    // Without one, a full frame is refused rather than crowding thumbnails.
+    t.full = None;
+    assert!(t.frame(&plate, ThumbSize::Full, None).is_err());
+
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let status = |q: &str| agent.get(format!("{}/thumb?{q}", rig.url)).call().unwrap().status().as_u16();
+    let path = plate.to_str().unwrap().replace('\\', "%5C").replace(':', "%3A");
+    assert_eq!(status(&format!("path={path}&size=large&at=1.5")), 200, "at is ignored for a still");
+    assert_eq!(status(&format!("path={path}&size=large&at=-1")), 400);
+    assert_eq!(status(&format!("path={path}&size=large&at=soon")), 400);
+    // Full frames aren't made on a guess.
+    let body = serde_json::json!([{ "path": plate, "size": "full" }]).to_string();
+    let mut r = agent.post(format!("{}/enqueue", rig.url)).send(body).unwrap();
+    assert_eq!(r.body_mut().read_to_string().unwrap(), "0 queued");
+}

@@ -23,6 +23,7 @@ function seq(dir, prefix, ext, first, last, gaps = []) {
     remake: (d, p = prefix, e = ext) => seq(d, p, e, first, last, gaps),
     seq: {
       range: `[${first}–${last}]`, count: span - missing, span, missing, gaps: fmt(gaps), padding: pad, dir, prefix,
+      first, last, gapList: gaps,
       patterns: [
         { label: '####', name, full: `${dir}/${name}` },
         { label: '%04d', name: `${prefix}%04d.${ext}`, full: `${dir}/${prefix}%04d.${ext}` },
@@ -96,6 +97,7 @@ export async function call(cmd, args) {
     case 'resolve_path': return args.text.replace(/^~/, HOME).replace(/\/+$/, '') || '/';
     case 'want_thumbs': return wantThumbs(args.req, args.visible, args.prefetch);
     case 'inspect': return inspect(args.req, args.slot, args.path, args.preview);
+    case 'view_frame': return viewFrame(args);
     case 'rename': return renameOp(args.target, args.newName);
     case 'move_items': return moveOp(args.targets, args.dest);
     case 'trash_items': return trashOp(args.targets);
@@ -166,11 +168,16 @@ export async function openDir(path, onEvent) {
 }
 
 // A stand-in "frame": sky, ground and the file's name, hued by its name.
-function picture(source, w, h) {
+// `label` replaces the frame number in the corner; `fine` adds a hairline
+// grid, so the viewer's 100% visibly holds more than its fitted view.
+function picture(source, w, h, label = null, fine = false) {
   const name = source.split('/').pop();
   let hue = 0;
   for (const c of name.replace(/\d+/g, '')) hue = (hue * 31 + c.charCodeAt(0)) % 360;
-  const frame = (name.match(/(\d+)\.\w+$/) || [])[1] || '';
+  const frame = label ?? ((name.match(/(\d+)\.\w+$/) || [])[1] || '');
+  const grid = fine
+    ? `<pattern id="g" width="2" height="2" patternUnits="userSpaceOnUse"><path d="M2 0H0V2" fill="none" stroke="#fff" stroke-width=".04" opacity=".5"/></pattern><rect width="160" height="90" fill="url(#g)"/>`
+    : '';
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 160 90">
     <defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="hsl(${hue},45%,62%)"/><stop offset="1" stop-color="hsl(${(hue + 40) % 360},35%,30%)"/>
@@ -179,6 +186,7 @@ function picture(source, w, h) {
     <path d="M0 64 L40 50 L70 58 L110 42 L160 56 L160 90 L0 90 Z" fill="hsl(${(hue + 180) % 360},20%,18%)"/>
     <circle cx="124" cy="24" r="9" fill="hsl(${hue},80%,85%)"/>
     <text x="6" y="84" font-family="monospace" font-size="7" fill="#fff" opacity=".8">${frame}</text>
+    ${grid}
   </svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
@@ -210,6 +218,7 @@ function thumbEvent(r, { slot, source, force }, size) {
 
 const META = {
   exr: () => ({
+    dims: [4096, 2160],
     heading: 'OpenEXR',
     facts: [
       { k: 'Resolution', v: '4096 × 2160' },
@@ -224,9 +233,11 @@ const META = {
     ],
     size: 48_234_112,
   }),
-  png: () => ({ heading: 'PNG', facts: [{ k: 'Resolution', v: '1920 × 1080' }, { k: 'Colour', v: 'RGBA, 16-bit' }], size: 6_120_448 }),
-  jpg: () => ({ heading: 'JPEG', facts: [{ k: 'Resolution', v: '3840 × 2160' }, { k: 'Colour', v: 'RGB, 8-bit' }], size: 2_402_011 }),
+  png: () => ({ dims: [1920, 1080], heading: 'PNG', facts: [{ k: 'Resolution', v: '1920 × 1080' }, { k: 'Colour', v: 'RGBA, 16-bit' }], size: 6_120_448 }),
+  jpg: () => ({ dims: [3840, 2160], heading: 'JPEG', facts: [{ k: 'Resolution', v: '3840 × 2160' }, { k: 'Colour', v: 'RGB, 8-bit' }], size: 2_402_011 }),
   mov: () => ({
+    dims: [1920, 1080],
+    video: { duration: 10.01, fps: 23.976, frames: 240 },
     heading: 'QuickTime / MOV',
     facts: [
       { k: 'Codec', v: 'prores · HQ' },
@@ -254,6 +265,48 @@ export function inspect(r, slot, path, preview) {
     type: 'meta', req: r, slot, meta: { path, modifiedMs: Date.UTC(2026, 11, 8, 15, 42), error: null, ...m },
   }));
   if (preview) later('inspect', 160, () => current.onEvent(thumbEvent(r, preview, 'preview')));
+}
+
+// ── The viewer ──────────────────────────────────────────────────────────
+// Large in ~150 ms, full in ~600 (a decode); a newer request that isn't
+// `ahead` supersedes the ones still waiting, as the core's queue does.
+
+let viewWaiting = [];
+
+function viewFrame({ target, frame, size, at, ahead }) {
+  const s = target.seq;
+  let source = target.path;
+  if (s) {
+    const gap = (s.gaps ?? findGaps(s)).some(([a, b]) => frame >= a && frame <= b);
+    if (gap) return Promise.reject(new Error(`Frame ${frame} is missing`));
+    source = `${s.dir}/${s.prefix}${String(frame).padStart(s.padding, '0')}.${s.ext}`;
+  }
+  if (!ahead) {
+    viewWaiting.forEach((w) => w.reject(new Error('superseded')));
+    viewWaiting = [];
+  }
+  const ext = source.split('.').pop();
+  const [w, h] = META[ext]?.().dims ?? [1600, 900];
+  const scale = size === 'full' ? 1 : Math.min(1, 2560 / Math.max(w, h));
+  const label = at != null ? `${at.toFixed(2)}s` : null;
+  return new Promise((resolve, reject) => {
+    const waiting = { reject };
+    const t = setTimeout(() => {
+      viewWaiting = viewWaiting.filter((x) => x !== waiting);
+      resolve(picture(source, Math.round(w * scale), Math.round(h * scale), label, size === 'full'));
+    }, size === 'full' ? 600 : 150);
+    waiting.reject = (e) => { clearTimeout(t); reject(e); };
+    viewWaiting.push(waiting);
+  });
+}
+
+// The mock's sequences carry their gaps in the listing; find them there.
+function findGaps(s) {
+  for (const items of disk.values()) {
+    const it = items.find((i) => i.seq?.dir === s.dir && i.seq.prefix === s.prefix);
+    if (it) return it.seq.gapList;
+  }
+  return [];
 }
 
 // ── File operations on the fake disk ───────────────────────────────────

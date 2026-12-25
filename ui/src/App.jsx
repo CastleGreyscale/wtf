@@ -15,6 +15,7 @@ import ContextMenu from './components/ContextMenu.jsx';
 import Toasts, { useToasts } from './components/Toasts.jsx';
 import Transfers, { usePulls } from './components/Transfers.jsx';
 import PullDialog from './components/PullDialog.jsx';
+import Viewer from './components/Viewer.jsx';
 
 const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
 const READ_ONLY = 'A server share: WTF only reads here';
@@ -86,6 +87,7 @@ export default function App() {
   const [renaming, setRenaming] = useState(null); // a slot
   const [menu, setMenu] = useState(null); // { x, y, slot | null, undo }
   const [clip, setClip] = useState(null); // cut items: { dir, items, names }
+  const [viewing, setViewing] = useState(false); // the large view (Space)
   // A drag in progress: where it started, what it carries, and whether it
   // has moved far enough to be a drag rather than a click.
   const drag = useRef(null);
@@ -146,6 +148,7 @@ export default function App() {
     const from = cwd?.dir;
     setSel(EMPTY);
     setRenaming(null);
+    setViewing(false);
     setScrollTo(null);
     pendingSelect.current = null;
     try {
@@ -446,6 +449,9 @@ export default function App() {
     ];
     return [
       { label: 'Open', keys: 'Enter', disabled: !canOpen, onClick: () => activate(menu.slot) },
+      ...(!many && item?.thumb
+        ? [{ label: 'View large', keys: 'Space', onClick: () => { setSel(single(menu.slot)); setViewing(true); } }]
+        : []),
       ...configured.map((a) => ({ label: `Open in ${a.name}`, keys: a.default ? 'default' : undefined, onClick: launch(a) })),
       ...(desktop.length
         ? [{ label: 'Open with', submenu: desktop.map((a) => ({ label: a.name, onClick: launch(a) })) }]
@@ -486,6 +492,7 @@ export default function App() {
       else if (key === 'F5' || (ctrl && key === 'r')) refresh();
       else if (typing) done = false;
       else if (key === 'Escape') setSel(EMPTY);
+      else if (key === ' ' && !e.altKey && !ctrl && selected != null) setViewing(true);
       else if (key === 'F2') startRename();
       else if (key === 'Delete') trash();
       else if (ctrl && e.shiftKey && key === 'c') copyPaths();
@@ -553,6 +560,27 @@ export default function App() {
   };
   const preview = current(previews.current, selected, selectedItem);
   const meta = selected == null ? null : metas.current.get(selected);
+  const thumb = current(thumbs.current, selected, selectedItem);
+
+  // The large view follows the selection: Up and Down move it, and it
+  // closes when there's nothing selected to show.
+  const at = selected == null ? -1 : slots.indexOf(selected);
+  const showViewer = viewing && at >= 0 && !!selectedItem;
+  const neighbours = showViewer ? [items.current[slots[at - 1]], items.current[slots[at + 1]]] : [];
+  const stepItem = useCallback((by) => {
+    const i = slots.indexOf(selected);
+    const next = slots[i + by];
+    if (i < 0 || next == null) return;
+    setSel(single(next));
+    setScrollTo(i + by);
+  }, [slots, selected]);
+  const closeViewer = useCallback(() => {
+    setViewing(false);
+    contentRef.current?.focus();
+  }, []);
+  useEffect(() => {
+    if (viewing && !showViewer) setViewing(false);
+  }, [viewing, showViewer]);
 
   // Inspect the selection: header facts plus the large preview, ahead of the
   // grid's thumbnails. Debounced so arrowing through a folder only asks for
@@ -630,10 +658,22 @@ export default function App() {
           status={status}
           meta={meta}
           preview={preview}
-          thumb={current(thumbs.current, selected, selectedItem)}
+          thumb={thumb}
           onCopy={copy}
           onForce={() => force(selected)}
+          onView={() => setViewing(true)}
         />
+        {showViewer && (
+          <Viewer
+            key={selectedItem.path}
+            item={selectedItem}
+            meta={meta?.path === selectedItem.path ? meta : null}
+            placeholder={[preview, thumb].find((p) => p?.state === 'ok')?.url ?? null}
+            neighbours={neighbours}
+            onStep={stepItem}
+            onClose={closeViewer}
+          />
+        )}
       </div>
       <Footer status={status} count={items.current.length} storage={cwd?.storage}>
         <Transfers jobs={jobs} onClear={clearPulls} onOpenDest={go} />
