@@ -595,6 +595,8 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 
 /* The task dialog: radio rows that read as choices, not form controls. */
 .wtf-modal-back:has(.wtf-task) { padding-top: 8vh; }
+/* Seven tasks and their settings: scrolls in a short window. */
+.wtf-task { max-height: calc(100vh - 2 * var(--spacing-xl)); overflow-y: auto; }
 .wtf-task-group { margin: 0 0 var(--spacing-md); padding: 0; border: 0; min-width: 0; }
 .wtf-task-group legend { padding: 0; }
 .wtf-task input[type=radio] { accent-color: var(--color-accent-strong); margin: 0; flex: none; }
@@ -613,6 +615,7 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-task-choice-label { display: block; font-size: var(--font-size-sm); }
 .wtf-task-choice-note { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
 .wtf-task-row { display: flex; gap: var(--spacing-xs); }
+.wtf-task-tag { margin-left: var(--spacing-sm); color: var(--color-accent); font-size: var(--font-size-xs); }
 .wtf-task-row select.wtf-modal-input { flex: 1; min-width: 0; width: auto; }
 .wtf-task-row .wtf-task-width { flex: none; width: 84px; }
 .wtf-task-group:disabled .wtf-task-pill { opacity: 0.55; cursor: default; }

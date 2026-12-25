@@ -121,8 +121,17 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
   - Tasks (right-click → Tasks, or Ctrl+T): make files from the selection
     with ffmpeg, a couple at a time in the background, shown in the
     footer's Transfers panel with each one's progress, cancel and try
-    again. Pick a task, then its codec and a size:
+    again. Select files, sequences or whole folders (everything in them
+    the task takes, all the way down, except hidden folders and the
+    tasks' own `Proxy/`, `_transcodes/` and `_converted/`). Pick a task,
+    then its codec and a size:
     - **Review**: H.264 (mp4, plays anywhere), H.265 10-bit or AV1 10-bit.
+    - **Proxies**: half-size ProRes Proxy (or H.264, DNxHR LB) in `Proxy/`
+      beside each source, under the source's own name
+      (`Proxy/sh010_plate.mov`), which is where Resolve looks for them. A
+      proxy that's newer than its source is left alone, so running it
+      again on a folder only makes what's new or changed; an older one is
+      made again in its place.
     - **Editorial**: ProRes 422 HQ, 422, LT or Proxy, DNxHR HQ, SQ or LB,
       with sound as 24-bit PCM.
     - **Master**: ProRes 4444 or 4444 XQ, DNxHR 444 or HQX, alpha kept

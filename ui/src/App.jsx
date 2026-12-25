@@ -29,9 +29,12 @@ const pathOf = (item) => item.seq?.patterns[0]?.full ?? item.path;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** What Nuke's Read takes: a sequence, a picture or a video. */
 const forNuke = (item) => item.kind === 'seq' || item.media === 'image' || item.media === 'video';
-/** What the tasks take: a video or an image sequence, and a picture for those that take stills. */
-const forTask = (item) => item.kind === 'seq' || item.media === 'video' || item.media === 'image';
-const NO_TASK = 'Tasks take videos, image sequences and pictures';
+/**
+ * What the tasks take: a video or an image sequence, a picture for those
+ * that take stills, and a folder (what's in it, all the way down).
+ */
+const forTask = (item) => item.kind === 'seq' || item.kind === 'dir' || item.media === 'video' || item.media === 'image';
+const NO_TASK = 'Tasks take videos, image sequences, pictures and folders';
 const LAST_TASK = 'wtf.task.last';
 /** `dir` is `root` or somewhere under it. */
 const within = (dir, root) => !!dir && !!root && dir.startsWith(root)
@@ -328,7 +331,7 @@ export default function App() {
       return;
     }
     // Only pictures: a task that takes them (Frames), not one that'd refuse them all.
-    const stills = picked.every((i) => i.kind !== 'seq' && i.media === 'image');
+    const stills = picked.every((i) => i.kind === 'file' && i.media === 'image');
     const fits = (p) => p && (asked || !stills || p.stills);
     const chosen = presets.find((p) => p.id === preset);
     const id = fits(chosen) ? chosen.id : (presets.find(fits) ?? presets[0]).id;
@@ -339,9 +342,11 @@ export default function App() {
     setTaskDialog(null);
     localStorage.setItem(LAST_TASK, spec.preset);
     try {
-      const [queued, errors] = await api.taskRun(items, spec);
+      const [queued, errors, skipped = 0] = await api.taskRun(items, spec);
       const label = presets.find((p) => p.id === spec.preset)?.label ?? 'task';
-      if (queued) toast(`${label}: ${plural(queued, 'job')} queued`, 3000);
+      const fresh = skipped ? `${plural(skipped, 'item')} already up to date` : '';
+      if (queued) toast(`${label}: ${plural(queued, 'job')} queued${fresh ? `, ${fresh}` : ''}`, 3000);
+      else if (skipped && !errors.length) toast(`${label}: ${fresh}, nothing to do`, 3000);
       if (errors.length) toast(errors.length === 1 ? errors[0] : `${plural(errors.length, 'item')} couldn't run: ${errors[0]}`, 7000);
     } catch (e) {
       toast(String(e), 7000);

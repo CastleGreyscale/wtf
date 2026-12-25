@@ -41,7 +41,7 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
     const codec = p.codecs.some((c) => c.id === m.codec) ? m.codec : p.codecs[0]?.id;
     return {
       codec,
-      size: SIZES.some(([s]) => s === m.size) ? m.size : 'original',
+      size: SIZES.some(([s]) => s === m.size) ? m.size : p.size ?? 'original',
       width: m.width ?? '1920',
       shown: m.shown ?? p.shown,
       place,
@@ -88,7 +88,8 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
     form.current?.querySelector('input[type=radio]:checked')?.focus();
   }, []);
 
-  const ok = preview?.filter((p) => p.output) ?? [];
+  const ok = preview?.filter((p) => p.output && !p.skip) ?? [];
+  const skipped = preview?.filter((p) => p.skip) ?? [];
   const bad = preview?.filter((p) => p.error) ?? [];
   const submit = (e) => {
     e.preventDefault();
@@ -215,9 +216,17 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
         <div className="wtf-task-preview" aria-live="polite">
           {preview == null && <div className="wtf-modal-note">Working out names…</div>}
           {ok.slice(0, SHOWN_ROWS).map((p) => (
-            <div key={p.output} className="wtf-task-out mono" title={p.output}>{p.output}</div>
+            <div key={p.output} className="wtf-task-out mono" title={p.output}>
+              {p.output}
+              {p.replaces && <span className="wtf-task-tag">replaces an older one</span>}
+            </div>
           ))}
           {ok.length > SHOWN_ROWS && <div className="wtf-modal-note">and {ok.length - SHOWN_ROWS} more</div>}
+          {skipped.length > 0 && (
+            <div className="wtf-modal-note" title={skipped.map((p) => p.output).join('\n')}>
+              {skipped.length === 1 ? `${skipped[0].name} is` : `${skipped.length} are`} up to date already: left alone
+            </div>
+          )}
           {bad.slice(0, SHOWN_ROWS).map((p, i) => (
             <div key={`e${i}`} className="wtf-task-err">{p.error}</div>
           ))}

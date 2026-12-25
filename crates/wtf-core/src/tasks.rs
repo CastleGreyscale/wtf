@@ -81,6 +81,9 @@ pub struct Job {
     /// Frames it will write, for progress; 0 when unknown.
     pub frames: u64,
     pub run: Run,
+    /// The output keeps its name and replaces an older one (a proxy, which
+    /// Resolve finds by name) rather than getting ` (2)`.
+    pub replace: bool,
 }
 
 /// What a job makes.
@@ -235,7 +238,11 @@ impl Tasker {
     pub fn add(&self, mut job: Job) -> Result<JobId, String> {
         writable(&job.output)?;
         let mut st = self.inner.lock();
-        job.output = unique(&job.output, &taken(&st));
+        if !job.replace {
+            job.output = unique(&job.output, &taken(&st));
+        } else if taken(&st).contains(&job.output) {
+            return Err(format!("{}: already queued", job.output.display()));
+        }
         let id = st.next;
         st.next += 1;
         let view = JobView {
@@ -299,7 +306,11 @@ impl Tasker {
         if !matches!(e.view.status, Status::Failed | Status::Cancelled) {
             return;
         }
-        e.job.output = unique(&e.job.output, &others);
+        if !e.job.replace {
+            e.job.output = unique(&e.job.output, &others);
+        } else if others.contains(&e.job.output) {
+            return;
+        }
         e.view.output = e.job.output.clone();
         e.view.status = Status::Queued;
         e.view.error = None;
@@ -424,7 +435,8 @@ impl Inner {
             self.emit(id);
             let part = part_path(&job.output, &job.kind);
             let result = self.run(id, &job, &part);
-            let result = result.and_then(|()| finish(&part, &job.output, &job.kind).map_err(Halt::Error));
+            let result =
+                result.and_then(|()| finish(&part, &job.output, &job.kind, job.replace).map_err(Halt::Error));
             if result.is_err() {
                 remove(&part);
             }
@@ -727,7 +739,7 @@ pub fn display_frame(frame: &[u8], out: &mut [u8], w: usize, h: usize, transform
 /// Rename the finished part to the output; if that name has been taken
 /// meanwhile (by hand), the next free one. Frames written one after
 /// another for a gappy sequence get their real numbers first.
-fn finish(part: &Path, output: &Path, kind: &Output) -> Result<(), String> {
+fn finish(part: &Path, output: &Path, kind: &Output, replace: bool) -> Result<(), String> {
     if let Output::Frames { prefix, pad, ext, renumber } = kind
         && let Some(&first) = renumber.first()
     {
@@ -741,7 +753,8 @@ fn finish(part: &Path, output: &Path, kind: &Output) -> Result<(), String> {
             }
         }
     }
-    let to = unique(output, &[]);
+    // A file renames over the one it replaces (on Windows too).
+    let to = if replace && matches!(kind, Output::File) { output.to_path_buf() } else { unique(output, &[]) };
     std::fs::rename(part, &to).map_err(|e| format!("{}: {e}", to.display()))
 }
 
@@ -879,6 +892,7 @@ mod tests {
             frames: 48,
             kind: Output::File,
             run: Run::Direct(vec![Step::new(args)]),
+            replace: false,
         };
         let id = t.add(job).unwrap();
         let v = wait_for(&t, id);
@@ -906,6 +920,7 @@ mod tests {
             frames: 0,
             kind: Output::File,
             run: Run::Direct(vec![Step::new(args)]),
+            replace: false,
         };
         let v = wait_for(&t, t.add(job).unwrap());
         assert_eq!(v.status, Status::Failed);
@@ -934,6 +949,7 @@ mod tests {
             frames: 240,
             kind: Output::File,
             run: Run::Direct(vec![Step::new(args)]),
+            replace: false,
         };
         let id = t.add(job).unwrap();
         let started = Instant::now();
@@ -1001,6 +1017,7 @@ mod tests {
                 h: 32,
                 pix: Pix::Display { space: Space::SrgbEncoded, view: View::default(), alpha: false },
             },
+            replace: false,
         };
         let v = wait_for(&t, t.add(job).unwrap());
         // Five decoded, two held.
@@ -1034,6 +1051,7 @@ mod tests {
             kind: kind.clone(),
             frames: 3,
             run: Run::Direct(vec![Step::new(args)]),
+            replace: false,
         };
         assert_eq!(part_path(&output, &kind), dir.join(".shot_png.wtfpart"));
         let v = wait_for(&t, t.add(job).unwrap());

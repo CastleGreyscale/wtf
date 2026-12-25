@@ -85,6 +85,13 @@ Footage → Files to leave room for wider scope).
     first). Removed on failure or cancel (kills the children). `unique`
     adds ` (2)` against disk and queued outputs; `writable` refuses share
     paths. NTSC rates go to ffmpeg as `24000/1001` (`rate_text`).
+    A preset with `keep_name` (Proxies) names outputs `{base}.{ext}` and
+    sets `Job.replace`: no ` (2)`, the finished file renames over an
+    older one, and the commands skip a target whose output is
+    `up_to_date` (newer than the file, or every frame). `expand` swaps
+    folders in a selection for what's in them, recursively (Grouper per
+    folder, links not followed, hidden folders and the presets' own
+    output folders skipped, at most `MOST` items).
     `tools.oiiotool` is found (optional) for the EXR tasks to come.
 
   - `service` (M5): the thumbd client (ureq, plain HTTP, no connection
@@ -144,9 +151,9 @@ Footage → Files to leave room for wider scope).
     answers `{ file, frame }`), `drag_out` (targets + a thumb source),
     `nuke_reads` (targets with a sequence's first/last; answers
     `{ text, count, skipped }`), tasks: `task_presets`, `task_preview`
-    (targets + spec → `[{ name, output, error }]`), `task_run` (→
-    `[queued, errors]`), `task_jobs`, `task_control` (cancel / retry /
-    clear),
+    (targets + spec → `[{ name, output, error, skip, replaces }]`),
+    `task_run` (→ `[queued, errors, skipped]`), `task_jobs`,
+    `task_control` (cancel / retry / clear),
     `colour_spaces` and `colour_set` (target, space name or null; the UI
     then lists the folder again so every picture is remade), sound:
     `audio_play` (target, at seconds), `audio_stop`, `audio_clock`,

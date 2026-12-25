@@ -53,6 +53,8 @@ function initial(dir) {
   if (dir === `${PROJECT}/02_assets`) return ['02_images', '03_audio', '06_stock'].map((n) => folder(dir, n));
   // Under the project's asset folders: empty until something's pulled there.
   if (dir.startsWith(`${PROJECT}/02_assets/`)) return [];
+  // An old proxy of the ref, made before the ref last changed.
+  if (dir === `${START}/Proxy`) return [{ ...file(dir, 'sh010_ref.mov'), stale: true }];
   // Folders other than the start one hold a few files of their own, so a
   // paste into them doesn't clash. Shares have plates and refs to pull.
   if (dir !== START) {
@@ -64,7 +66,7 @@ function initial(dir) {
     return own;
   }
   const items = [
-    folder(dir, 'comp'), folder(dir, 'plates'), folder(dir, 'renders'), folder(dir, '.cache'),
+    folder(dir, 'comp'), folder(dir, 'plates'), folder(dir, 'renders'), folder(dir, 'Proxy'), folder(dir, '.cache'),
     seq(dir, 'sh010_plate.', 'exr', 1001, 1240),
     seq(dir, 'sh010_comp_v003.', 'exr', 1001, 1240, [[1107, 1107], [1180, 1182]]),
     seq(dir, 'sh020_matte.', 'png', 1, 96),
@@ -807,8 +809,8 @@ const TASK_CODECS = [
   CODEC('png8', 'PNG 8-bit', 'png8', 'png', 'frames'),
   CODEC('jpeg', 'JPEG', 'jpg', 'jpg', 'frames'),
 ];
-const PRESET = (id, label, note, shown, folder, stills, ids) => ({
-  id, label, note, shown, folder, stills,
+const PRESET = (id, label, note, shown, folder, stills, ids, size = 'original', keepName = false) => ({
+  id, label, note, shown, folder, stills, size, keepName,
   codecs: ids.map((c) => {
     const { tag, ...dto } = TASK_CODECS.find((k) => k.id === c);
     return dto;
@@ -816,6 +818,8 @@ const PRESET = (id, label, note, shown, folder, stills, ids) => ({
 });
 const TASK_PRESETS = [
   PRESET('review', 'Review', 'A movie to watch and send: small, plays anywhere', true, '_transcodes', false, ['h264', 'h265', 'av1']),
+  PRESET('proxy', 'Proxies', 'Small stand-ins to cut with, in Proxy/ under the same name: Resolve finds them',
+    true, 'Proxy', false, ['prores_proxy', 'h264', 'dnxhr_lb'], 'half', true),
   PRESET('editorial', 'Editorial', 'For the edit: 10-bit, light to decode, sound as PCM', true, '_transcodes', false,
     ['prores_hq', 'prores_422', 'prores_lt', 'prores_proxy', 'dnxhr_hq', 'dnxhr_sq', 'dnxhr_lb']),
   PRESET('master', 'Master', 'The most a movie holds: 4:4:4, alpha kept where there is one', true, '_transcodes', false,
@@ -826,6 +830,42 @@ const TASK_PRESETS = [
     ['exr_half', 'exr_float', 'dpx10', 'tiff16', 'png16', 'png8', 'jpeg']),
 ];
 const SIZE_NAMES = ['original', 'half', 'quarter', 'width', 'hd', 'uhd'];
+const MADE_HERE = new Set(TASK_PRESETS.map((p) => p.folder));
+
+/** Folders swapped for what's in them that the task takes (as tasks/ffmpeg.rs `expand`). */
+function expandTargets(targets, spec) {
+  const stills = TASK_PRESETS.find((p) => p.id === spec.preset)?.stills ?? false;
+  const out = [];
+  const walk = (dir, depth) => {
+    // The made-up tree goes on for ever ("old" in "old"...): three down.
+    if (depth > 3) return;
+    for (const i of [...folderItems(dir)].sort((a, b) => a.name.localeCompare(b.name))) {
+      if (i.hidden) continue;
+      if (i.kind === 'dir') {
+        if (!MADE_HERE.has(i.name)) walk(i.path, depth + 1);
+      } else if (i.kind === 'seq') {
+        out.push({ path: i.path, seq: { dir: i.seq.dir, prefix: i.seq.prefix, padding: i.seq.padding, ext: i.ext } });
+      } else if (i.media === 'video' || (stills && i.media === 'image')) out.push({ path: i.path, seq: null });
+    }
+  };
+  for (const t of targets) {
+    let item = null;
+    try {
+      item = take(t).item;
+    } catch {
+      // Said by taskPlan.
+    }
+    if (item?.kind === 'dir') walk(item.path, 1);
+    else out.push(t);
+  }
+  return out;
+}
+const fileAt = (path) => {
+  const dir = path.slice(0, path.lastIndexOf('/'));
+  // Only folders there already (folderItems makes one up for any path).
+  const there = disk.has(dir) || dir === `${START}/Proxy`;
+  return there ? folderItems(dir).find((i) => i.name === path.split('/').pop()) : null;
+};
 const tasks = [];
 const taskHandlers = new Set();
 let nextTask = 1;
@@ -872,6 +912,9 @@ function taskPlan(t, spec) {
   const frames = still ? 1 : item.seq ? item.seq.count : (META[item.ext]?.().video?.frames ?? 240);
   // Frames from a movie or a sequence: a folder of them, numbered as the
   // sequence was (gaps kept), or from 1001 for a movie.
+  if (preset.keepName) {
+    return { preset, codec, item, output: `${out}/${base}.${codec.ext}`, frames, replace: true };
+  }
   if (codec.kind === 'frames' && !still) {
     const prefix = item.seq ? item.seq.prefix : `${base}.`;
     return { preset, codec, item, output: `${out}/${base}_${codec.tag}`, frames, sequence: { prefix, ext: codec.ext } };
@@ -893,25 +936,44 @@ const reserved = () => tasks.filter((j) => !['done', 'failed', 'cancelled'].incl
 
 function taskPreview(targets, spec) {
   const taken = reserved();
-  return targets.map((t) => {
+  return expandTargets(targets, spec).map((t) => {
     const name = nameOf(t);
+    const row = (output, error = null, skip = false, replaces = false) => ({ name, output, error, skip, replaces });
     try {
-      const out = uniqueOut(taskPlan(t, spec).output, taken);
+      const plan = taskPlan(t, spec);
+      if (plan.replace) {
+        // Mock rule: a proxy there is up to date unless marked stale.
+        if (taken.includes(plan.output)) return row(null, `${plan.output}: already queued`);
+        const there = fileAt(plan.output);
+        if (there && !there.stale) return row(plan.output, null, true);
+        taken.push(plan.output);
+        return row(plan.output, null, false, !!there);
+      }
+      const out = uniqueOut(plan.output, taken);
       taken.push(out);
-      return { name, output: out, error: null };
+      return row(out);
     } catch (e) {
-      return { name, output: null, error: e.message };
+      return row(null, e.message);
     }
   });
 }
 
 function taskRun(targets, spec) {
   let queued = 0;
+  let skipped = 0;
   const errors = [];
-  for (const t of targets) {
+  for (const t of expandTargets(targets, spec)) {
     try {
-      const { preset, codec, item, output, frames, sequence } = taskPlan(t, spec);
-      const out = uniqueOut(output, reserved());
+      const { preset, codec, item, output, frames, sequence, replace } = taskPlan(t, spec);
+      let out = output;
+      if (replace) {
+        if (reserved().includes(output)) throw new Error(`${output}: already queued`);
+        const there = fileAt(output);
+        if (there && !there.stale) {
+          skipped += 1;
+          continue;
+        }
+      } else out = uniqueOut(output, reserved());
       const job = {
         id: nextTask++, name: item.name, task: `${preset.label} · ${codec.label}`, source: item.seq ? item.seq.patterns[0].full : item.path,
         output: out, dest: out.slice(0, out.lastIndexOf('/')), status: 'queued', frames, framesDone: 0, error: null, item, sequence,
@@ -924,7 +986,7 @@ function taskRun(targets, spec) {
     }
   }
   pumpTasks();
-  return [queued, errors];
+  return [queued, errors, skipped];
 }
 
 function pumpTasks() {
@@ -969,7 +1031,13 @@ function landTask(job) {
     const first = s ? s.first : 1001;
     const last = s ? s.last : 1001 + job.frames - 1;
     disk.set(job.output, [seq(job.output, job.sequence.prefix, job.sequence.ext, first, last, s ? s.gapList : [])]);
-  } else folderItems(dir).push(file(dir, name2));
+  } else {
+    // A proxy made again takes the old one's place.
+    const list = folderItems(dir);
+    const old = list.findIndex((i) => i.name === name2);
+    if (old >= 0) list.splice(old, 1);
+    list.push(file(dir, name2));
+  }
   touched(dir);
 }
 
