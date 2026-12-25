@@ -465,6 +465,8 @@ mod tests {
         let job = plan(&seq, &spec("review-h264", false), &t, &Config::default()).unwrap();
         assert!(matches!(job.run, Run::Direct { .. }));
         assert_eq!(run(job, &t), shot.join("_transcodes/plate_review (2).mp4"));
+        // Windows won't delete the cache while it's open.
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -504,6 +506,8 @@ mod tests {
         let streams = probe(&t, &out, "stream=codec_name,profile,r_frame_rate");
         assert!(streams.starts_with("prores,HQ,24000/1001"), "{streams}");
         assert!(streams.contains("pcm_s24le"), "{streams}");
+        // Windows won't delete the cache while it's open.
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -527,6 +531,8 @@ mod tests {
         assert_eq!(cwd.as_deref(), Some(dir.join(".cache/luts").as_path()));
         let out = run(job, &t);
         assert_eq!(probe(&t, &out, "stream=nb_read_frames"), "3");
+        // Windows won't delete the cache while it's open.
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -544,6 +550,8 @@ mod tests {
         assert!(e.contains("only videos and image sequences"), "{e}");
         let e = plan(&gappy, &spec("nope", true), &t, &Config::default()).unwrap_err();
         assert!(e.contains("No task"), "{e}");
+        // Windows won't delete the cache while it's open.
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
