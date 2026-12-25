@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::paths::find_tool;
@@ -11,11 +12,32 @@ use crate::paths::find_tool;
 pub struct Tools {
     pub ffmpeg: Option<PathBuf>,
     pub ffprobe: Option<PathBuf>,
+    /// Whether this ffmpeg has `zscale` (zimg), asked once.
+    zscale: Arc<OnceLock<bool>>,
 }
 
 impl Tools {
     pub fn find() -> Tools {
-        Tools { ffmpeg: find_tool("ffmpeg"), ffprobe: find_tool("ffprobe") }
+        Tools { ffmpeg: find_tool("ffmpeg"), ffprobe: find_tool("ffprobe"), zscale: Arc::default() }
+    }
+
+    /// ffmpeg's `zscale` filter is there: it scales and converts float
+    /// pictures keeping values outside 0..1, which ffmpeg 9's own scaler
+    /// clamps (an EXR's highlights would arrive flattened at 1.0).
+    pub fn has_zscale(&self) -> bool {
+        *self.zscale.get_or_init(|| {
+            let Ok(mut cmd) = self.ffmpeg() else { return false };
+            cmd.args(["-hide_banner", "-filters"]);
+            let found = run(cmd, Duration::from_secs(10)).is_ok_and(|out| {
+                String::from_utf8_lossy(&out).lines().any(|l| l.split_whitespace().nth(1) == Some("zscale"))
+            });
+            if !found {
+                eprintln!(
+                    "wtf: this ffmpeg has no zscale (zimg): EXR highlights over 1.0 will clip in previews"
+                );
+            }
+            found
+        })
     }
 
     pub fn ffmpeg(&self) -> Result<Command, String> {

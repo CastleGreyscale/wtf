@@ -23,6 +23,9 @@ use crate::meta::Meta;
 use crate::storage;
 use crate::thumbs::{META_VERSION, ThumbSize};
 
+/// thumbd's answer header naming the look a picture was made through.
+pub const LOOK_HEADER: &str = "X-WTF-Look";
+
 /// On a LAN a connection either comes at once or not at all.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// thumbd's own ffmpeg timeout is 60 s; a little over that.
@@ -130,24 +133,38 @@ impl Service {
 
     /// The thumbnail of `local` as JPEG bytes.
     pub fn thumb(&self, local: &Path, size: ThumbSize) -> Fetch<Vec<u8>> {
-        self.frame(local, size, None)
+        self.frame(local, size, None, None)
     }
 
     /// `thumb` at any size (a full frame is PNG), for a video `at` seconds
     /// in.
-    pub fn frame(&self, local: &Path, size: ThumbSize, at: Option<f64>) -> Fetch<Vec<u8>> {
+    ///
+    /// `look` (`color::Look::tag`) is how a scene-linear picture is to be
+    /// shown. A thumbd that knows looks says which it used in `X-WTF-Look`;
+    /// one that doesn't (made before them) would send its own sRGB picture,
+    /// so that answer is made here instead.
+    pub fn frame(
+        &self,
+        local: &Path,
+        size: ThumbSize,
+        at: Option<f64>,
+        look: Option<&str>,
+    ) -> Fetch<Vec<u8>> {
         let at = at.map(|t| format!("{t:.3}"));
         let mut query = vec![("size", size.name())];
         if let Some(t) = &at {
             query.push(("at", t));
         }
-        self.get(local, "thumb", &query, |b| Some(b.to_vec()))
+        if let Some(l) = look {
+            query.push(("look", l));
+        }
+        self.get(local, "thumb", &query, look, |b| Some(b.to_vec()))
     }
 
     /// `local`'s header metadata, read on the server.
     pub fn meta(&self, local: &Path) -> Fetch<Meta> {
         let v = META_VERSION.to_string();
-        self.get(local, "meta", &[("v", &v)], |b| serde_json::from_slice(b).ok())
+        self.get(local, "meta", &[("v", &v)], None, |b| serde_json::from_slice(b).ok())
     }
 
     fn get<T>(
@@ -155,6 +172,7 @@ impl Service {
         local: &Path,
         what: &str,
         query: &[(&str, &str)],
+        look: Option<&str>,
         parse: impl FnOnce(&[u8]) -> Option<T>,
     ) -> Fetch<T> {
         if !self.is_up() {
@@ -173,6 +191,10 @@ impl Service {
             }
         };
         let status = resp.status().as_u16();
+        let echoed = resp.headers().get(LOOK_HEADER).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        if status == 200 && look.is_some() && echoed.as_deref() != look {
+            return Fetch::Here;
+        }
         // A full 8K frame as PNG can pass 100 MB.
         let Ok(body) = resp.body_mut().with_config().limit(512 << 20).read_to_vec() else {
             return Fetch::Here;

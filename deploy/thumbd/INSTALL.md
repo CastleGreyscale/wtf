@@ -44,6 +44,7 @@ and `ffprobe` (both in Ubuntu's `ffmpeg` package).
 ls /tmp/thumbd /tmp/thumbd.toml               # from step 2; "No such file" means step 2 didn't run
 sudo apt install ffmpeg                       # if it isn't there already
 ffmpeg -hide_banner -encoders | grep -i pfm   # must list pfm (ffmpeg 4.4 or newer), or EXR thumbnails fail
+ffmpeg -hide_banner -filters | grep zscale    # should list zscale, or EXR highlights over 1.0 clip
 
 sudo useradd --system --home /var/cache/thumbd --shell /usr/sbin/nologin thumbd
 sudo install -d -o thumbd -g thumbd -m 750 /var/cache/thumbd
@@ -158,6 +159,16 @@ new settings have defaults.
   file over the share. After updating, thumbd makes them too. Full
   frames go in `/var/cache/thumbd/full`, up to `full_cache_gb` (default
   20).
+
+- **For WTF's colour views (M6, OCIO):** WTF now asks for EXR and HDR
+  thumbnails through its colour view (ACES 1.0 SDR by default) and takes
+  thumbd's picture only from a thumbd that says it used that view. Until
+  you update, WTF makes those pictures itself (slower over the share, but
+  never the wrong look); other files are unaffected. The update also
+  re-makes EXR thumbnails once, as they're asked for. Check the server's
+  ffmpeg has `zscale` (`ffmpeg -hide_banner -filters | grep zscale`):
+  without it, highlights over 1.0 clip in its EXR thumbnails. Ubuntu's
+  `ffmpeg` package has it.
 
 ## Removing
 

@@ -189,6 +189,7 @@ impl Core {
         let (cache, cache_dir) = open_cache(&settings);
         let mut thumbnailer = Thumbnailer::new(cache, settings.tools.clone());
         thumbnailer.service = Service::new(&settings.config.server);
+        thumbnailer.look = settings.config.color.look();
         // Full frames (the viewer at 100%) are big: their own cache, so
         // they never push out thumbnails.
         thumbnailer.full = Cache::open(&cache_dir.join("full"), settings.config.full_cache_bytes())

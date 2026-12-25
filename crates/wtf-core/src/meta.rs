@@ -56,6 +56,10 @@ pub struct ExrPart {
     pub pixel_aspect: Option<f32>,
     /// red xy, green xy, blue xy, white xy.
     pub chromaticities: Option<[f32; 8]>,
+    /// A colour space named in the header: FUK's `fuk/colorSpace` first,
+    /// else `colorSpace` or OIIO's `oiio:ColorSpace` (see `color::detect`).
+    #[serde(default)]
+    pub color_space: Option<String>,
     pub fps: Option<f64>,
     pub timecode: Option<String>,
     pub views: Vec<String>,
@@ -344,6 +348,10 @@ fn exr_attr(p: &mut ExrPart, name: &str, ty: &str, v: &[u8]) {
         }
         ("timeCode", "timecode") if v.len() >= 4 => p.timecode = Some(exr_timecode(le_u32(v, 0))),
         ("name", "string") => p.name = Some(text()),
+        ("fuk/colorSpace", "string") => p.color_space = Some(text()),
+        ("colorSpace" | "oiio:ColorSpace", "string") if p.color_space.is_none() => {
+            p.color_space = Some(text())
+        }
         ("multiView", "stringvector") => {
             let mut i = 0;
             while i + 4 <= v.len() {
@@ -696,6 +704,27 @@ mod tests {
         assert!((p.fps.unwrap() - 23.976).abs() < 0.001);
         assert_eq!(p.timecode.as_deref(), Some("10:23:04:17"));
         assert_eq!(p.notes, vec![("software".to_owned(), "Nuke 16.0v3".to_owned())]);
+    }
+
+    #[test]
+    fn exr_colour_space_names_fuk_first() {
+        let base = || {
+            vec![
+                ("channels", "chlist", chlist(&[("R", 1), ("G", 1), ("B", 1)])),
+                ("dataWindow", "box2i", box2i([0, 0, 9, 9])),
+            ]
+        };
+        let mut a = base();
+        a.push(("colorSpace", "string", b"ACEScg".to_vec()));
+        a.push(("fuk/colorSpace", "string", b"sRGB".to_vec()));
+        a.push(("oiio:ColorSpace", "string", b"lin_rec709".to_vec()));
+        let info = parse_exr(&exr_header(&[a])[..]).unwrap();
+        assert_eq!(info.parts[0].color_space.as_deref(), Some("sRGB"));
+        let mut b = base();
+        b.push(("oiio:ColorSpace", "string", b"lin_rec709".to_vec()));
+        let info = parse_exr(&exr_header(&[b])[..]).unwrap();
+        assert_eq!(info.parts[0].color_space.as_deref(), Some("lin_rec709"));
+        assert_eq!(parse_exr(&exr_header(&[base()])[..]).unwrap().parts[0].color_space, None);
     }
 
     #[test]

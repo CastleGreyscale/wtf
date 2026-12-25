@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use wtf_core::color::{self, Look};
 use wtf_core::engine::ThumbJob;
 use wtf_core::meta::{DpxInfo, ExrInfo, ExrPart, ImageInfo, VideoInfo, box_size, primaries_name};
 use wtf_core::play::{Clip, seek_time};
@@ -224,6 +225,14 @@ fn fps_text(fps: f64) -> String {
     if (fps - fps.round()).abs() < 0.001 { format!("{}", fps.round()) } else { format!("{fps:.3}") }
 }
 
+/// How EXR and HDR are shown (`[color]`), set once at startup: the facts
+/// name the view, and the space assumed for an EXR that names none.
+pub static LOOK: std::sync::OnceLock<Look> = std::sync::OnceLock::new();
+
+fn look() -> Look {
+    LOOK.get().copied().unwrap_or_default()
+}
+
 fn exr_facts(e: &ExrInfo) -> (String, Vec<FactDto>) {
     let mut heading = "OpenEXR".to_owned();
     if e.multipart {
@@ -261,6 +270,15 @@ fn exr_facts(e: &ExrInfo) -> (String, Vec<FactDto>) {
             None => "Not set (Rec.709 by default)".into(),
         },
     ));
+    let look = look();
+    f.push(fact(
+        "Colour space",
+        match color::detect(p) {
+            Some(s) => s.label().to_owned(),
+            None => format!("{} (assumed)", look.untagged.label()),
+        },
+    ));
+    f.push(fact("View", look.view.label()));
     if let Some(fps) = p.fps {
         f.push(fact("Frame rate", fps_text(fps)));
     }
@@ -1205,6 +1223,8 @@ mod tests {
                 ("Pixel type", "half ×7, float ×1"),
                 ("Compression", "DWAA · level 45"),
                 ("Primaries", "ACES AP1"),
+                ("Colour space", "ACEScg"),
+                ("View", "ACES 1.0 SDR"),
                 ("Frame rate", "24"),
                 ("Captured", "2026:12:01 10:00:00"),
             ]

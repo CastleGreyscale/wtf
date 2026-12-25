@@ -461,6 +461,7 @@ fn start_dir_from_args() -> PathBuf {
 
 fn main() {
     let (core, mut events) = Core::start();
+    let _ = dto::LOOK.set(core.thumbnailer().look);
     let sink: Sink = Arc::default();
 
     let forward = sink.clone();

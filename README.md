@@ -17,7 +17,7 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
   patterns. On Windows, hidden and system files hide like dot files.
 - **Milestone 2 (inspection):**
   - Thumbnails, made locally, on-screen items first: EXR (any compression,
-    layered files included, shown through an sRGB view), DPX, PNG, JPEG,
+    layered files included, shown through an OCIO view: see M6), DPX, PNG, JPEG,
     TIFF and video.
   - A metadata panel read from file headers only: EXR channels and layers,
     compression, data window, primaries, timecode; DPX transfer and
@@ -110,6 +110,21 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     carries every frame (apps make one clip of a dropped run of numbered
     frames). It always copies, so it works from a server share too.
     Inside the window, dropping on a folder still moves items there.
+  - Colour-managed previews (OCIO): EXR and HDR are shown as Resolve or Nuke
+    set up for ACES shows them on an sRGB monitor, everywhere (grid, hover,
+    detail panel, large view, playback). The view is "ACES 1.0 SDR" by
+    default (`[color] view`, below: also ACES 2.0 SDR or Un-tone-mapped).
+    The colour space an EXR is in comes from its header: FUK's
+    `fuk/colorSpace`, else its chromaticities (ACEScg, ACES2065-1,
+    Rec.709, Rec.2020, P3); one naming nothing is taken as Linear Rec.709
+    (`[color] untagged`). The detail panel says which, and "(assumed)" when
+    it's the default. The views are OCIO's own (the built-in ACES configs,
+    baked into WTF by `tools/color/bake.py`), so no OCIO install is
+    needed; they agree with OCIO to within a step of 255 on ordinary
+    colours. Highlights over 1.0 now survive into the view: ffmpeg 9's
+    scaler clamps floats, so WTF uses its `zscale` filter (zimg) where the
+    ffmpeg has it, as most builds do. Videos, DPX and ordinary images are
+    shown as stored.
   - Full frames are kept in a cache of their own (`full_mb`, below), so
     they never push out thumbnails. thumbd makes these too when it serves
     the file; an older thumbd leaves them to WTF.
@@ -173,6 +188,11 @@ poll_secs = 30               # re-read an open share folder this often; 0 = only
 thumb_service = ""           # thumbd on the file server, e.g. "http://192.168.4.24:8484"
 [server.thumb_map]           # only where a mount doesn't say its server path (SMB,
 # "Z:\\assets" = "/mnt/raid/assets"   # Windows drives); NFS mounts need nothing here
+
+[color]                      # EXR and HDR previews, on an sRGB monitor (read at start)
+view = "aces-1.0-sdr"        # or "aces-2.0-sdr", "untonemapped"
+untagged = "lin-rec709"      # an EXR naming no colour space: or "acescg", "aces2065-1",
+                             # "lin-rec2020", "lin-p3d65", "srgb" (encoded)
 
 [project]
 markers = ["01_projects", "02_assets"]  # a folder holding all of these is a project

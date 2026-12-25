@@ -15,7 +15,7 @@ Footage → Files to leave room for wider scope).
   - Inspection (M2):
     - `meta`: header-only metadata. Hand parsers for EXR and DPX, the
       `image` crate for PNG/JPEG/TIFF..., ffprobe for video.
-    - `thumbs`: decode routes, the sRGB view, `Cache` (JPEGs plus
+    - `thumbs`: decode routes, the colour view (`color`), `Cache` (JPEGs plus
       `index.sqlite`, LRU), and `Thumbnailer`.
     - `storage`: local vs server, from `/proc/self/mountinfo` on Linux and
       `GetDriveTypeW` / UNC paths on Windows. `Mount::server_path` turns
@@ -186,8 +186,23 @@ Footage → Files to leave room for wider scope).
   request, and the pool drops queued work when a folder is opened.
 - Metadata reads headers only, never pixels.
 - Thumbnails:
-  - The sRGB view is applied in `thumbs.rs` (ffmpeg 9 dropped
-    `-apply_trc`); OCIO will replace it there.
+  - The colour view is applied in `thumbs.rs` (`ffmpeg_linear`, through
+    `color::Transform`; ffmpeg 9 dropped `-apply_trc`). Floats go through
+    `zscale`, not `scale`: ffmpeg 9.1's swscale clamps float pixels to 0..1
+    (even scaling gbrapf32 to itself), which flattened every highlight.
+    `Tools::has_zscale` asks once; without it, the old clamped path.
+  - `color` (M6, OCIO): `Space` (input colour spaces), `View` (ACES 1.0
+    SDR default, ACES 2.0 SDR, Un-tone-mapped), `Look` (view + untagged
+    default, `[color]`, read at start). Input → ACEScg (matrices from
+    OCIO) → ACEScct → a 65^3 table baked from OCIO's built-in configs by
+    `tools/color/bake.py` (`color/*.lut`, `color/generated.rs`: matrices
+    and reference colours; commit its output, never edit it). `detect`:
+    `fuk/colorSpace` (FUK writes what the pixels are: Linear, sRGB,
+    ACEScg...), then `colorSpace`/`oiio:ColorSpace`, then chromaticities.
+    The look's tag is in the cache key of scene-linear pictures only, and
+    goes to thumbd as `look=`; thumbd echoes it in `X-WTF-Look`, and an
+    answer without the echo (an older thumbd) is made locally instead.
+    `META_VERSION` 2 (ExrPart gained `color_space`).
   - DPX and video are shown as stored.
   - Sequences are drawn from the middle frame on disk; metadata comes from
     the first frame.
@@ -295,6 +310,12 @@ Footage → Files to leave room for wider scope).
   (`Target::files`); always a copy, so it starts on read-only shares
   too (dropping onto folders there stays off). The icon is the first
   item's cached grid thumbnail, never a decode.
+- M6 OCIO (Brad): ACES 1.0 SDR by default; an EXR naming no colour
+  space is Linear Rec.709; the view applies everywhere; videos stay as
+  stored. Still to come: an input colour space picker in the large view
+  for one item (ACEScg, Linear Rec.709, sRGB, camera logs like LogC3 and
+  S-Log3), videos included. AgX (Blender's view) isn't in OCIO's ACES
+  configs: check its licence before adding it (commercial use).
 - M6 hover-scrub (Brad): 20 fixed samples per clip (not every frame),
   at grid size in cells and preview size in the detail panel, made only
   on hover (no background pre-making), on mouse move (no modifier key);
