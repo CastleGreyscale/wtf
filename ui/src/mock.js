@@ -99,6 +99,7 @@ export async function call(cmd, args) {
     case 'inspect': return inspect(args.req, args.slot, args.path, args.preview);
     case 'view_frame': return viewFrame(args);
     case 'scrub_frame': return scrubFrame(args);
+    case 'drag_out': console.info('mock drag_out', JSON.stringify(args.targets.map((t) => t.path))); return undefined;
     case 'play_open': return playOpen(args);
     case 'play_steer': return undefined;
     case 'play_cached': return playCached(args.session);
