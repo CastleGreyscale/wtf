@@ -129,8 +129,11 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   const fit = { s: Math.max(fitS, 0.01), x: (box.w - W * fitS) / 2, y: (box.h - H * fitS) / 2 };
   const t = zoom ?? fit;
   // Large holds this share of the pixels; zoomed past it, ask for them all.
+  // A file no bigger than Large has nothing more to give (most video).
+  // Without its size, a picture Large-sized may have been scaled down.
   const largeShare = meta?.dims ? Math.min(1, LARGE_PX / Math.max(W, H)) : 1;
-  const wantFull = !!item.thumb && t.s > largeShare + 1e-3;
+  const maybeScaled = !meta?.dims && !!natural && Math.max(...natural) >= LARGE_PX;
+  const wantFull = !!item.thumb && (largeShare < 1 || maybeScaled) && t.s > largeShare + 1e-3;
 
   useLayoutEffect(() => {
     const el = stage.current;

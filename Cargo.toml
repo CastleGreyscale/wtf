@@ -16,3 +16,8 @@ wtf-core = { path = "crates/wtf-core" }
 # Dependencies optimised even in dev builds: listing/grouping benchmarks and GTK
 # feel are meaningless at opt-level 0.
 opt-level = 2
+
+[profile.dev.package.wtf-core]
+# And the core: its per-pixel loops (EXR's linear-to-sRGB) ran 2.5x slower
+# unoptimised, which the large view's full frames made plain.
+opt-level = 2
