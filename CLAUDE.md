@@ -88,10 +88,11 @@ Footage → Files to leave room for wider scope).
     A preset with `keep_name` (Proxies) names outputs `{base}.{ext}` and
     sets `Job.replace`: no ` (2)`, the finished file renames over an
     older one, and the commands skip a target whose output is
-    `up_to_date` (newer than the file, or every frame). `expand` swaps
-    folders in a selection for what's in them, recursively (Grouper per
-    folder, links not followed, hidden folders and the presets' own
-    output folders skipped, at most `MOST` items).
+    `up_to_date` (newer than the file, or every frame). `targets_for`
+    swaps folders in a selection for what's in them that the task takes,
+    recursively (Grouper per folder, links not followed, hidden folders
+    and the presets' and recipes' output folders skipped, at most `MOST`
+    items).
     Burn-ins (`tasks::burn`, movies only): drawtext in JetBrains Mono
     (OFL, `include_bytes!` from `assets/fonts`, written to
     `<cache>/fonts/`). No text goes in the filtergraph: each slot's text
@@ -104,6 +105,20 @@ Footage → Files to leave room for wider scope).
     shot_pattern` / `version_pattern` (regex). Tested by drawing through
     our files and through the literal text (`expansion=none`) and
     comparing pixels.
+    Recipes (`tasks::recipe`): `[[task]]` entries (`config::Recipe`,
+    every key optional so one bad entry doesn't sink the file; what's
+    missing is said in the dialog's preview). Task id `recipe:<name>`;
+    `ffmpeg::plan` and `targets_for` hand those to `recipe::plan`, which
+    makes one `Run::Direct` step: args split into words like
+    `[[open_with]]` (`launch::split_words`), `{input}` (whole word) →
+    `Source`'s input options, `{out}` (whole word, required) → `OUT`,
+    other tokens filled in, unknown ones kept (ffmpeg's `%{pts}`).
+    `output` with `####`/`%0Nd` → `Output::Frames` in its folder. Gappy
+    sequences refused; `{cube}` only with a forced, non-linear space
+    (`luts/<name>`, cwd the cache), else cwd is the output's folder.
+    `task_presets` lists them after the built-ins (`PresetDto.recipe`:
+    args, output, types), read from config.toml on each right-click and
+    Ctrl+T; App.jsx `takes` mirrors `recipe::takes` for the menu.
     `tools.oiiotool` is found (optional) for the EXR tasks to come.
 
   - `service` (M5): the thumbd client (ureq, plain HTTP, no connection

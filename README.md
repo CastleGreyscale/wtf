@@ -123,7 +123,8 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     footer's Transfers panel with each one's progress, cancel and try
     again. Select files, sequences or whole folders (everything in them
     the task takes, all the way down, except hidden folders and the
-    tasks' own `Proxy/`, `_transcodes/` and `_converted/`). Pick a task,
+    tasks' own `Proxy/`, `_transcodes/`, `_converted/` and your tasks'
+    folders). Pick a task,
     then its codec and a size:
     - **Review**: H.264 (mp4, plays anywhere), H.265 10-bit or AV1 10-bit.
     - **Proxies**: half-size ProRes Proxy (or H.264, DNxHR LB) in `Proxy/`
@@ -155,6 +156,16 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     every task; whether to burn in is remembered per task. The font is
     JetBrains Mono, under the SIL Open Font License (its licence is in
     `crates/wtf-core/assets/fonts`).
+
+    **Your own tasks**: `[[task]]` entries in config.toml (see below) are
+    listed after the built-in ones, in the menu and the dialog. Each is
+    ffmpeg's arguments with tokens filled in for every item, and runs in
+    the same queue, with the same progress, cancel, part files and
+    no-overwrite rule. They can take anything ffmpeg reads, sound
+    included, by extension or kind; the dialog shows the command and the
+    output name, and where it goes is picked as for the others. A
+    sequence with gaps is refused (ffmpeg would stop at the first one),
+    and `{cube}` is only for an item whose input colour is set (not EXR).
 
     ProRes here is ffmpeg's: Resolve and Nuke read it, but it isn't
     Apple's. Sizes: original, half, quarter, a width, or fitted inside HD
@@ -289,15 +300,16 @@ other = "02_assets/06_stock"     # everything else, folders included
 sequence_folders = true      # a sequence lands in a folder of its own
 verify = "size"              # or "xxhash": read each copy back and compare
 
-# Apps for the right-click menu, as many as you like. `types` are extensions
-# (files and sequences of that type), or sequence, folder or *. Tokens:
-# {path} (a file, or a sequence's first frame), {first}, {seq_hash}
-# (shot.####.exr), {seq_printf} (shot.%04d.exr), {start}, {end}, {dir}.
 [tasks]
 jobs = 2                     # tasks run at once (each ffmpeg uses several cores)
 start_frame = 1001           # the first frame number when a movie becomes frames
 shot_pattern = '^[A-Za-z]*\d+'               # burn-ins' {shot}: the first group, else the match
 version_pattern = '(?:^|[._\- ])([vV]\d+)'   # and {version}
+
+# Apps for the right-click menu, as many as you like. `types` are extensions
+# (files and sequences of that type), or sequence, folder or *. Tokens:
+# {path} (a file, or a sequence's first frame), {first}, {seq_hash}
+# (shot.####.exr), {seq_printf} (shot.%04d.exr), {start}, {end}, {dir}.
 
 [[open_with]]
 name = "Nuke"
@@ -309,9 +321,35 @@ default = true               # double-click opens these with it
 name = "mpv"
 types = ["mov", "mp4", "mxf"]
 cmd = "mpv {path}"
+
+# Your own tasks, as many as you like: ffmpeg's arguments (no need to write
+# "ffmpeg"), run on each item. `types` are extensions, or video, image,
+# audio, sequence or * (default: video and sequence). Tokens:
+#   {input}  the input options, a word of its own: -i clip.mov, or for a
+#            sequence -framerate 24 -start_number 1001 -f image2 -i plate.%04d.exr
+#   {out}    where it writes, a word of its own (needed)
+#   {path} {first} {seq_printf} {seq_hash} {start} {end} {dir}, as above
+#   {fps} (24, 24000/1001)  {frames}  {timecode} (else 00:00:00:00)
+#   {name} (plate, for plate.####.exr)  {out_dir} (the output's folder)
+#   {cube}   the colour view as a .cube, for lut3d=file={cube}, for an item
+#            with its input colour set
+# ffmpeg runs in the output's folder (the cache's, with {cube}).
+[[task]]
+name = "GIF for chat"
+types = ["video", "sequence"]
+args = "{input} -vf fps=12,scale=480:-2 {out}"
+output = "{name}_chat.gif"   # frames go in a folder: "{name}_png/{name}.####.png"
+folder = "_gifs"             # the subfolder beside the source; default _transcodes
+note = "Small, loops"        # a line in the dialog
+
+[[task]]
+name = "Mono WAV"
+types = ["audio"]
+args = "{input} -ac 1 -c:a pcm_s24le {out}"
+output = "{name}_mono.wav"
 ```
 
-Changes to `[[open_with]]` and `[pull]` apply on the next right-click, without a restart.
+Changes to `[[open_with]]`, `[[task]]` and `[pull]` apply on the next right-click, without a restart.
 
 ## Keys
 

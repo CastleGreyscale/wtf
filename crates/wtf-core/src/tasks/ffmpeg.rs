@@ -26,6 +26,7 @@ use crate::project::{self, Project};
 use crate::thumbs::{Route, Thumbnailer, route};
 
 use super::burn::{self, Burn, Vars};
+use super::recipe;
 use super::{Job, OUT, Output, Pix, Run, Segment, Step, writable};
 
 /// What a codec makes.
@@ -552,6 +553,9 @@ enum Colour {
 /// The job for running `spec` on `target`. Its output name may still be
 /// made unique when it's queued (`Tasker::add`).
 pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config) -> Result<Job, String> {
+    if let Some(r) = recipe::find(config, &spec.preset) {
+        return recipe::plan(target, r?, &spec.place, thumbs, config);
+    }
     let preset = preset(&spec.preset).ok_or_else(|| format!("No task {:?}", spec.preset))?;
     let codec_id = spec.codec.as_deref().unwrap_or(preset.codecs[0]);
     if !preset.codecs.contains(&codec_id) {
@@ -846,21 +850,52 @@ pub fn up_to_date(target: &Target, job: &Job) -> bool {
 pub const MOST: usize = 2000;
 
 /// Folders the expansion never goes into: what the tasks make.
-fn made_here(name: &str) -> bool {
+fn made_here(name: &str, config: &Config) -> bool {
     PRESETS.iter().any(|p| p.folder == name)
+        || recipe::listed(config).iter().any(|r| recipe::folder(r) == name)
 }
 
-/// `targets` with each folder swapped for what's in it, all the way down,
-/// that `preset` takes: sequences and videos, and pictures for one that
-/// takes stills, in name order. Hidden folders, links and the tasks' own
-/// output folders (`Proxy`, `_transcodes`...) are left out.
-pub fn expand(targets: Vec<Target>, preset: Option<&Preset>) -> Result<Vec<Target>, String> {
+/// The items a run of task `id` (built in or a recipe) takes: `targets`,
+/// each folder swapped for what's in it, all the way down, that the task
+/// takes, in name order. Hidden folders, links and the tasks' own output
+/// folders (`Proxy`, `_transcodes`, a recipe's...) are left out.
+pub fn targets_for(targets: Vec<Target>, id: &str, config: &Config) -> Result<Vec<Target>, String> {
+    let made = |name: &str| made_here(name, config);
+    match recipe::find(config, id) {
+        Some(r) => {
+            let r = r?;
+            expand_with(targets, &made, &|t| recipe::takes(r, t))
+        }
+        None => expand_with(targets, &made, &takes(preset(id))),
+    }
+}
+
+/// What `preset` takes from a folder: sequences and videos, and pictures
+/// for one that takes stills.
+fn takes(preset: Option<&Preset>) -> impl Fn(&Target) -> bool {
     let stills = preset.is_some_and(|p| p.stills);
+    move |t| match t {
+        Target::Sequence { .. } => true,
+        Target::Path(p) => {
+            let class =
+                media_class(&p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default());
+            class == MediaClass::Video || (stills && class == MediaClass::Image)
+        }
+    }
+}
+
+/// `targets`, each folder swapped for what's in it that `keep` keeps, not
+/// going into folders `skip` names.
+fn expand_with(
+    targets: Vec<Target>,
+    skip: &dyn Fn(&str) -> bool,
+    keep: &dyn Fn(&Target) -> bool,
+) -> Result<Vec<Target>, String> {
     let mut out = Vec::new();
     for t in targets {
         match &t {
             Target::Path(p) if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) => {
-                walk(p, stills, &mut out)?
+                walk(p, skip, keep, &mut out)?
             }
             _ => out.push(t),
         }
@@ -871,7 +906,12 @@ pub fn expand(targets: Vec<Target>, preset: Option<&Preset>) -> Result<Vec<Targe
     Ok(out)
 }
 
-fn walk(dir: &Path, stills: bool, out: &mut Vec<Target>) -> Result<(), String> {
+fn walk(
+    dir: &Path,
+    skip: &dyn Fn(&str) -> bool,
+    keep: &dyn Fn(&Target) -> bool,
+    out: &mut Vec<Target>,
+) -> Result<(), String> {
     use crate::group::{EntryFlags, Grouper};
     use crate::item::ItemKind;
     let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -897,20 +937,19 @@ fn walk(dir: &Path, stills: bool, out: &mut Vec<Target>) -> Result<(), String> {
         if item.hidden {
             continue;
         }
-        match item.kind {
-            ItemKind::Dir if !made_here(&item.name) => walk(&item.path, stills, out)?,
-            ItemKind::Dir => {}
+        let t = match item.kind {
+            ItemKind::Dir if !skip(&item.name) => {
+                walk(&item.path, skip, keep, out)?;
+                continue;
+            }
+            ItemKind::Dir => continue,
             ItemKind::Sequence(s) => {
-                out.push(Target::Sequence { dir: s.dir, prefix: s.prefix, padding: s.padding, ext: s.ext })
+                Target::Sequence { dir: s.dir, prefix: s.prefix, padding: s.padding, ext: s.ext }
             }
-            ItemKind::File => {
-                let ext =
-                    item.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-                let class = media_class(&ext);
-                if class == MediaClass::Video || (stills && class == MediaClass::Image) {
-                    out.push(Target::Path(item.path));
-                }
-            }
+            ItemKind::File => Target::Path(item.path),
+        };
+        if keep(&t) {
+            out.push(t);
         }
         if out.len() > MOST {
             return Err(format!("More than {MOST} items: pick fewer folders, or ones further down"));
@@ -920,35 +959,35 @@ fn walk(dir: &Path, stills: bool, out: &mut Vec<Target>) -> Result<(), String> {
 }
 
 /// An item as ffmpeg reads it.
-struct Source {
+pub(super) struct Source {
     /// A video's or a still's input options, through `-i`; a sequence's
     /// are made per run of frames (`input`).
-    input: Vec<String>,
+    pub(super) input: Vec<String>,
     /// A sequence: its rate, folder pattern and layer, for `input`.
-    seq: Option<(String, String, Option<String>)>,
+    pub(super) seq: Option<(String, String, Option<String>)>,
     /// A sequence's runs of frames without a gap, first to last.
-    runs: Option<Vec<(u64, u64)>>,
+    pub(super) runs: Option<Vec<(u64, u64)>>,
     /// A sequence's frame numbers.
-    numbers: Vec<u64>,
+    pub(super) numbers: Vec<u64>,
     /// The file its metadata and colour come from (a sequence's first frame).
-    first: PathBuf,
+    pub(super) first: PathBuf,
     /// How the UI and job list name it.
-    text: String,
+    pub(super) text: String,
     /// The output name's start: `plate` for `plate.####.exr`.
-    base: String,
+    pub(super) base: String,
     /// Frames out are named with this: a sequence's own prefix (`plate.`).
-    prefix: String,
-    pad: usize,
-    fps: f64,
-    frames: u64,
-    w: u32,
-    h: u32,
+    pub(super) prefix: String,
+    pub(super) pad: usize,
+    pub(super) fps: f64,
+    pub(super) frames: u64,
+    pub(super) w: u32,
+    pub(super) h: u32,
     /// Scene-linear float pictures (EXR, HDR).
-    linear: bool,
-    alpha: bool,
-    audio: bool,
-    still: bool,
-    timecode: Option<String>,
+    pub(super) linear: bool,
+    pub(super) alpha: bool,
+    pub(super) audio: bool,
+    pub(super) still: bool,
+    pub(super) timecode: Option<String>,
 }
 
 impl Source {
@@ -969,7 +1008,7 @@ impl Source {
         }
     }
 
-    fn of(target: &Target, thumbs: &Thumbnailer, stills: bool) -> Result<Source, String> {
+    pub(super) fn of(target: &Target, thumbs: &Thumbnailer, stills: bool) -> Result<Source, String> {
         let name = target.display_name();
         match target {
             Target::Path(p) => {
@@ -1681,6 +1720,8 @@ mod tests {
             "shot/comp/v2/out.0002.dpx",
             "shot/Proxy/ref.mov",
             "shot/_transcodes/ref_review.mp4",
+            "shot/_gifs/ref_chat.gif",
+            "shot/mix.wav",
             "shot/.cache/x.mov",
             "a.mp4",
         ] {
@@ -1702,14 +1743,23 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let picked = vec![Target::Path(dir.join("shot")), Target::Path(dir.join("a.mp4"))];
+        let config = Config::parse(
+            "[[task]]\nname = \"GIF\"\nfolder = \"_gifs\"\n[[task]]\nname = \"Mono\"\ntypes = [\"wav\", \"exr\"]\n",
+        )
+        .unwrap();
+        let expand = |id: &str| shown(targets_for(picked.clone(), id, &config).unwrap());
         assert_eq!(
-            shown(expand(picked.clone(), preset("proxy")).unwrap()),
+            expand("proxy"),
             ["shot/comp/v2/out.####.dpx", "shot/plate.####.exr", "shot/ref.mov", "/a.mp4"]
         );
         assert_eq!(
-            shown(expand(picked, preset("frames")).unwrap()),
+            expand("frames"),
             ["shot/comp/v2/out.####.dpx", "shot/plate.####.exr", "shot/ref.mov", "shot/still.jpg", "/a.mp4"]
         );
+        // A recipe: what its types take; its folder, like the built-in ones', left alone.
+        assert_eq!(expand("recipe:Mono"), ["shot/mix.wav", "shot/plate.####.exr", "/a.mp4"]);
+        assert_eq!(expand("recipe:GIF"), expand("proxy"));
+        assert!(targets_for(picked.clone(), "recipe:Gone", &config).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
