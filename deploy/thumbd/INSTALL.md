@@ -19,18 +19,30 @@ deploy/thumbd/build.sh      # Docker; one static binary, about 2 minutes the fir
 The binary is `target/musl/x86_64-unknown-linux-musl/release/thumbd`. It's
 static, so it runs whatever the server's Ubuntu version.
 
-## 2. Copy to the server
+## 2. Copy to the server (run on the workstation)
+
+This sends the files from your WTF checkout to the server's `/tmp`, so it
+runs on the workstation, from `~/ai/wtf`:
 
 ```sh
-scp target/musl/x86_64-unknown-linux-musl/release/thumbd \
-    deploy/thumbd/thumbd.toml deploy/thumbd/thumbd*.service deploy/thumbd/thumbd-scan.timer \
-    192.168.4.24:/tmp/
+cd ~/ai/wtf && scp target/musl/x86_64-unknown-linux-musl/release/thumbd \
+    deploy/thumbd/thumbd.toml deploy/thumbd/thumbd.service \
+    deploy/thumbd/thumbd-scan.service deploy/thumbd/thumbd-scan.timer \
+    wopr:/tmp/
 ```
 
-## 3. Install (on the server)
+`wopr` is the `~/.ssh/config` entry for the server (192.168.4.24, user
+brad, SSH on port 2222). With the bare address, ssh tries port 22, which
+the server drops, so the copy times out.
+
+## 3. Install (on the server: `ssh wopr`)
+
+thumbd is one static binary: the only other things it uses are `ffmpeg`
+and `ffprobe` (both in Ubuntu's `ffmpeg` package).
 
 ```sh
-sudo apt install ffmpeg
+ls /tmp/thumbd /tmp/thumbd.toml               # from step 2; "No such file" means step 2 didn't run
+sudo apt install ffmpeg                       # if it isn't there already
 ffmpeg -hide_banner -encoders | grep -i pfm   # must list pfm (ffmpeg 4.4 or newer), or EXR thumbnails fail
 
 sudo useradd --system --home /var/cache/thumbd --shell /usr/sbin/nologin thumbd
@@ -83,10 +95,18 @@ curl -s http://192.168.4.24:8484/health
 # {"ffmpeg":true,"meta_version":1,"roots":[...],"service":"thumbd","version":"0.1.0"}
 
 cd ~/ai/wtf
-cargo run --release -p wtf-core --example service -- http://192.168.4.24:8484 ~/assets/some/plate.1001.exr
-#   on the server: /mnt/raid/assets/some/plate.1001.exr
-#   grid    14 KB in 900 ms     (made now; about 0 ms once cached)
+cargo run --release -p wtf-core --example service -- http://192.168.4.24:8484 <a real file on a share>
+# e.g. ~/Projects/archive/Reel2025/output/ComfyUI_00009_.exr:
+#   on the server: /mnt/raid/archive/Reel2025/output/ComfyUI_00009_.exr
+#   grid    11 KB in 280 ms      (made now; about 1 ms once cached)
+#   preview 32 KB in 276 ms
+#   meta    8698886 bytes, EXR in 1 ms
 ```
+
+"not answered" on every line means one of: the file doesn't exist; it
+isn't under thumbd's `roots`; the `thumbd` user can't read it; or port
+8484 isn't reachable. After one failed connection the client stops asking
+for 30 s, so the lines after a timeout come back "not answered" at once.
 
 ## 6. Point WTF at it
 
