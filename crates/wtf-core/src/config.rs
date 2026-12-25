@@ -4,6 +4,7 @@
 //! ```toml
 //! [cache]
 //! max_mb = 2048                # thumbnail cache size before old ones go
+//! full_mb = 4096               # full frames the viewer loaded at 100%, kept apart
 //! [thumbs]
 //! local_jobs = 0               # thumbnails made at once on local disks; 0 = auto
 //! [server]
@@ -113,6 +114,7 @@ pub struct OpenWith {
 #[serde(default)]
 pub struct CacheConfig {
     pub max_mb: u64,
+    pub full_mb: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -139,7 +141,8 @@ impl Default for CacheConfig {
     fn default() -> Self {
         // Grid thumbnails measured 3-25 KB, previews 15-60 KB: room for
         // well over 50k items.
-        CacheConfig { max_mb: 2048 }
+        // Full frames: a 4K PNG is about 5-25 MB, so a few hundred of them.
+        CacheConfig { max_mb: 2048, full_mb: 4096 }
     }
 }
 
@@ -189,6 +192,10 @@ impl Config {
 
     pub fn cache_bytes(&self) -> u64 {
         self.cache.max_mb.saturating_mul(1 << 20)
+    }
+
+    pub fn full_cache_bytes(&self) -> u64 {
+        self.cache.full_mb.saturating_mul(1 << 20)
     }
 
     /// How often an open share folder is re-read; zero = never.

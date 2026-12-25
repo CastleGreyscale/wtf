@@ -32,7 +32,7 @@ function Facts({ facts, onCopy }) {
  * The preview well. Until the large preview lands, the grid thumbnail
  * stands in (soft, but the right picture); the icon when there's neither.
  */
-function Preview({ item, preview, thumb, onForce }) {
+function Preview({ item, preview, thumb, onForce, onView }) {
   const img = preview?.state === 'ok' ? preview : thumb?.state === 'ok' ? thumb : null;
   let note = null;
   if (img) note = null;
@@ -53,7 +53,7 @@ function Preview({ item, preview, thumb, onForce }) {
     // distinguishable from the chrome.
     <div className="wtf-preview">
       {img
-        ? <img className="wtf-preview-img" src={img.url} alt="" draggable={false} />
+        ? <img className="wtf-preview-img" src={img.url} alt="" draggable={false} title="Double-click or Space: view large" onDoubleClick={onView} />
         : <ItemIcon item={item} size={52} className="wtf-thumb-icon" />}
       {note}
     </div>
@@ -61,7 +61,7 @@ function Preview({ item, preview, thumb, onForce }) {
 }
 
 /** The selected item, or the open folder when nothing is selected. */
-export default function Detail({ item, count = 0, cwd, status, meta, preview, thumb, onCopy, onForce }) {
+export default function Detail({ item, count = 0, cwd, status, meta, preview, thumb, onCopy, onForce, onView }) {
   const facts = [];
   if (!item) {
     if (cwd) facts.push({ k: 'Path', v: cwd.dir, copy: cwd.dir });
@@ -97,7 +97,7 @@ export default function Detail({ item, count = 0, cwd, status, meta, preview, th
   return (
     <aside className="wtf-detail">
       {count > 1 && <div className="wtf-detail-count">{count} items selected</div>}
-      <Preview item={item} preview={preview} thumb={thumb} onForce={onForce} />
+      <Preview item={item} preview={preview} thumb={thumb} onForce={onForce} onView={onView} />
       <div className="wtf-detail-title">{item ? item.name : cwd?.name ?? ''}</div>
       <div className="wtf-detail-kind">{kindText(item)}</div>
       <Facts facts={facts} onCopy={onCopy} />

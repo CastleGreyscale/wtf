@@ -21,7 +21,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use image::{DynamicImage, ImageDecoder, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageEncoder, RgbImage};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::item::{MediaClass, media_class};
@@ -36,21 +36,32 @@ pub enum ThumbSize {
     Grid,
     /// The detail panel.
     Preview,
+    /// The viewer, fitted to the window: sharp on a 4K screen.
+    Large,
+    /// The viewer at 100%: every pixel, losslessly (PNG). Kept in its own
+    /// cache (`Thumbnailer::full`), so a scrub at 100% can't push out the
+    /// thumbnails.
+    Full,
 }
 
 impl ThumbSize {
+    /// The longest edge; Full is never scaled.
     pub fn px(self) -> u32 {
         match self {
             ThumbSize::Grid => 352,
             ThumbSize::Preview => 768,
+            ThumbSize::Large => 2560,
+            ThumbSize::Full => u32::MAX,
         }
     }
 
-    /// As thumbd's API names it.
+    /// As thumbd's API and the UI name it.
     pub fn name(self) -> &'static str {
         match self {
             ThumbSize::Grid => "grid",
             ThumbSize::Preview => "preview",
+            ThumbSize::Large => "large",
+            ThumbSize::Full => "full",
         }
     }
 
@@ -58,12 +69,16 @@ impl ThumbSize {
         match name {
             "grid" => Some(ThumbSize::Grid),
             "preview" => Some(ThumbSize::Preview),
+            "large" => Some(ThumbSize::Large),
+            "full" => Some(ThumbSize::Full),
             _ => None,
         }
     }
 }
 
 const JPEG_QUALITY: u8 = 82;
+/// The viewer looks closely: fewer artefacts, still a few hundred KB.
+const LARGE_JPEG_QUALITY: u8 = 92;
 /// A whole EXR read over a slow share; past this something is wrong.
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bump when `Meta`'s shape changes: older cached rows are then misses, and
@@ -109,12 +124,21 @@ pub fn reads_whole_file(ext: &str) -> bool {
 }
 
 pub fn cache_key(src: &Path, size: u64, mtime: i64, px: u32) -> String {
+    frame_key(src, size, mtime, px, None)
+}
+
+/// `cache_key`, for a video frame `at` seconds in (None: the usual 10%).
+pub fn frame_key(src: &Path, size: u64, mtime: i64, px: u32, at: Option<f64>) -> String {
     use xxhash_rust::xxh3::Xxh3;
     let mut h = Xxh3::new();
     h.update(src.as_os_str().as_encoded_bytes());
     h.update(&size.to_le_bytes());
     h.update(&mtime.to_le_bytes());
     h.update(&px.to_le_bytes());
+    if let Some(t) = at {
+        // Milliseconds: finer than any frame rate, and stable as text.
+        h.update(&((t * 1000.0).round() as i64).to_le_bytes());
+    }
     format!("{:016x}", h.digest())
 }
 
@@ -128,6 +152,8 @@ pub struct Cache {
     max_bytes: u64,
     meta_rows: i64,
     writes: AtomicU64,
+    /// File extension of what's stored: jpg, or png for full frames.
+    ext: &'static str,
 }
 
 impl Cache {
@@ -162,7 +188,14 @@ impl Cache {
             max_bytes,
             meta_rows: meta_rows.min(i64::MAX as u64) as i64,
             writes: AtomicU64::new(0),
+            ext: "jpg",
         })
+    }
+
+    /// Stores PNGs (full frames) instead of JPEGs.
+    pub fn png(mut self) -> Cache {
+        self.ext = "png";
+        self
     }
 
     pub fn dir(&self) -> &Path {
@@ -170,7 +203,7 @@ impl Cache {
     }
 
     fn file(&self, key: &str) -> PathBuf {
-        self.dir.join("thumbs").join(&key[..2]).join(format!("{key}.jpg"))
+        self.dir.join("thumbs").join(&key[..2]).join(format!("{key}.{}", self.ext))
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -289,11 +322,22 @@ pub struct Thumbnailer {
     /// thumbd, when configured: asked first for files on its shares. None
     /// in thumbd itself.
     pub service: Option<Service>,
+    /// Where full frames go (see `ThumbSize::Full`); None = `cache`.
+    pub full: Option<Cache>,
 }
 
 impl Thumbnailer {
     pub fn new(cache: Cache, tools: Tools) -> Thumbnailer {
-        Thumbnailer { cache, tools, service: None }
+        Thumbnailer { cache, tools, service: None, full: None }
+    }
+
+    fn cache_for(&self, size: ThumbSize) -> Result<&Cache, String> {
+        match (size, &self.full) {
+            (ThumbSize::Full, Some(full)) => Ok(full),
+            // PNGs of several MB each would push every thumbnail out.
+            (ThumbSize::Full, None) => Err("full frames need their own cache".into()),
+            _ => Ok(&self.cache),
+        }
     }
 
     /// Whether thumbd would make `path`'s thumbnail right now.
@@ -322,22 +366,34 @@ impl Thumbnailer {
         m
     }
 
-    /// How `src` is drawn, and its cache key at `size`.
-    fn key(&self, src: &Path, size: ThumbSize) -> Result<(Route, String), String> {
+    /// How `src` is drawn, and its cache key at `size` (and `at`, for a
+    /// video frame; other routes have one picture).
+    fn key(&self, src: &Path, size: ThumbSize, at: Option<f64>) -> Result<(Route, String), String> {
         let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
         let route = route(ext).ok_or("no preview for this type")?;
         let (bytes, mtime) = meta::stat(src).map_err(|e| e.to_string())?;
-        Ok((route, cache_key(src, bytes, mtime, size.px())))
+        let at = if route == Route::Video { at } else { None };
+        Ok((route, frame_key(src, bytes, mtime, size.px(), at)))
     }
 
-    /// The cached thumbnail, else thumbd's. None when it would have to be
+    /// The cached picture, else thumbd's. None when it would have to be
     /// decoded here.
-    fn lookup_or_fetch(&self, src: &Path, size: ThumbSize, key: &str) -> Option<Result<PathBuf, String>> {
-        if let Some(hit) = self.cache.lookup(key, src) {
+    fn lookup_or_fetch(
+        &self,
+        src: &Path,
+        size: ThumbSize,
+        at: Option<f64>,
+        key: &str,
+    ) -> Option<Result<PathBuf, String>> {
+        let cache = match self.cache_for(size) {
+            Ok(c) => c,
+            Err(e) => return Some(Err(e)),
+        };
+        if let Some(hit) = cache.lookup(key, src) {
             return Some(Ok(hit));
         }
-        match self.service.as_ref()?.thumb(src, size) {
-            Fetch::Got(jpeg) => Some(self.cache.store(key, src, &jpeg)),
+        match self.service.as_ref()?.frame(src, size, at) {
+            Fetch::Got(bytes) => Some(cache.store(key, src, &bytes)),
             // thumbd read the file next to the disk with the same decoders:
             // trying again here would only cost the network.
             Fetch::Failed(why) => Some(Err(why)),
@@ -348,16 +404,22 @@ impl Thumbnailer {
     /// The thumbnail if it costs no decoding here (cached, or made by
     /// thumbd); None otherwise. For files too big to read over a share.
     pub fn without_decoding(&self, src: &Path, size: ThumbSize) -> Option<Result<PathBuf, String>> {
-        match self.key(src, size) {
-            Ok((_, key)) => self.lookup_or_fetch(src, size, &key),
+        match self.key(src, size, None) {
+            Ok((_, key)) => self.lookup_or_fetch(src, size, None, &key),
             Err(e) => Some(Err(e)),
         }
     }
 
     /// The thumbnail's JPEG file, from the cache or thumbd, or made now.
     pub fn thumbnail(&self, src: &Path, size: ThumbSize) -> Result<PathBuf, String> {
-        let (route, key) = self.key(src, size)?;
-        if let Some(r) = self.lookup_or_fetch(src, size, &key) {
+        self.frame(src, size, None)
+    }
+
+    /// `thumbnail`, for a video `at` seconds in (None: 10% in, as the
+    /// grid shows it). Full frames are PNG, the rest JPEG.
+    pub fn frame(&self, src: &Path, size: ThumbSize, at: Option<f64>) -> Result<PathBuf, String> {
+        let (route, key) = self.key(src, size, at)?;
+        if let Some(r) = self.lookup_or_fetch(src, size, at, &key) {
             return r;
         }
         let px = size.px();
@@ -369,21 +431,17 @@ impl Thumbnailer {
             }),
             Route::Linear => self.ffmpeg_linear(src, px),
             Route::Ffmpeg => self.ffmpeg_rgb(src, px, None, &[]),
-            Route::Video => self.video_frame(src, px),
+            Route::Video => self.video_frame(src, px, at),
         }?;
-        let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
-            .encode_image(&rgb)
-            .map_err(|e| e.to_string())?;
-        self.cache.store(&key, src, &jpeg)
+        let bytes = encode(&rgb, size)?;
+        self.cache_for(size)?.store(&key, src, &bytes)
     }
 
-    fn video_frame(&self, src: &Path, px: u32) -> Result<RgbImage, String> {
-        let duration = match self.meta(src).format {
-            Format::Video(v) => v.duration.unwrap_or(0.0),
+    fn video_frame(&self, src: &Path, px: u32, at: Option<f64>) -> Result<RgbImage, String> {
+        let at = at.unwrap_or_else(|| match self.meta(src).format {
+            Format::Video(v) => v.duration.unwrap_or(0.0) * 0.1,
             _ => 0.0,
-        };
-        let at = duration * 0.1;
+        });
         // 10% in skips slates and fades; a clip too short to seek into
         // gets its first frame.
         match self.ffmpeg_rgb(src, px, Some(at), &[]) {
@@ -479,6 +537,27 @@ impl Thumbnailer {
             .or_else(|| layers.iter().find(rgb))
             .cloned()
     }
+}
+
+/// JPEG for anything scaled down; PNG (lossless, fast compression) for the
+/// full frame, where the point is seeing the real pixels.
+fn encode(rgb: &RgbImage, size: ThumbSize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    match size {
+        ThumbSize::Full => {
+            use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+            PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive)
+                .write_image(rgb, rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
+                .map_err(|e| e.to_string())?;
+        }
+        _ => {
+            let q = if size == ThumbSize::Large { LARGE_JPEG_QUALITY } else { JPEG_QUALITY };
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q)
+                .encode_image(rgb)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(out)
 }
 
 fn decode_image(src: &Path, px: u32) -> Result<RgbImage, String> {

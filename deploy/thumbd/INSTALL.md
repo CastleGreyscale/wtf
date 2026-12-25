@@ -142,8 +142,22 @@ cache left off.
 
 ## Updating
 
-Rebuild, copy the binary over `/usr/local/bin/thumbd`, then
-`sudo systemctl restart thumbd`. The cache stays valid.
+Rebuild and copy the binary as in steps 1 and 2 (only `thumbd` this time),
+then on the server:
+
+```sh
+sudo install -m 755 /tmp/thumbd /usr/local/bin/thumbd
+sudo systemctl restart thumbd
+```
+
+The cache stays valid, and an existing `/etc/thumbd.toml` keeps working:
+new settings have defaults.
+
+- **For WTF's large view (M6):** a thumbd built before M6 answers only grid and preview
+  sizes, so WTF makes the large view's pictures itself, reading the whole
+  file over the share. After updating, thumbd makes them too. Full
+  frames go in `/var/cache/thumbd/full`, up to `full_cache_gb` (default
+  20).
 
 ## Removing
 

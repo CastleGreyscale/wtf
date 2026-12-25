@@ -24,6 +24,7 @@ use crate::service::Service;
 use crate::storage::{self, Storage};
 use crate::thumbs::{self, Cache, ThumbSize, Thumbnailer};
 use crate::tools::Tools;
+use crate::view::Viewer;
 use crate::watch::{self, Fingerprint, NameHasher, Watch};
 
 /// Identifies one listing; events from a superseded request are stale.
@@ -165,6 +166,7 @@ pub struct Core {
     commands: UnboundedSender<Command>,
     next_req: AtomicU64,
     pool: Arc<Pool>,
+    viewer: Viewer,
     cache_dir: PathBuf,
 }
 
@@ -183,7 +185,14 @@ impl Core {
         let (cache, cache_dir) = open_cache(&settings);
         let mut thumbnailer = Thumbnailer::new(cache, settings.tools.clone());
         thumbnailer.service = Service::new(&settings.config.server);
+        // Full frames (the viewer at 100%) are big: their own cache, so
+        // they never push out thumbnails.
+        thumbnailer.full = Cache::open(&cache_dir.join("full"), settings.config.full_cache_bytes())
+            .map(Cache::png)
+            .map_err(|e| eprintln!("wtf: full-frame cache: {e}"))
+            .ok();
         let thumbnailer = Arc::new(thumbnailer);
+        let viewer = Viewer::start(thumbnailer.clone());
         let pool = Pool::start(thumbnailer, &settings.config, ev_tx.clone());
         let poll = settings.config.poll_interval();
 
@@ -240,7 +249,7 @@ impl Core {
             .expect("spawn core thread");
         pool.threads.lock().unwrap_or_else(|e| e.into_inner()).push(core_thread);
 
-        (Core { commands: cmd_tx, next_req: AtomicU64::new(1), pool, cache_dir }, ev_rx)
+        (Core { commands: cmd_tx, next_req: AtomicU64::new(1), pool, viewer, cache_dir }, ev_rx)
     }
 
     /// List and group `dir`, superseding any listing in flight, and drop
@@ -270,6 +279,18 @@ impl Core {
         self.pool.inspect(req, slot, path, preview);
     }
 
+    /// The viewer's picture of `src` (see `view`): answered on the
+    /// returned channel.
+    pub fn view(
+        &self,
+        src: PathBuf,
+        size: ThumbSize,
+        at: Option<f64>,
+        ahead: bool,
+    ) -> std::sync::mpsc::Receiver<Result<PathBuf, String>> {
+        self.viewer.request(src, size, at, ahead)
+    }
+
     /// Where thumbnails are written: the only folder the UI may load
     /// images from.
     pub fn cache_dir(&self) -> &Path {
@@ -287,6 +308,7 @@ impl Core {
         // The engine thread holds the folder watch: on Windows a watched
         // folder can't be deleted either.
         let _ = self.commands.send(Command::Stop);
+        self.viewer.stop();
         self.pool.shutdown();
         let threads = std::mem::take(&mut *self.pool.threads.lock().unwrap_or_else(|e| e.into_inner()));
         for t in threads {
@@ -410,6 +432,9 @@ impl Pool {
         // Trim the cache once at startup, off every thread that matters.
         threads.push(std::thread::spawn(move || {
             p.thumbs.cache.evict();
+            if let Some(full) = &p.thumbs.full {
+                full.evict();
+            }
         }));
         *pool.threads.lock().unwrap_or_else(|e| e.into_inner()) = threads;
         pool
@@ -524,6 +549,10 @@ impl Pool {
             };
             let id = task.id();
             let ev = self.run(req, remote, task);
+            // Sent before the slot is given back: otherwise the next job
+            // can start, finish and report first, and results arrive out
+            // of priority order.
+            let _ = self.events.send(ev);
             {
                 let mut q = self.lock();
                 q.running -= 1;
@@ -532,7 +561,6 @@ impl Pool {
                 }
             }
             self.wake.notify_one();
-            let _ = self.events.send(ev);
         }
     }
 

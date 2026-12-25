@@ -130,7 +130,18 @@ impl Service {
 
     /// The thumbnail of `local` as JPEG bytes.
     pub fn thumb(&self, local: &Path, size: ThumbSize) -> Fetch<Vec<u8>> {
-        self.get(local, "thumb", &[("size", size.name())], |b| Some(b.to_vec()))
+        self.frame(local, size, None)
+    }
+
+    /// `thumb` at any size (a full frame is PNG), for a video `at` seconds
+    /// in.
+    pub fn frame(&self, local: &Path, size: ThumbSize, at: Option<f64>) -> Fetch<Vec<u8>> {
+        let at = at.map(|t| format!("{t:.3}"));
+        let mut query = vec![("size", size.name())];
+        if let Some(t) = &at {
+            query.push(("at", t));
+        }
+        self.get(local, "thumb", &query, |b| Some(b.to_vec()))
     }
 
     /// `local`'s header metadata, read on the server.
@@ -162,7 +173,8 @@ impl Service {
             }
         };
         let status = resp.status().as_u16();
-        let Ok(body) = resp.body_mut().with_config().limit(32 << 20).read_to_vec() else {
+        // A full 8K frame as PNG can pass 100 MB.
+        let Ok(body) = resp.body_mut().with_config().limit(512 << 20).read_to_vec() else {
             return Fetch::Here;
         };
         match status {

@@ -18,6 +18,7 @@ pub mod service;
 pub mod storage;
 pub mod thumbs;
 pub mod tools;
+pub mod view;
 pub mod watch;
 
 pub use config::Config;

@@ -62,7 +62,7 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
   - Each finished pull is recorded in `<project>/.wtf/pulls.toml`
     (source, destination, time, frame range, files, size), and items
     already pulled show a green check.
-- **Milestone 5 (server thumbnails), in progress:**
+- **Milestone 5 (server thumbnails):**
   - thumbd, a small service that runs on the file server
     (`crates/thumbd`), makes the thumbnails and reads the metadata there,
     next to the disks, so browsing a share moves a few KB per item instead
@@ -73,6 +73,20 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     doesn't serve, or everything while it's down, is made locally as
     before. With thumbd up, big files on a share no longer wait for a click.
   - Installing it: [`deploy/thumbd/INSTALL.md`](deploy/thumbd/INSTALL.md).
+- **Milestone 6 (polish), in progress:**
+  - Space opens the selection large, over the whole window below the
+    header (also "View large" on the right-click menu, or a double-click
+    on the preview). It opens fitted, from a picture about 2.5K across;
+    zoom past what that holds (1 for 100%, the wheel, or a double-click)
+    and the full-resolution frame loads, shown as pixels past 2×. Drag to
+    pan, 0 to fit again.
+  - A sequence or video steps a frame at a time with Left and Right
+    (Shift: 10), Home and End, or the scrub bar under the picture, which
+    marks missing frames in red; stepping onto one says so. Up and Down
+    move to the previous or next item; Space or Esc closes.
+  - Full frames are kept in a cache of their own (`full_mb`, below), so
+    they never push out thumbnails. thumbd makes these too when it serves
+    the file; an older thumbd leaves them to WTF.
 
 ## Build and run
 
@@ -122,6 +136,7 @@ and screenshots without the app.
 ```toml
 [cache]
 max_mb = 2048                # least recently used thumbnails go past this
+full_mb = 4096               # full-resolution frames from the large view, kept apart
 [thumbs]
 local_jobs = 0               # thumbnails made at once on local disks; 0 = half the cores, up to 6
 [server]
@@ -172,6 +187,7 @@ Changes to `[[open_with]]` and `[pull]` apply on the next right-click, without a
 | Ctrl+1 / Ctrl+2 | Grid / list |
 | F5, Ctrl+R | Refresh |
 | Esc | Clear selection |
+| Space | View the selection large (see below) |
 | Arrows, Home/End, Page Up/Down | Move the selection (Shift extends it) |
 | Ctrl+click, Shift+click, Ctrl+A | Add to the selection, select a range, select all |
 | Enter, double-click | Open a folder or file |
@@ -182,6 +198,19 @@ Changes to `[[open_with]]` and `[pull]` apply on the next right-click, without a
 | Ctrl+Shift+C | Copy the selection's paths (a sequence's as `####`) |
 | Ctrl+P | Pull the selection to the project |
 | Right-click | All of the above, plus "Paste into folder", "Pull to…" and "Set as project" |
+
+In the large view:
+
+| Key | Action |
+| --- | --- |
+| Space, Esc | Close |
+| Left / Right | Previous / next frame of a sequence or video (Shift: 10); on a still, the previous / next item |
+| Home / End | First / last frame |
+| Up / Down | Previous / next item |
+| 1, double-click | 100% (double-click again: fit) |
+| 0, F | Fit |
+| + / −, wheel | Zoom in / out |
+| Drag | Pan, when zoomed in |
 
 ## Licence
 

@@ -18,6 +18,9 @@ use wtf_core::{
 const GAPS_SHOWN: usize = 12;
 /// EXR layers listed before "… N more".
 const LAYERS_SHOWN: usize = 24;
+/// Gap ranges sent for the viewer's scrub bar. Past this the bar shows the
+/// first ones only; a missing frame is still flagged when stepped onto.
+const GAP_RANGES_SENT: usize = 256;
 
 pub fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
@@ -48,6 +51,12 @@ pub struct SeqDto {
     span: u64,
     missing: u64,
     gaps: String,
+    /// The frame numbers the range runs over, and the missing ones in it
+    /// (inclusive ranges, the first `GAP_RANGES_SENT`): the viewer steps
+    /// and scrubs over these.
+    first: u64,
+    last: u64,
+    gap_list: Vec<[u64; 2]>,
     padding: usize,
     dir: String,
     /// Everything before the frame number (`sh010.`): with `padding`, the
@@ -87,6 +96,9 @@ impl From<Item> for ItemDto {
                     span: s.span(),
                     missing: s.missing(),
                     gaps: format_gaps(&s.gaps, GAPS_SHOWN),
+                    first: s.first,
+                    last: s.last,
+                    gap_list: s.gaps.iter().take(GAP_RANGES_SENT).map(|&(a, b)| [a, b]).collect(),
                     padding: s.padding,
                     dir: path_str(&s.dir),
                     prefix: s.prefix.clone(),
@@ -160,6 +172,17 @@ pub struct MetaDto {
     size: u64,
     modified_ms: Option<i64>,
     error: Option<String>,
+    /// Width and height (EXR: the display window): the viewer's 100%.
+    dims: Option<[u32; 2]>,
+    /// A video's length, for the viewer's scrub bar.
+    video: Option<ClipDto>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct ClipDto {
+    duration: Option<f64>,
+    fps: Option<f64>,
+    frames: Option<u64>,
 }
 
 impl MetaDto {
@@ -175,6 +198,15 @@ impl MetaDto {
             path: path_str(path),
             heading,
             facts,
+            dims: m.dimensions().map(|(w, h)| [w, h]),
+            video: match &m.format {
+                Format::Video(v) => Some(ClipDto {
+                    duration: v.duration,
+                    fps: v.video.as_ref().and_then(|s| s.fps),
+                    frames: v.video.as_ref().and_then(|s| s.frames),
+                }),
+                _ => None,
+            },
             size: m.size,
             modified_ms: m.modified_ms,
             error: m.error,
@@ -457,10 +489,7 @@ impl From<JobDto> for ThumbJob {
 }
 
 fn size_name(s: ThumbSize) -> &'static str {
-    match s {
-        ThumbSize::Grid => "grid",
-        ThumbSize::Preview => "preview",
-    }
+    s.name()
 }
 
 /// One listing's events, sent down the Channel the UI passed to `open_dir`.
@@ -585,6 +614,26 @@ pub struct SeqTargetDto {
     prefix: String,
     padding: usize,
     ext: String,
+}
+
+impl TargetDto {
+    /// The file the viewer shows: a sequence's `frame` (an error naming it
+    /// when it's one of the gaps), else the item's own path.
+    pub fn view_source(&self, frame: Option<u64>) -> Result<PathBuf, String> {
+        let path = match (&self.seq, frame) {
+            (Some(s), Some(f)) => {
+                PathBuf::from(&s.dir).join(format!("{}{f:0w$}.{}", s.prefix, s.ext, w = s.padding))
+            }
+            (Some(_), None) => return Err("which frame of the sequence?".into()),
+            (None, _) => PathBuf::from(&self.path),
+        };
+        match path.try_exists() {
+            Ok(true) => Ok(path),
+            Ok(false) if frame.is_some() => Err(format!("Frame {} is missing", frame.unwrap_or(0))),
+            Ok(false) => Err(format!("{} is gone", path.display())),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
 }
 
 impl From<TargetDto> for Target {
@@ -785,6 +834,9 @@ mod tests {
             (json!(4), json!(5), json!(1), json!(4))
         );
         assert_eq!(s["gaps"], "1003");
+        // The viewer's scrub bar.
+        assert_eq!((s["first"].clone(), s["last"].clone()), (json!(1001), json!(1005)));
+        assert_eq!(s["gapList"], json!([[1003, 1003]]));
         assert_eq!(s["patterns"][1]["name"], "sh010.%04d.exr");
         assert_eq!(s["prefix"], "sh010.");
         // ...which is how the UI names it back for a file operation.
@@ -796,7 +848,15 @@ mod tests {
             Target::from(target),
             Target::Sequence { dir: dir.clone(), prefix: "sh010.".into(), padding: 4, ext: "exr".into() }
         );
+        // The viewer names a frame of it, and hears when it's a gap.
+        let view: TargetDto = serde_json::from_value(json!({
+            "path": seq["path"], "seq": {"dir": s["dir"], "prefix": s["prefix"], "padding": s["padding"], "ext": seq["ext"]},
+        }))
+        .unwrap();
+        assert_eq!(view.view_source(Some(1004)), Ok(dir.join("sh010.1004.exr")));
+        assert_eq!(view.view_source(Some(1003)), Err("Frame 1003 is missing".into()));
         let file: TargetDto = serde_json::from_value(json!({"path": notes["path"], "seq": null})).unwrap();
+        assert_eq!(file.view_source(None), Ok(dir.join("notes.txt")));
         assert_eq!(Target::from(file), Target::Path(dir.join("notes.txt")));
         assert!(s["patterns"][2]["full"].as_str().unwrap().ends_with("sh010.$F4.exr"));
 
@@ -815,10 +875,24 @@ mod tests {
         assert_eq!(meta["meta"]["heading"], "PNG");
         assert_eq!(meta["meta"]["facts"][0], json!({"k": "Resolution", "v": "8 × 8"}));
         assert!(meta["meta"]["modifiedMs"].is_number());
+        assert_eq!(
+            (meta["meta"]["dims"].clone(), meta["meta"]["video"].clone()),
+            (json!([8, 8]), Value::Null)
+        );
         let thumb = got.iter().find(|v| v["type"] == "thumb").expect("thumb event");
         assert_eq!(thumb["size"], "preview");
         assert!(thumb["file"].as_str().unwrap().ends_with(".jpg"));
         assert!(Path::new(thumb["file"].as_str().unwrap()).starts_with(core.cache_dir()));
+
+        // The viewer: large is a JPEG, full a PNG in its own folder, both
+        // where the UI may load images from.
+        let png_path = PathBuf::from(png["path"].as_str().unwrap());
+        let large = core.view(png_path.clone(), ThumbSize::Large, None, false).recv().unwrap().unwrap();
+        let full = core.view(png_path, ThumbSize::Full, None, false).recv().unwrap().unwrap();
+        assert_eq!(large.extension().unwrap(), "jpg");
+        assert!(large.starts_with(core.cache_dir()));
+        assert!(full.starts_with(core.cache_dir().join("full")), "{}", full.display());
+        assert_eq!(image::image_dimensions(&full).unwrap(), (8, 8));
 
         // A new file in the open (local, so watched) folder.
         std::fs::write(dir.join("sh010.1003.exr"), b"").unwrap();

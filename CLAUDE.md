@@ -69,6 +69,14 @@ Footage → Files to leave room for wider scope).
     read over a share (the engine's size gate). The engine lifts the
     two-at-a-time share limit while thumbd answers, and POSTs the prefetch
     list to `/enqueue`. `examples/service.rs` asks thumbd about files.
+  - `view` (M6): the large view's queue, apart from the grid's. Latest
+    wins: a request that isn't `ahead` drops everything still waiting
+    (they answer `SUPERSEDED`), so a scrub only makes where it stops;
+    `ahead` ones (next frames, neighbour items) queue behind, capped.
+    `ThumbSize::Large` (2560 px JPEG) and `Full` (never scaled, PNG, in
+    `Thumbnailer.full`, a separate `Cache` at `<cache>/full`, `full_mb`);
+    a video frame is keyed by its `at` (ms). `Core::view` returns a
+    Receiver; `Core::close` stops it (the sqlite lock on Windows).
   - `engine`: `Core`. Commands in, `Event` out. It owns the listing
     runtime thread plus the inspection pool (worker threads behind a
     priority queue: inspect > visible > prefetch), and the open folder's
@@ -81,7 +89,8 @@ Footage → Files to leave room for wider scope).
     `move_items`, `trash_items`, `undo`, `undo_label`, and open with:
     `open_with_list`, `open_with`, `open_item` (double-click), and pulls:
     `project_for`, `project_at`, `pull_preview`, `pull`, `pull_jobs`,
-    `pull_control`, `pulled`. The
+    `pull_control`, `pulled`, and `view_frame` (the large view: a
+    target, a sequence frame or a video `at`, large|full, `ahead`). The
     blocking ones run with `spawn_blocking`; open with re-reads
     config.toml each call. It forwards
     core events to the current listing's Channel, and scopes the asset
@@ -90,8 +99,10 @@ Footage → Files to leave room for wider scope).
     fact rows, are computed here, with the contract test. `tauri.conf.json`,
   `capabilities/`, `icons/` (generated from `assets/wtf_mark_1024.png` with
   `bun run tauri icon`).
-- `crates/thumbd/` (M5) — the server: `serve` (tiny_http; `GET /thumb`,
-  `/meta`, `/health`, `POST /enqueue`) and `scan` (nightly: grid thumbnail
+- `crates/thumbd/` (M5) — the server: `serve` (tiny_http; `GET /thumb`
+  with `size=grid|preview|large|full` and `at=`, `/meta`, `/health`,
+  `POST /enqueue` (never `full`); full frames in `cache_dir/full`,
+  `full_cache_gb`) and `scan` (nightly: grid thumbnail
   + metadata per item, same grouper so the same middle frame; previews on
   demand). Reuses wtf-core's `Thumbnailer` and `Cache` (`open_with` for a
   bigger metadata table). `config::allowed` canonicalises every path and
@@ -106,7 +117,10 @@ Footage → Files to leave room for wider scope).
   thumbs/previews/metas, refresh in place, `hold` while renaming),
   `selection.js` (the multi-selection: picked slots, focus, anchor),
   `components/` (Header, Sidebar, Grid, ListView, Detail, Footer, Toasts,
-  `ContextMenu`, `RenameField`, `Transfers` with `usePulls`, `PullDialog`).
+  `ContextMenu`, `RenameField`, `Transfers` with `usePulls`, `PullDialog`,
+  `Viewer`: the large view, keyed by item path, driven by the selection).
+  The Viewer's keys are a window capture listener that stops what it
+  handles, so the grid and App shortcuts don't also see them.
   `styles/` (`variables.css` tokens, `cuss/base.css`, `app.css`). The
   current project lives in `App.jsx`, kept in `localStorage` (`wtf.project`).
 
@@ -236,3 +250,11 @@ Footage → Files to leave room for wider scope).
     `/dir`).
   - The real server: 192.168.4.24, gigabit, exports under `/mnt/raid`
     mounted under `~` (not the doc's 10.10.10.1 and `/srv/assets`).
+  - Merged (PRs #11, #12); Brad installed it on the server.
+- M6 (polish), one PR per part, in this order: large view, hover-scrub,
+  frame-range pulls, drag-out to apps, OCIO. Large view decided with Brad:
+  - Quick Look–like, inside the window (over `.wtf-body`), Space toggles,
+    Esc closes, Up/Down = item, Left/Right = frame (item on a still).
+  - Fit from Large (2.5K), Full only when zoomed past what Large holds.
+  - Sequences and video: step + scrub bar with gaps marked, no playback.
+  - An older thumbd answers 400 to large/full: WTF decodes locally.

@@ -5,6 +5,7 @@
 //! roots = ["/mnt/raid/assets", "/mnt/raid/archive"]   # the only folders it reads
 //! cache_dir = "/var/cache/thumbd"
 //! cache_max_gb = 100          # thumbnails past this go, least recently used first
+//! full_cache_gb = 20          # full frames for WTF's viewer at 100%, kept apart
 //! meta_rows = 2000000         # metadata entries kept
 //! workers = 8                 # requests at once; each makes what it was asked for
 //! background_jobs = 4         # enqueued and scanned thumbnails made at once
@@ -21,6 +22,7 @@ pub struct Config {
     pub roots: Vec<PathBuf>,
     pub cache_dir: PathBuf,
     pub cache_max_gb: u64,
+    pub full_cache_gb: u64,
     pub meta_rows: u64,
     pub workers: usize,
     pub background_jobs: usize,
@@ -34,6 +36,8 @@ impl Default for Config {
             cache_dir: "/var/cache/thumbd".into(),
             // About 65 KB an item (grid + preview + metadata): 1.5M items.
             cache_max_gb: 100,
+            // A 4K PNG is about 5-25 MB: a thousand frames or more.
+            full_cache_gb: 20,
             meta_rows: 2_000_000,
             workers: 8,
             background_jobs: 4,
@@ -71,6 +75,10 @@ impl Config {
 
     pub fn cache_bytes(&self) -> u64 {
         self.cache_max_gb.saturating_mul(1 << 30)
+    }
+
+    pub fn full_cache_bytes(&self) -> u64 {
+        self.full_cache_gb.saturating_mul(1 << 30)
     }
 }
 
