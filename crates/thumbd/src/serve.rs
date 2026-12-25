@@ -4,7 +4,7 @@
 //! | Request | Answer |
 //! | --- | --- |
 //! | `GET /health` | JSON: version, metadata version, roots |
-//! | `GET /thumb?path=&size=grid\|preview\|large\|full&at=&look=` | JPEG (`full`: PNG, never scaled); `at` = seconds into a video; `look` = how EXR and HDR are shown (`<view>+<space>`, echoed in `X-WTF-Look`); 422 with the reason when it can't be made |
+//! | `GET /thumb?path=&size=grid\|preview\|large\|full&at=&look=` | JPEG (`full`: PNG, never scaled); `at` = seconds into a video; `look` = how EXR and HDR are shown (`<view>+<space>`, echoed in `X-WTF-Look`), with `+<space>` again when the client set the file's input space by hand; 422 with the reason when it can't be made |
 //! | `GET /meta?path=&v=` | metadata JSON (`v` must match `META_VERSION`, else 409) |
 //! | `POST /enqueue` | `[{"path", "size"}]` to make in the background (not `full`); 202 |
 //!
@@ -210,7 +210,12 @@ impl Shared {
         let look = match look.as_deref().map(Look::from_tag) {
             None => self.thumbs.look,
             Some(Some(l)) => l,
-            Some(None) => return text(400, "look is <view>+<space>, e.g. aces-1.0-sdr+lin-rec709"),
+            Some(None) => {
+                return text(
+                    400,
+                    "look is <view>+<space>[+<space set by hand>], e.g. aces-1.0-sdr+lin-rec709",
+                );
+            }
         };
         let real = match allowed(&self.roots, path.as_deref().unwrap_or("")) {
             Ok(p) => p,

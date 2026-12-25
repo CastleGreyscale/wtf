@@ -10,7 +10,10 @@ import { playable } from '../scrub.js';
 // picture (about 2.5K); zoomed past what that holds it asks for the full
 // frame. A video or sequence opens as a playback session: its frames fill
 // a RAM cache from the playhead (see wtf-core `play`), so stepping is
-// instant once they're in, and K / J / L play it.
+// instant once they're in, and K / J / L play it. The bar's Input picker
+// says what the item's pixels are (a camera log, ACEScg...), which puts
+// even a video or a JPEG through the colour view; `onColour` hears of a
+// change, so the grid's pictures are made again too.
 
 const LARGE_PX = 2560;
 const MAX_SCALE = 32;
@@ -117,14 +120,22 @@ function Scrub({ tl, pos, cached, onPos }) {
   );
 }
 
+/** The picker's spaces in their groups: [[group, [space...]]...]. */
+function grouped(spaces) {
+  const groups = new Map();
+  for (const s of spaces) groups.set(s.group, [...(groups.get(s.group) ?? []), s]);
+  return [...groups];
+}
+
 /**
- * `item` large. `meta` is its metadata once inspected (dimensions);
+ * `item` large. `meta` is its metadata once inspected (dimensions, the
+ * colour space set for it);
  * `placeholder` a smaller picture of it to show until the large one lands;
  * `neighbours` the items before and after, fetched ahead. Up and Down (and
  * Left and Right on a still) call `onStep(-1 | 1)`.
  * Keyed by the item's path: each item opens at its default frame, fitted.
  */
-export default function Viewer({ item, meta, placeholder, neighbours, onStep, onClose }) {
+export default function Viewer({ item, meta, placeholder, neighbours, onStep, onClose, onColour }) {
   const stage = useRef(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [pos, setPos] = useState(null); // frame; null: the item's default
@@ -137,6 +148,9 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   const [playing, setPlaying] = useState(null); // { dir, speed }
   const [cached, setCached] = useState([]); // frames in RAM, [[a, b], ...]
   const [rate, setRate] = useState(null); // frames shown per second while playing
+  const [spaces, setSpaces] = useState([]);
+  const [colour, setColour] = useState(undefined); // set here; undefined: as the metadata says
+  const [look, setLook] = useState(0); // bumped when it changes: every picture is made again
   const dir = useRef(1); // the way frames were last stepped or played
   const panning = useRef(null);
   const frames = useRef(new Map()); // frame → Promise<{ url, release }>, oldest first
@@ -146,6 +160,9 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   const frameRef = useRef(frame);
   frameRef.current = frame;
   const current = shown && shown.path === item.path ? shown : null;
+  // The session for the pictures as they're shown now; the old one keeps
+  // the timeline up while the next opens.
+  const live = session && session.look === look ? session : null;
 
   // Every pixel's worth: the metadata's size, else what the picture holds.
   const dims = meta?.dims ?? natural;
@@ -171,26 +188,48 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
     return () => ro.disconnect();
   }, []);
 
+  useEffect(() => {
+    api.colourSpaces().then(setSpaces, () => {});
+  }, []);
+
   // A video or sequence: open its playback session, so its frames start
-  // filling RAM from the default frame.
+  // filling RAM from the default frame (or where the head is, when the
+  // colour space changed: the frames in RAM are of the old look).
   useEffect(() => {
     if (!playable(item)) return undefined;
-    let live = true;
+    let on = true;
     const s = item.seq;
-    api.playOpen(item, s ? { first: s.first, last: s.last, head: thumbFrame(item) } : {}).then(
-      (o) => live && setSession(o),
-      (e) => live && setError({ path: item.path, pos: null, text: message(e) }),
+    // After a change of look, carry on from where the head is.
+    const here = look ? frameRef.current : null;
+    const opts = s ? { first: s.first, last: s.last, head: here ?? thumbFrame(item) } : { head: here };
+    api.playOpen(item, opts).then(
+      (o) => on && setSession({ ...o, look }),
+      (e) => on && setError({ path: item.path, pos: null, text: message(e) }),
     );
     const held = frames.current;
     return () => {
-      live = false;
+      on = false;
       api.playClose(false).catch(() => {});
       for (const p of held.values()) p.then((f) => f.release(), () => {});
       held.clear();
     };
-    // Keyed by item: once.
+    // Keyed by item: once, and again for each look.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [look]);
+
+  /** Say what the pixels are (a space's name; '' for what the file says). */
+  const choose = (name) => {
+    const space = name || null;
+    setColour(space);
+    setPlaying(null);
+    api.colourSet(item, space).then(
+      () => {
+        setLook((l) => l + 1);
+        onColour?.();
+      },
+      (e) => setError({ path: item.path, pos: null, text: message(e) }),
+    );
+  };
 
   /** Frame `f` from RAM, decoded, kept for the next few asks. */
   const getFrame = useCallback((f, ahead = false) => {
@@ -227,32 +266,32 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   const size = wantFull ? 'full' : 'large';
   let wantKey = null;
   if (item.thumb && !playing) {
-    if (!playable(item)) wantKey = `still|${size}`;
-    else if (session) wantKey = `${session.session}|${frame}|${size}`;
+    if (!playable(item)) wantKey = `still|${size}|${look}`;
+    else if (live) wantKey = `${live.session}|${frame}|${size}`;
   }
   useEffect(() => {
     if (!wantKey) return undefined;
-    if (current && current.pos === frame && current.full === (size === 'full')) return undefined;
-    let live = true;
-    const at = { path: item.path, pos: frame };
+    if (current && current.pos === frame && current.full === (size === 'full') && current.look === look) return undefined;
+    let on = true;
+    const at = { path: item.path, pos: frame, look };
     setLoading(true);
-    const got = size === 'large' && session
+    const got = size === 'large' && live
       ? getFrame(frame).then((f) => f.url)
-      : api.viewFrame(item, request(item, tl, session ? frame : null, size)).then(decoded);
+      : api.viewFrame(item, request(item, tl, live ? frame : null, size)).then(decoded);
     got.then(
       (url) => {
-        if (!live) return;
+        if (!on) return;
         setShown({ ...at, url, full: size === 'full' });
         setError(null);
         setLoading(false);
       },
       (e) => {
-        if (!live || message(e) === 'superseded') return;
+        if (!on || message(e) === 'superseded') return;
         setError({ ...at, text: message(e) });
         setLoading(false);
       },
     );
-    return () => { live = false; };
+    return () => { on = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wantKey]);
 
@@ -260,7 +299,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   // items either side, so a step lands on something already made.
   useEffect(() => {
     if (!current || current.full || playing) return;
-    if (session && tl) {
+    if (live && tl) {
       for (let i = 1, f = frame; i <= AHEAD; i++) {
         f += dir.current;
         if (f < tl.first || f > tl.last) break;
@@ -281,7 +320,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   // Playing: show the frame the clock says, dropping frames when they
   // arrive late, looping at either end; the core hears where the head is.
   useEffect(() => {
-    if (!playing || !session || !tl) return undefined;
+    if (!playing || !live || !tl) return undefined;
     const { first, last, fps } = tl;
     const span = last - first + 1;
     const wrap = (f) => first + ((((f - first) % span) + span) % span);
@@ -305,7 +344,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
         getFrame(target).then(
           (f) => {
             if (stopped) return;
-            setShown({ path: item.path, pos: target, url: f.url, full: false });
+            setShown({ path: item.path, pos: target, url: f.url, full: false, look });
             setError(null);
             count += 1;
           },
@@ -364,7 +403,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   }, [box, fit.s, t.s, t.x, t.y]);
 
   useEffect(() => {
-    const canPlay = !!session && !!tl;
+    const canPlay = !!live && !!tl;
     // L / J: play that way; again, faster. K: play or pause.
     const faster = (way) => setPlaying((p) => (p && p.dir === way
       ? { dir: way, speed: Math.min(p.speed * 2, MAX_SPEED) }
@@ -395,7 +434,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose, onStep, step, moveTo, tl, session, zoomTo, t.s]);
+  }, [onClose, onStep, step, moveTo, tl, live, zoomTo, t.s]);
 
   // Wheel zoom, around the pointer. Not React's onWheel: that's passive,
   // and the webview would scroll or zoom itself.
@@ -422,6 +461,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   };
 
   const url = current?.url ?? placeholder;
+  const chosen = (colour === undefined ? meta?.colour : colour) ?? '';
   const err = error && error.path === item.path && (error.pos === frame || error.pos === null) ? error.text : null;
   const zoomText = `${zoom ? '' : 'Fit · '}${Math.round(t.s * 100)}%`;
   let frameText = null;
@@ -504,6 +544,26 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
         {url && <span className="mono">{zoomText}</span>}
         {loading && <span className="wtf-spinner" aria-label={wantFull ? 'Loading full resolution' : 'Loading'} />}
         {!loading && current?.full && <span className="wtf-viewer-tag" title="Every pixel of the file">Full</span>}
+        {item.thumb && spaces.length > 0 && (
+          <label className="wtf-viewer-colour" title="What this item's pixels are, for showing it through the colour view">
+            <span className="dim">Input</span>
+            <select
+              className={chosen ? 'set' : ''}
+              value={chosen}
+              onChange={(e) => {
+                choose(e.target.value);
+                e.currentTarget.blur(); // the viewer's keys are the arrows' again
+              }}
+            >
+              <option value="">{`Auto · ${meta?.colourAuto ?? '…'}`}</option>
+              {grouped(spaces).map(([group, list]) => (
+                <optgroup key={group} label={group}>
+                  {list.map((s) => <option key={s.name} value={s.name}>{s.label}</option>)}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+        )}
         <span className="wtf-viewer-keys dim">{keys}</span>
       </div>
     </div>

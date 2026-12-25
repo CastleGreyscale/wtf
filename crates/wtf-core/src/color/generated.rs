@@ -3,37 +3,226 @@
 
 /// Points per side of each baked view table.
 pub const LUT_N: usize = 65;
+/// Each curve in `curves.bin`: this many samples over CURVE_LO..=CURVE_HI.
+pub const CURVE_N: usize = 4097;
+pub const CURVE_LO: f32 = -0.125;
+pub const CURVE_HI: f32 = 1.125;
 
-/// `Linear Rec.709 (sRGB)` to ACEScg.
-pub const LIN_REC709: [[f32; 3]; 3] = [
-    [0.6130974293, 0.3395231366, 0.0473794527],
-    [0.0701937228, 0.9163538814, 0.0134523986],
-    [0.0206155926, 0.1095697731, 0.8698146343],
+/// A picture's colour space, as WTF knows them (OCIO's studio config).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Space {
+    /// `Linear Rec.709 (sRGB)`.
+    #[default]
+    LinRec709,
+    /// `ACEScg`.
+    AcesCg,
+    /// `ACES2065-1`.
+    Aces2065,
+    /// `Linear Rec.2020`.
+    LinRec2020,
+    /// `Linear P3-D65`.
+    LinP3D65,
+    /// `sRGB Encoded Rec.709 (sRGB)`.
+    SrgbEncoded,
+    /// `Camera Rec.709`.
+    CameraRec709,
+    /// `ACEScct`.
+    AcesCct,
+    /// `Apple Log`.
+    AppleLog,
+    /// `ARRI LogC3 (EI800)`.
+    LogC3,
+    /// `ARRI LogC4`.
+    LogC4,
+    /// `BMDFilm WideGamut Gen5`.
+    BmdFilmGen5,
+    /// `DaVinci Intermediate WideGamut`.
+    DavinciIntermediate,
+    /// `CanonLog2 CinemaGamut D55`.
+    CanonLog2,
+    /// `CanonLog3 CinemaGamut D55`.
+    CanonLog3,
+    /// `V-Log V-Gamut`.
+    VLog,
+    /// `Log3G10 REDWideGamutRGB`.
+    Log3G10,
+    /// `S-Log3 S-Gamut3`.
+    SLog3SGamut3,
+    /// `S-Log3 S-Gamut3.Cine`.
+    SLog3SGamut3Cine,
+}
+
+/// What WTF knows of a space: `Space as usize` indexes this.
+pub struct Def {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub group: &'static str,
+    /// Lower-case names headers may use for it (OCIO's).
+    pub aliases: &'static [&'static str],
+    pub to_acescg: [[f32; 3]; 3],
+    /// Its curve's index in `curves.bin`; None for linear (and sRGB, exact).
+    pub curve: Option<usize>,
+}
+
+pub const ALL: [Space; 19] = [Space::LinRec709, Space::AcesCg, Space::Aces2065, Space::LinRec2020, Space::LinP3D65, Space::SrgbEncoded, Space::CameraRec709, Space::AcesCct, Space::AppleLog, Space::LogC3, Space::LogC4, Space::BmdFilmGen5, Space::DavinciIntermediate, Space::CanonLog2, Space::CanonLog3, Space::VLog, Space::Log3G10, Space::SLog3SGamut3, Space::SLog3SGamut3Cine];
+
+pub const DEFS: [Def; 19] = [
+    Def {
+        name: "lin-rec709",
+        label: "Linear Rec.709",
+        group: "Scene-linear",
+        aliases: &["linear rec.709 (srgb)", "lin_rec709_srgb", "utility - linear - rec.709", "lin_rec709", "lin_rec709_scene", "lin_srgb", "utility - linear - srgb", "linear", "linear rec.709", "linear srgb", "scene_linear"],
+        to_acescg: [[0.6130975485, 0.3395231068, 0.0473794341], [0.0701937079, 0.9163539112, 0.0134523958], [0.0206156075, 0.1095697284, 0.8698144555]],
+        curve: None,
+    },
+    Def {
+        name: "acescg",
+        label: "ACEScg",
+        group: "Scene-linear",
+        aliases: &["acescg", "aces - acescg", "lin_ap1", "lin_ap1_scene"],
+        to_acescg: [[0.9999999404, 0.0000000000, 0.0000000000], [0.0000000000, 0.9999999404, 0.0000000000], [0.0000000000, 0.0000000000, 0.9999999404]],
+        curve: None,
+    },
+    Def {
+        name: "aces2065-1",
+        label: "ACES2065-1",
+        group: "Scene-linear",
+        aliases: &["aces2065-1", "aces2065_1", "aces", "aces - aces2065-1", "lin_ap0", "lin_ap0_scene"],
+        to_acescg: [[1.4514389634, -0.2365107834, -0.2149285376], [-0.0765537471, 1.1762297899, -0.0996758789], [0.0083161891, -0.0060324371, 0.9977161884]],
+        curve: None,
+    },
+    Def {
+        name: "lin-rec2020",
+        label: "Linear Rec.2020",
+        group: "Scene-linear",
+        aliases: &["linear rec.2020", "lin_rec2020", "utility - linear - rec.2020", "lin_rec2020_scene"],
+        to_acescg: [[0.9748950601, 0.0195991248, 0.0055059046], [0.0021795928, 0.9955355525, 0.0022850186], [0.0047972053, 0.0245320052, 0.9706707299]],
+        curve: None,
+    },
+    Def {
+        name: "lin-p3d65",
+        label: "Linear P3-D65",
+        group: "Scene-linear",
+        aliases: &["linear p3-d65", "lin_p3d65", "utility - linear - p3-d65", "lin_displayp3", "lin_p3d65_scene", "linear display p3"],
+        to_acescg: [[0.7357979566, 0.2121664584, 0.0520355254], [0.0471799076, 0.9380456060, 0.0147744268], [0.0035636872, 0.0411418825, 0.9552943707]],
+        curve: None,
+    },
+    Def {
+        name: "srgb",
+        label: "sRGB (encoded)",
+        group: "Encoded",
+        aliases: &["srgb encoded rec.709 (srgb)", "srgb_encoded_rec709_srgb", "utility - srgb - texture", "srgb_texture", "srgb_rec709_scene", "input - generic - srgb - texture", "srgb - texture", "srgb_tx", "srgb"],
+        to_acescg: [[0.6130854776, 0.3395165413, 0.0473785244], [0.0701923447, 0.9163360193, 0.0134521397], [0.0206151850, 0.1095676516, 0.8697977267]],
+        curve: None,
+    },
+    Def {
+        name: "camera-rec709",
+        label: "Camera Rec.709",
+        group: "Encoded",
+        aliases: &["camera rec.709", "camera_rec709", "utility - rec.709 - camera", "rec709_camera"],
+        to_acescg: [[0.6130974176, 0.3395230694, 0.0473794369], [0.0701936948, 0.9163538476, 0.0134523814], [0.0206155952, 0.1095697791, 0.8698145688]],
+        curve: Some(0),
+    },
+    Def {
+        name: "acescct",
+        label: "ACEScct",
+        group: "Encoded",
+        aliases: &["acescct", "aces - acescct", "acescct_ap1"],
+        to_acescg: [[0.9999983257, 0.0000000000, 0.0000000000], [0.0000000000, 0.9999983257, 0.0000000000], [0.0000000000, 0.0000000000, 0.9999983257]],
+        curve: Some(1),
+    },
+    Def {
+        name: "apple-log",
+        label: "Apple Log",
+        group: "Camera log",
+        aliases: &["apple log", "apple_log"],
+        to_acescg: [[0.9748949877, 0.0195991084, 0.0055059128], [0.0021795601, 0.9955353797, 0.0022849699], [0.0047972403, 0.0245320162, 0.9706707194]],
+        curve: Some(2),
+    },
+    Def {
+        name: "arri-logc3",
+        label: "ARRI LogC3 (EI800)",
+        group: "Camera log",
+        aliases: &["arri logc3 (ei800)", "arri_logc3_ei800", "input - arri - v3 logc (ei800) - wide gamut", "logc3ei800_alexawide"],
+        to_acescg: [[0.9666325798, 0.1155415198, -0.0821749944], [0.0481903117, 1.1849372702, -0.2331284450], [0.0071932473, -0.0665936618, 1.0593995242]],
+        curve: Some(3),
+    },
+    Def {
+        name: "arri-logc4",
+        label: "ARRI LogC4",
+        group: "Camera log",
+        aliases: &["arri logc4", "arri_logc4"],
+        to_acescg: [[1.0898807461, -0.0284558212, -0.0614261849], [-0.0564720471, 1.1739584868, -0.1174877316], [0.0057412976, -0.0057282536, 0.9999857184]],
+        curve: Some(4),
+    },
+    Def {
+        name: "bmdfilm-gen5",
+        label: "BMD Film Gen5",
+        group: "Camera log",
+        aliases: &["bmdfilm widegamut gen5", "bmdfilm_widegamut_gen5"],
+        to_acescg: [[0.9297166708, 0.1269983385, -0.0567165232], [0.0298897455, 1.1951507971, -0.2250420181], [-0.0225060676, -0.0845706442, 1.1070752576]],
+        curve: Some(5),
+    },
+    Def {
+        name: "davinci-intermediate",
+        label: "DaVinci Intermediate",
+        group: "Camera log",
+        aliases: &["davinci intermediate widegamut", "davinci_intermediate_widegamut"],
+        to_acescg: [[1.1008067680, 0.0078776077, -0.1086856181], [-0.0236461910, 1.3077494772, -0.2841044375], [-0.0852061670, -0.1327677572, 1.2179727260]],
+        curve: Some(6),
+    },
+    Def {
+        name: "canon-log2",
+        label: "Canon Log 2",
+        group: "Camera log",
+        aliases: &["canonlog2 cinemagamut d55", "canonlog2_cinemagamut_d55", "input - canon - canon-log2 - cinema gamut daylight", "canonlog2_cgamutday"],
+        to_acescg: [[1.1086981970, 0.0014239549, -0.1101226123], [-0.0531756889, 1.3123983465, -0.2592232439], [-0.0030626138, -0.2233228652, 1.2263848858]],
+        curve: Some(7),
+    },
+    Def {
+        name: "canon-log3",
+        label: "Canon Log 3",
+        group: "Camera log",
+        aliases: &["canonlog3 cinemagamut d55", "canonlog3_cinemagamut_d55", "input - canon - canon-log3 - cinema gamut daylight", "canonlog3_cgamutday"],
+        to_acescg: [[1.1086985555, 0.0014239606, -0.1101226577], [-0.0531757211, 1.3123988972, -0.2592233322], [-0.0030626126, -0.2233229440, 1.2263853897]],
+        curve: Some(8),
+    },
+    Def {
+        name: "v-log",
+        label: "Panasonic V-Log",
+        group: "Camera log",
+        aliases: &["v-log v-gamut", "vlog_vgamut", "input - panasonic - v-log - v-gamut"],
+        to_acescg: [[1.0486618842, 0.0095531939, -0.0582162810], [-0.0293917043, 1.1458043477, -0.1164137179], [-0.0033174833, -0.0056078026, 1.0089241536]],
+        curve: Some(9),
+    },
+    Def {
+        name: "red-log3g10",
+        label: "RED Log3G10",
+        group: "Camera log",
+        aliases: &["log3g10 redwidegamutrgb", "log3g10_redwidegamutrgb", "input - red - redlog3g10 - redwidegamutrgb", "rl3g10_rwg"],
+        to_acescg: [[1.1498358701, -0.0679690656, -0.0818682698], [-0.0254892812, 1.3045525859, -0.2790649810], [-0.0672030056, -0.3197364883, 1.3869380142]],
+        curve: Some(10),
+    },
+    Def {
+        name: "slog3-sgamut3",
+        label: "Sony S-Log3 S-Gamut3",
+        group: "Camera log",
+        aliases: &["s-log3 s-gamut3", "slog3_sgamut3", "input - sony - s-log3 - s-gamut3"],
+        to_acescg: [[1.0897971024, -0.0327650141, -0.0570331150], [-0.0311718340, 1.1829354167, -0.1517646808], [-0.0032635819, -0.0015698493, 1.0048324402]],
+        curve: Some(11),
+    },
+    Def {
+        name: "slog3-sgamut3cine",
+        label: "Sony S-Log3 S-Gamut3.Cine",
+        group: "Camera log",
+        aliases: &["s-log3 s-gamut3.cine", "slog3_sgamut3cine", "input - sony - s-log3 - s-gamut3.cine", "slog3_sgamutcine"],
+        to_acescg: [[0.9345160696, 0.1436415366, -0.0781586576], [-0.0505266097, 1.2616078752, -0.2110823466], [-0.0245029952, -0.0306710217, 1.0551730085]],
+        curve: Some(12),
+    },
 ];
-/// `ACES2065-1` to ACEScg.
-pub const ACES2065_1: [[f32; 3]; 3] = [
-    [1.4514392614, -0.2365107536, -0.2149285674],
-    [-0.0765537769, 1.1762297153, -0.0996759236],
-    [0.0083161481, -0.0060324497, 0.9977163076],
-];
-/// `Linear Rec.2020` to ACEScg.
-pub const LIN_REC2020: [[f32; 3]; 3] = [
-    [0.9748950005, 0.0195991080, 0.0055059134],
-    [0.0021795628, 0.9955354929, 0.0022849683],
-    [0.0047972398, 0.0245320164, 0.9706707597],
-];
-/// `Linear P3-D65` to ACEScg.
-pub const LIN_P3D65: [[f32; 3]; 3] = [
-    [0.7357979417, 0.2121664882, 0.0520355999],
-    [0.0471798852, 0.9380456805, 0.0147744138],
-    [0.0035636646, 0.0411418863, 0.9552944303],
-];
+
 /// ACEScg to `Linear Rec.709 (sRGB)` (the Un-tone-mapped view's gamut).
-pub const ACESCG_TO_LIN_REC709: [[f32; 3]; 3] = [
-    [1.7050509453, -0.6217921376, -0.0832588747],
-    [-0.1302564144, 1.1408047676, -0.0105483187],
-    [-0.0240033567, -0.1289689690, 1.1529723406],
-];
+pub const ACESCG_TO_LIN_REC709: [[f32; 3]; 3] = [[1.7050505435, -0.6217918675, -0.0832588365], [-0.1302563510, 1.1408046663, -0.0105483229], [-0.0240033948, -0.1289689308, 1.1529725702]];
 
 /// ACEScg samples for the tests.
 #[cfg(test)]
@@ -169,4 +358,34 @@ pub const WANT_UNTONEMAPPED: [[u8; 3]; 29] = [
     [27, 28, 24],
     [56, 227, 187],
     [17, 12, 18],
+];
+
+/// Code values for the encoded spaces' tests.
+#[cfg(test)]
+pub const CODES: [[f32; 3]; 6] = [
+    [0.10000000149011612, 0.10000000149011612, 0.10000000149011612],
+    [0.4000000059604645, 0.4000000059604645, 0.4000000059604645],
+    [0.6000000238418579, 0.6000000238418579, 0.6000000238418579],
+    [0.800000011920929, 0.800000011920929, 0.800000011920929],
+    [0.550000011920929, 0.41999998688697815, 0.33000001311302185],
+    [0.30000001192092896, 0.5, 0.6200000047683716],
+];
+
+/// `CODES` in each encoded space through ACES 1.0 SDR, as OCIO shows them.
+#[cfg(test)]
+pub const WANT_CODES: &[(Space, [[u8; 3]; 6])] = &[
+    (Space::SrgbEncoded, [[3, 3, 3], [72, 72, 72], [131, 131, 131], [179, 179, 179], [113, 79, 56], [42, 102, 134]]),
+    (Space::CameraRec709, [[13, 13, 13], [88, 88, 88], [142, 142, 142], [183, 183, 183], [126, 95, 72], [62, 116, 144]]),
+    (Space::AcesCct, [[0, 0, 0], [80, 80, 80], [227, 227, 227], [255, 255, 255], [235, 82, 36], [0, 174, 238]]),
+    (Space::AppleLog, [[0, 0, 0], [50, 50, 50], [159, 159, 159], [234, 234, 234], [142, 48, 27], [0, 101, 174]]),
+    (Space::LogC3, [[0, 0, 0], [97, 97, 97], [218, 218, 218], [252, 252, 252], [221, 120, 49], [0, 115, 234]]),
+    (Space::LogC4, [[0, 0, 0], [191, 191, 191], [249, 249, 249], [255, 255, 255], [255, 197, 141], [0, 235, 254]]),
+    (Space::BmdFilmGen5, [[0, 0, 0], [104, 104, 104], [233, 233, 233], [255, 255, 255], [243, 130, 15], [0, 105, 249]]),
+    (Space::DavinciIntermediate, [[5, 5, 5], [135, 135, 135], [233, 233, 233], [255, 255, 255], [251, 152, 0], [0, 147, 248]]),
+    (Space::CanonLog2, [[0, 0, 0], [92, 92, 92], [218, 218, 218], [252, 252, 252], [229, 96, 27], [0, 114, 236]]),
+    (Space::CanonLog3, [[0, 0, 0], [122, 122, 122], [213, 213, 213], [244, 244, 244], [225, 131, 63], [0, 158, 227]]),
+    (Space::VLog, [[0, 0, 0], [76, 76, 76], [207, 207, 207], [250, 250, 250], [208, 76, 37], [0, 130, 222]]),
+    (Space::Log3G10, [[0, 0, 0], [143, 143, 143], [239, 239, 239], [255, 255, 255], [255, 162, 0], [0, 147, 254]]),
+    (Space::SLog3SGamut3, [[0, 0, 0], [84, 84, 84], [209, 209, 209], [249, 249, 249], [213, 87, 45], [0, 132, 223]]),
+    (Space::SLog3SGamut3Cine, [[0, 0, 0], [84, 84, 84], [209, 209, 209], [249, 249, 249], [206, 87, 35], [0, 120, 225]]),
 ];

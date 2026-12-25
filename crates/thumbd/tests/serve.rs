@@ -240,6 +240,17 @@ fn looks_are_asked_for_and_echoed() {
     };
     let (aces, flat) = (pixel("aces-1.0-sdr+lin-rec709"), pixel("untonemapped+lin-rec709"));
     assert_ne!(aces, flat, "the look reached thumbd");
+    // A space the client set by hand comes along too, for any file.
+    let forced = pixel("aces-1.0-sdr+lin-rec709+srgb");
+    assert!(forced.abs_diff(aces) > 10, "{forced} vs {aces}: the forced space reached thumbd");
+    let png = rig.root.join("plates/grey.png");
+    image::RgbImage::from_pixel(32, 32, image::Rgb([128; 3])).save(&png).unwrap();
+    let Fetch::Got(jpeg) = s.frame(&png, ThumbSize::Grid, None, Some("aces-1.0-sdr+lin-rec709+arri-logc3"))
+    else {
+        panic!("no forced png")
+    };
+    let v = image::load_from_memory(&jpeg).unwrap().to_rgb8().get_pixel(10, 10).0[0];
+    assert!(v.abs_diff(128) > 10, "{v}: a png through the view");
 
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
     let path = exr.to_str().unwrap().replace('\\', "%5C").replace(':', "%3A");

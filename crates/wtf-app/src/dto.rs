@@ -5,12 +5,12 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use wtf_core::color::{self, Look};
+use wtf_core::color::{self, Look, Space};
 use wtf_core::engine::ThumbJob;
 use wtf_core::meta::{DpxInfo, ExrInfo, ExrPart, ImageInfo, VideoInfo, box_size, primaries_name};
 use wtf_core::play::{Clip, seek_time};
 use wtf_core::seq::format_gaps;
-use wtf_core::thumbs::route;
+use wtf_core::thumbs::{Route, route};
 use wtf_core::view::sample;
 use wtf_core::{
     Event, Format, Item, ItemKind, ListingStats, MediaClass, Meta, Outcome, PatternStyle, Place, Storage,
@@ -179,6 +179,23 @@ pub struct MetaDto {
     dims: Option<[u32; 2]>,
     /// A video's length, for the viewer's scrub bar.
     video: Option<ClipDto>,
+    /// The input colour space set for it by hand (`Space::name`), if any.
+    colour: Option<&'static str>,
+    /// What it's shown as otherwise: "ACEScg", "Linear Rec.709 (assumed)",
+    /// "As stored".
+    colour_auto: String,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct SpaceDto {
+    name: &'static str,
+    label: &'static str,
+    group: &'static str,
+}
+
+/// The input colour spaces, in the picker's order.
+pub fn spaces() -> Vec<SpaceDto> {
+    Space::ALL.iter().map(|s| SpaceDto { name: s.name(), label: s.label(), group: s.group() }).collect()
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -189,14 +206,25 @@ pub struct ClipDto {
 }
 
 impl MetaDto {
-    pub fn new(path: &Path, m: Meta) -> MetaDto {
-        let (heading, facts) = match &m.format {
+    pub fn new(path: &Path, m: Meta, colour: Option<Space>) -> MetaDto {
+        let (heading, mut facts) = match &m.format {
             Format::Exr(e) => exr_facts(e),
             Format::Dpx(d) => dpx_facts(d),
             Format::Image(i) => image_facts(i),
             Format::Video(v) => video_facts(v),
             Format::Unknown => (String::new(), Vec::new()),
         };
+        let colour_auto = colour_auto(path, &m);
+        if let Some(s) = colour {
+            let set = format!("{} (set by hand)", s.label());
+            match facts.iter_mut().find(|f| f.k == "Colour space") {
+                Some(f) => f.v = set,
+                None => {
+                    facts.push(fact("Colour space", set));
+                    facts.push(fact("View", look().view.label()));
+                }
+            }
+        }
         MetaDto {
             path: path_str(path),
             heading,
@@ -213,7 +241,21 @@ impl MetaDto {
             size: m.size,
             modified_ms: m.modified_ms,
             error: m.error,
+            colour: colour.map(Space::name),
+            colour_auto,
         }
+    }
+}
+
+/// What `path`'s pixels are taken to be with no space set by hand.
+fn colour_auto(path: &Path, m: &Meta) -> String {
+    let assumed = || format!("{} (assumed)", look().untagged.label());
+    match &m.format {
+        Format::Exr(e) => {
+            e.parts.first().and_then(color::detect).map_or_else(assumed, |s| s.label().to_owned())
+        }
+        _ if path.extension().and_then(|e| e.to_str()).and_then(route) == Some(Route::Linear) => assumed(),
+        _ => "As stored".into(),
     }
 }
 
@@ -584,8 +626,8 @@ impl UiEvent {
                 UiEvent::Done { req, stats: stats.into(), elapsed_ms: elapsed.as_secs_f64() * 1000.0, errors }
             }
             Event::ListingFailed { req, dir, error } => UiEvent::Failed { req, dir: path_str(&dir), error },
-            Event::Meta { req, slot, path, meta } => {
-                UiEvent::Meta { req, slot, meta: MetaDto::new(&path, *meta) }
+            Event::Meta { req, slot, path, meta, colour } => {
+                UiEvent::Meta { req, slot, meta: MetaDto::new(&path, *meta, colour) }
             }
             Event::Thumb { req, slot, size, source, file } => UiEvent::Thumb {
                 req,
@@ -1229,6 +1271,35 @@ mod tests {
                 ("Captured", "2026:12:01 10:00:00"),
             ]
         );
+    }
+
+    #[test]
+    fn a_colour_space_set_by_hand_shows() {
+        let fact = |m: &serde_json::Value| {
+            m["facts"].as_array().unwrap().iter().find(|f| f["k"] == "Colour space").map(|f| f["v"].clone())
+        };
+        let video = Meta { format: Format::Video(VideoInfo::default()), ..Meta::default() };
+        let plain = serde_json::to_value(MetaDto::new(Path::new("/v/a.mov"), video.clone(), None)).unwrap();
+        assert_eq!((plain["colour"].clone(), plain["colourAuto"].clone()), (json!(null), json!("As stored")));
+        assert_eq!(fact(&plain), None);
+        let set =
+            serde_json::to_value(MetaDto::new(Path::new("/v/a.mov"), video, Some(Space::LogC3))).unwrap();
+        assert_eq!(set["colour"], "arri-logc3");
+        assert_eq!(fact(&set), Some(json!("ARRI LogC3 (EI800) (set by hand)")));
+
+        let exr = Meta {
+            format: Format::Exr(ExrInfo { multipart: false, deep: false, parts: vec![ExrPart::default()] }),
+            ..Meta::default()
+        };
+        let auto = serde_json::to_value(MetaDto::new(Path::new("/p/a.exr"), exr.clone(), None)).unwrap();
+        assert_eq!(auto["colourAuto"], "Linear Rec.709 (assumed)");
+        assert_eq!(fact(&auto), Some(json!("Linear Rec.709 (assumed)")));
+        let set =
+            serde_json::to_value(MetaDto::new(Path::new("/p/a.exr"), exr, Some(Space::AcesCg))).unwrap();
+        assert_eq!(fact(&set), Some(json!("ACEScg (set by hand)")), "in place of the header's");
+        let hdr = serde_json::to_value(MetaDto::new(Path::new("/p/sky.hdr"), Meta::default(), None)).unwrap();
+        assert_eq!(hdr["colourAuto"], "Linear Rec.709 (assumed)");
+        assert_eq!(spaces().len(), Space::ALL.len());
     }
 
     #[test]

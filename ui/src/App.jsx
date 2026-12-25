@@ -687,6 +687,7 @@ export default function App() {
             neighbours={neighbours}
             onStep={stepItem}
             onClose={closeViewer}
+            onColour={refresh}
           />
         )}
       </div>

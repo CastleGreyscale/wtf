@@ -125,6 +125,19 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     scaler clamps floats, so WTF uses its `zscale` filter (zimg) where the
     ffmpeg has it, as most builds do. Videos, DPX and ordinary images are
     shown as stored.
+  - Input colour space, per item: the large view's Input picker says what
+    an item's pixels really are, when its header doesn't or is wrong:
+    scene-linear (Linear Rec.709, ACEScg, ACES2065-1, Rec.2020, P3),
+    encoded (sRGB, Camera Rec.709, ACEScct) or a camera log (ARRI
+    LogC3/LogC4, Sony S-Log3, RED Log3G10, Canon Log 2/3, Panasonic V-Log,
+    Blackmagic Film Gen 5, DaVinci Intermediate, Apple Log). Then it goes
+    through the view everywhere, videos and JPEGs too, so log footage
+    shows graded instead of flat. A sequence's choice covers all its
+    frames. It's kept (in the cache's index) until set back to Auto, and
+    the detail panel shows it as "(set by hand)". The camera curves are
+    OCIO's too. Video and DPX go through it as a 33-point `.cube` in
+    ffmpeg, a level or two off OCIO on ordinary colours; images the
+    `image` crate reads, and EXR, are exact.
   - Full frames are kept in a cache of their own (`full_mb`, below), so
     they never push out thumbnails. thumbd makes these too when it serves
     the file; an older thumbd leaves them to WTF.

@@ -3,11 +3,14 @@
 //! Common display-referred formats (PNG, JPEG, TIFF...) decode in process
 //! with the `image` crate. Everything else goes through ffmpeg, which
 //! scales on its side and pipes back a small PNM image:
-//! - EXR and HDR come back as linear float (PFM). The sRGB view is applied
-//!   here: ffmpeg 9 dropped `-apply_trc`, and doing it here means the
-//!   (future) OCIO view drops into one place.
+//! - EXR and HDR come back as linear float (PFM), and go through the
+//!   colour view here (`color`).
 //! - DPX, video and the rest come back as 8-bit RGB (PPM), shown as stored:
 //!   log DPX looks flat, which is honest about what's on disk.
+//! - Unless someone set the item's input colour space (the viewer's picker,
+//!   kept in `index.sqlite`): then it goes through the view too, by ffmpeg's
+//!   `lut3d` and a `.cube` written here, or in process for what the `image`
+//!   crate reads.
 //!
 //! On a share served by thumbd (see `service`), the server makes them and
 //! sends the JPEG; this module only falls back to doing it here.
@@ -16,17 +19,19 @@
 //! length), so a changed file simply misses. `index.sqlite` records
 //! bytes and last use for least-recently-used eviction, and caches metadata.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use image::{DynamicImage, ImageDecoder, ImageEncoder, RgbImage};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::color::{self, Look, Space, Transform};
+use crate::color::{self, Look, Space, Transform, View};
 use crate::item::{MediaClass, media_class};
 use crate::meta::{self, Format, Meta};
+use crate::seq;
 use crate::service::{Fetch, Service};
 use crate::storage;
 use crate::tools::{self, Tools};
@@ -91,6 +96,9 @@ const META_ROWS_KEPT: i64 = 200_000;
 const EVICT_EVERY: u64 = 200;
 /// Grey under transparent pixels: the image well's colour (--color-image-well).
 const MATTE: [f32; 3] = [43.0, 43.0, 43.0];
+/// Points along each edge of a view's `.cube` for ffmpeg: the usual size
+/// for footage LUTs, and quick for ffmpeg to load on every thumbnail.
+const CUBE_N: usize = 33;
 
 /// How a file becomes pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +193,8 @@ impl Cache {
              CREATE TABLE IF NOT EXISTS entries (
                  path BLOB PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, ver INTEGER NOT NULL,
                  meta TEXT NOT NULL, last_used INTEGER NOT NULL);
-             CREATE INDEX IF NOT EXISTS entries_lru ON entries (last_used);"
+             CREATE INDEX IF NOT EXISTS entries_lru ON entries (last_used);
+             CREATE TABLE IF NOT EXISTS colour (item TEXT PRIMARY KEY, space TEXT NOT NULL);"
         ))
         .map_err(|e| e.to_string())?;
         Ok(Cache {
@@ -275,6 +284,28 @@ impl Cache {
         );
     }
 
+    /// Every input colour space set (`Thumbnailer::set_colour`), by name.
+    pub fn colours(&self) -> Vec<(PathBuf, String)> {
+        let db = self.db();
+        let Ok(mut q) = db.prepare("SELECT item, space FROM colour") else { return Vec::new() };
+        q.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get::<_, String>(1)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn put_colour(&self, item: &Path, space: Option<&str>) -> Result<(), String> {
+        let key = item.to_str().ok_or("a name that isn't valid text can't be kept")?;
+        let db = self.db();
+        match space {
+            Some(s) => {
+                db.execute("INSERT OR REPLACE INTO colour (item, space) VALUES (?1, ?2)", params![key, s])
+            }
+            None => db.execute("DELETE FROM colour WHERE item = ?1", params![key]),
+        }
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
     pub fn total_bytes(&self) -> u64 {
         self.db()
             .query_row("SELECT COALESCE(SUM(bytes), 0) FROM thumbs", [], |r| r.get::<_, i64>(0))
@@ -333,11 +364,82 @@ pub struct Thumbnailer {
     /// How EXR and HDR are shown (`[color]`); thumbd takes the client's
     /// per request (`frame_in`).
     pub look: Look,
+    /// Input colour spaces set by hand: by file, or by a sequence's
+    /// pattern (`ops::Target::colour_key`).
+    colours: RwLock<HashMap<PathBuf, Space>>,
+    /// The `.cube` files written this run.
+    cubes: Mutex<HashSet<String>>,
 }
 
 impl Thumbnailer {
     pub fn new(cache: Cache, tools: Tools) -> Thumbnailer {
-        Thumbnailer { cache, tools, service: None, full: None, look: Look::default() }
+        let colours =
+            cache.colours().into_iter().filter_map(|(p, s)| Some((p, Space::from_name(&s)?))).collect();
+        Thumbnailer {
+            cache,
+            tools,
+            service: None,
+            full: None,
+            look: Look::default(),
+            colours: RwLock::new(colours),
+            cubes: Mutex::default(),
+        }
+    }
+
+    /// The input colour space set for `src` (a file, or a frame of a
+    /// sequence), if one was.
+    pub fn colour(&self, src: &Path) -> Option<Space> {
+        let set = self.colours.read().unwrap_or_else(|e| e.into_inner());
+        if set.is_empty() {
+            return None;
+        }
+        if let Some(s) = set.get(src) {
+            return Some(*s);
+        }
+        let f = seq::parse_frame(src.file_name()?.to_str()?)?;
+        set.get(&src.with_file_name(format!("{}{}.{}", f.prefix, "#".repeat(f.padding()), f.ext))).copied()
+    }
+
+    /// Say what `item`'s pixels are (None: back to what it says itself),
+    /// from now on. `item` as `colour` looks it up.
+    pub fn set_colour(&self, item: &Path, space: Option<Space>) -> Result<(), String> {
+        self.cache.put_colour(item, space.map(Space::name))?;
+        let mut set = self.colours.write().unwrap_or_else(|e| e.into_inner());
+        match space {
+            Some(s) => set.insert(item.to_path_buf(), s),
+            None => set.remove(item),
+        };
+        Ok(())
+    }
+
+    /// How `src` is shown here: this thumbnailer's look, with the space set
+    /// for it.
+    pub fn look_for(&self, src: &Path) -> Look {
+        self.look.with(self.colour(src))
+    }
+
+    /// `space` through `view` as a `.cube` for ffmpeg's `lut3d`, in the
+    /// cache folder: written once a run (the tables can change with WTF).
+    pub fn cube(&self, view: View, space: Space) -> Result<PathBuf, String> {
+        let name = format!("{}+{}.cube", view.name(), space.name());
+        let file = self.cache.dir().join("luts").join(&name);
+        let mut written = self.cubes.lock().unwrap_or_else(|e| e.into_inner());
+        if !written.contains(&name) {
+            let dir = file.parent().expect("a cube has a folder");
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+            std::fs::write(&tmp, Transform::new(space, view).cube(CUBE_N)).map_err(|e| e.to_string())?;
+            // Another WTF on this cache may have it open (Windows won't
+            // replace it then): its copy is the same.
+            if let Err(e) = std::fs::rename(&tmp, &file) {
+                let _ = std::fs::remove_file(&tmp);
+                if !file.exists() {
+                    return Err(format!("{}: {e}", file.display()));
+                }
+            }
+            written.insert(name);
+        }
+        Ok(file)
     }
 
     fn cache_for(&self, size: ThumbSize) -> Result<&Cache, String> {
@@ -375,10 +477,9 @@ impl Thumbnailer {
         m
     }
 
-    /// How `src` is drawn, and its cache key at `size` (and `at`, for a
-    /// video frame; other routes have one picture).
-    /// The route, the cache key, and the look's tag when it applies (only
-    /// scene-linear pictures go through it).
+    /// How `src` is drawn, its cache key at `size` (and `at`, for a video
+    /// frame; other routes have one picture), and the look's tag when it
+    /// applies: to scene-linear pictures, and anything with a space set.
     fn key(
         &self,
         src: &Path,
@@ -390,7 +491,7 @@ impl Thumbnailer {
         let route = route(ext).ok_or("no preview for this type")?;
         let (bytes, mtime) = meta::stat(src).map_err(|e| e.to_string())?;
         let at = if route == Route::Video { at } else { None };
-        let tag = (route == Route::Linear).then(|| look.tag());
+        let tag = (route == Route::Linear || look.forced.is_some()).then(|| look.tag());
         Ok((route, frame_key(src, bytes, mtime, size.px(), at, tag.as_deref()), tag))
     }
 
@@ -423,7 +524,7 @@ impl Thumbnailer {
     /// The thumbnail if it costs no decoding here (cached, or made by
     /// thumbd); None otherwise. For files too big to read over a share.
     pub fn without_decoding(&self, src: &Path, size: ThumbSize) -> Option<Result<PathBuf, String>> {
-        match self.key(src, size, None, self.look) {
+        match self.key(src, size, None, self.look_for(src)) {
             Ok((_, key, tag)) => self.lookup_or_fetch(src, size, None, &key, tag.as_deref()),
             Err(e) => Some(Err(e)),
         }
@@ -437,7 +538,7 @@ impl Thumbnailer {
     /// `thumbnail`, for a video `at` seconds in (None: 10% in, as the
     /// grid shows it). Full frames are PNG, the rest JPEG.
     pub fn frame(&self, src: &Path, size: ThumbSize, at: Option<f64>) -> Result<PathBuf, String> {
-        self.frame_in(src, size, at, self.look)
+        self.frame_in(src, size, at, self.look_for(src))
     }
 
     /// `frame`, through `look` rather than this thumbnailer's own: thumbd
@@ -460,7 +561,7 @@ impl Thumbnailer {
     /// `frame`'s file if it's in the disk cache already: no decode, no
     /// thumbd, so it can answer before a queue does.
     pub fn cached(&self, src: &Path, size: ThumbSize, at: Option<f64>) -> Option<PathBuf> {
-        let (_, key, _) = self.key(src, size, at, self.look).ok()?;
+        let (_, key, _) = self.key(src, size, at, self.look_for(src)).ok()?;
         self.cache_for(size).ok()?.lookup(&key, src)
     }
 
@@ -481,7 +582,18 @@ impl Thumbnailer {
     /// which holds its own in RAM and would only churn the disk's. A copy
     /// already on disk, or thumbd's, still saves the decode.
     pub fn frame_bytes(&self, src: &Path, size: ThumbSize, at: Option<f64>) -> Result<Vec<u8>, String> {
-        let (route, key, tag) = self.key(src, size, at, self.look)?;
+        self.frame_bytes_in(src, size, at, self.look_for(src))
+    }
+
+    /// `frame_bytes` through `look` (playback's, fixed when it opened).
+    pub fn frame_bytes_in(
+        &self,
+        src: &Path,
+        size: ThumbSize,
+        at: Option<f64>,
+        look: Look,
+    ) -> Result<Vec<u8>, String> {
+        let (route, key, tag) = self.key(src, size, at, look)?;
         if let Some(hit) = self.cache_for(size)?.lookup(&key, src) {
             return std::fs::read(hit).map_err(|e| e.to_string());
         }
@@ -490,7 +602,7 @@ impl Thumbnailer {
             Some(Fetch::Failed(why)) => return Err(why),
             _ => {}
         }
-        self.render(route, src, size, at, self.look)
+        self.render(route, src, size, at, look)
     }
 
     /// Decode `src` and encode it at `size`.
@@ -503,28 +615,42 @@ impl Thumbnailer {
         look: Look,
     ) -> Result<Vec<u8>, String> {
         let px = size.px();
+        // A space set by hand puts display-referred files through the view.
+        let forced = look.forced.filter(|_| route != Route::Linear);
+        let cube = forced.map(|s| self.cube(look.view, s)).transpose()?;
+        let cube = cube.as_deref();
         let rgb = match route {
-            Route::Image => decode_image(src, px).or_else(|e| {
+            Route::Image => match forced {
+                Some(s) => decode_image_through(src, px, &Transform::new(s, look.view)),
+                None => decode_image(src, px),
+            }
+            .or_else(|e| {
                 // TIFF in particular has variants the image crate doesn't
                 // read (float, odd compressions); ffmpeg reads most.
-                self.ffmpeg_rgb(src, px, None, &[]).map_err(|_| e)
+                self.ffmpeg_rgb(src, px, None, &[], cube).map_err(|_| e)
             }),
             Route::Linear => self.ffmpeg_linear(src, px, look),
-            Route::Ffmpeg => self.ffmpeg_rgb(src, px, None, &[]),
-            Route::Video => self.video_frame(src, px, at),
+            Route::Ffmpeg => self.ffmpeg_rgb(src, px, None, &[], cube),
+            Route::Video => self.video_frame(src, px, at, cube),
         }?;
         encode(&rgb, size)
     }
 
-    fn video_frame(&self, src: &Path, px: u32, at: Option<f64>) -> Result<RgbImage, String> {
+    fn video_frame(
+        &self,
+        src: &Path,
+        px: u32,
+        at: Option<f64>,
+        cube: Option<&Path>,
+    ) -> Result<RgbImage, String> {
         let at = at.unwrap_or_else(|| match self.meta(src).format {
             Format::Video(v) => v.duration.unwrap_or(0.0) * 0.1,
             _ => 0.0,
         });
         // 10% in skips slates and fades; a clip too short to seek into
         // gets its first frame.
-        match self.ffmpeg_rgb(src, px, Some(at), &[]) {
-            Err(_) if at > 0.0 => self.ffmpeg_rgb(src, px, None, &[]),
+        match self.ffmpeg_rgb(src, px, Some(at), &[], cube) {
+            Err(_) if at > 0.0 => self.ffmpeg_rgb(src, px, None, &[], cube),
             r => r,
         }
     }
@@ -535,9 +661,11 @@ impl Thumbnailer {
         px: u32,
         seek: Option<f64>,
         input: &[String],
-        pix: &str,
-        codec: &str,
+        float: bool,
+        cube: Option<&Path>,
     ) -> Result<std::process::Command, String> {
+        // Linear float (PFM), or 8-bit RGB (PPM).
+        let (pix, codec) = if float { ("gbrpf32le", "pfm") } else { ("rgb24", "ppm") };
         let mut cmd = self.tools.ffmpeg()?;
         if let Some(t) = seek {
             // Before -i: a fast keyframe seek, not decoding up to it.
@@ -548,15 +676,22 @@ impl Thumbnailer {
         // for the float route, which is the point of asking for floats).
         // Floats go through zscale where there is one: ffmpeg 9's scaler
         // clamps them to 0..1, and the view needs the highlights.
-        let vf = if pix == "gbrpf32le" && self.tools.has_zscale() {
+        let mut vf = if float && self.tools.has_zscale() {
             format!(
-                "zscale=w='if(gte(iw,ih),min({px},iw),-1)':h='if(gte(iw,ih),-1,min({px},ih))':filter=bilinear,format={pix}"
+                "zscale=w='if(gte(iw,ih),min({px},iw),-1)':h='if(gte(iw,ih),-1,min({px},ih))':filter=bilinear"
             )
         } else {
+            // Into 16 bits for a cube, exactly: swscale's quick path there
+            // is a level or two out, which a log curve makes several.
+            let exact = if cube.is_some() { "+accurate_rnd" } else { "" };
             format!(
-                "scale=w='min({px},iw)':h='min({px},ih)':force_original_aspect_ratio=decrease:flags=area,format={pix}"
+                "scale=w='min({px},iw)':h='min({px},ih)':force_original_aspect_ratio=decrease:flags=area{exact}"
             )
         };
+        if let Some(c) = cube {
+            vf += &lut3d(&mut cmd, c)?;
+        }
+        vf += &format!(",format={pix}");
         cmd.args(["-frames:v", "1", "-an", "-sn", "-vf", &vf, "-f", "image2pipe", "-c:v", codec, "-"]);
         Ok(cmd)
     }
@@ -567,8 +702,9 @@ impl Thumbnailer {
         px: u32,
         seek: Option<f64>,
         input: &[String],
+        cube: Option<&Path>,
     ) -> Result<RgbImage, String> {
-        let cmd = self.ffmpeg_args(src, px, seek, input, "rgb24", "ppm")?;
+        let cmd = self.ffmpeg_args(src, px, seek, input, false, cube)?;
         let out = tools::run(cmd, FFMPEG_TIMEOUT)?;
         let pnm = Pnm::parse(&out)?;
         if pnm.magic != *b"P6" {
@@ -579,9 +715,12 @@ impl Thumbnailer {
         RgbImage::from_raw(pnm.w, pnm.h, data.to_vec()).ok_or_else(|| "ffmpeg: bad image".into())
     }
 
-    /// The colour space `src`'s pixels are in: what its header says, else
-    /// `look`'s untagged default.
+    /// The colour space `src`'s pixels are in: the one set for it, else
+    /// what its header says, else `look`'s untagged default.
     pub fn input_space(&self, src: &Path, look: Look) -> Space {
+        if let Some(s) = look.forced {
+            return s;
+        }
         match self.meta(src).format {
             Format::Exr(info) => info.parts.first().and_then(color::detect),
             _ => None,
@@ -591,7 +730,7 @@ impl Thumbnailer {
 
     fn ffmpeg_linear(&self, src: &Path, px: u32, look: Look) -> Result<RgbImage, String> {
         let input = self.exr_layer(src).map(|l| vec!["-layer".to_owned(), l]).unwrap_or_default();
-        let cmd = self.ffmpeg_args(src, px, None, &input, "gbrpf32le", "pfm")?;
+        let cmd = self.ffmpeg_args(src, px, None, &input, true, None)?;
         let out = tools::run(cmd, FFMPEG_TIMEOUT)?;
         let pnm = Pnm::parse(&out)?;
         if pnm.magic != *b"PF" {
@@ -602,24 +741,12 @@ impl Thumbnailer {
         let little = pnm.scale < 0.0;
         let f = |a: [u8; 4]| if little { f32::from_le_bytes(a) } else { f32::from_be_bytes(a) };
         let transform = Transform::new(self.input_space(src, look), look.view);
-        let mut out = vec![0u8; w * h * 3];
-        // A band of rows per core: a full frame is millions of pixels.
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
-        let band = h.div_ceil(cores).max(1);
-        std::thread::scope(|scope| {
-            for (b, rows) in out.chunks_mut(band * w * 3).enumerate() {
-                let (transform, f) = (&transform, &f);
-                scope.spawn(move || {
-                    for (r, row) in rows.chunks_mut(w * 3).enumerate() {
-                        // PFM rows run bottom to top.
-                        let src_row = h - 1 - (b * band + r);
-                        let pixels = &data[src_row * w * 12..(src_row + 1) * w * 12];
-                        for (o, px) in row.as_chunks_mut::<3>().0.iter_mut().zip(pixels.as_chunks::<12>().0) {
-                            let (c, _) = px.as_chunks::<4>();
-                            *o = transform.apply([f(c[0]), f(c[1]), f(c[2])]);
-                        }
-                    }
-                });
+        let out = par_rows(w, h, |y, row| {
+            // PFM rows run bottom to top.
+            let pixels = &data[(h - 1 - y) * w * 12..(h - y) * w * 12];
+            for (o, px) in row.as_chunks_mut::<3>().0.iter_mut().zip(pixels.as_chunks::<12>().0) {
+                let (c, _) = px.as_chunks::<4>();
+                *o = transform.apply([f(c[0]), f(c[1]), f(c[2])]);
             }
         });
         RgbImage::from_raw(pnm.w, pnm.h, out).ok_or_else(|| "ffmpeg: bad image".into())
@@ -671,7 +798,60 @@ fn encode(rgb: &RgbImage, size: ThumbSize) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// `lut3d` through `cube`, for a `-vf` chain (after scaling: fewer pixels
+/// to look up), in 16 bits so a log picture's steps don't show. Named from
+/// its folder, which `cmd` runs in: a path in a filter graph needs escaping
+/// (Windows' drive colons), a bare name doesn't.
+pub fn lut3d(cmd: &mut std::process::Command, cube: &Path) -> Result<String, String> {
+    let name = cube.file_name().and_then(|n| n.to_str()).ok_or("a cube needs a plain name")?;
+    cmd.current_dir(cube.parent().ok_or("a cube needs a folder")?);
+    Ok(format!(",format=rgb48le,lut3d=file={name}:interp=tetrahedral"))
+}
+
+/// `w` × `h` 8-bit RGB, a band of rows per core (a full frame is millions
+/// of pixels): `row(y, out)` fills row `y`.
+fn par_rows(w: usize, h: usize, row: impl Fn(usize, &mut [u8]) + Sync) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 3];
+    if out.is_empty() {
+        return out;
+    }
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
+    let band = h.div_ceil(cores).max(1);
+    std::thread::scope(|scope| {
+        for (b, rows) in out.chunks_mut(band * w * 3).enumerate() {
+            let row = &row;
+            scope.spawn(move || {
+                for (r, o) in rows.chunks_mut(w * 3).enumerate() {
+                    row(b * band + r, o);
+                }
+            });
+        }
+    });
+    out
+}
+
 fn decode_image(src: &Path, px: u32) -> Result<RgbImage, String> {
+    let img = open_image(src, px)?;
+    Ok(if img.color().has_alpha() { over_matte(&img) } else { img.to_rgb8() })
+}
+
+/// `decode_image`, with the pixels as `transform`'s input: read as floats,
+/// so a 16-bit log scan keeps its precision through it.
+fn decode_image_through(src: &Path, px: u32, transform: &Transform) -> Result<RgbImage, String> {
+    let img = open_image(src, px)?.to_rgba32f();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let out = par_rows(w, h, |y, row| {
+        for (x, o) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let [r, g, b, a] = img.get_pixel(x as u32, y as u32).0;
+            let c = transform.apply([r, g, b]);
+            *o = std::array::from_fn(|i| (f32::from(c[i]) * a + MATTE[i] * (1.0 - a) + 0.5) as u8);
+        }
+    });
+    RgbImage::from_raw(w as u32, h as u32, out).ok_or_else(|| "bad image".into())
+}
+
+/// `src` the right way up, fitted in `px`.
+fn open_image(src: &Path, px: u32) -> Result<DynamicImage, String> {
     let reader = image::ImageReader::open(src).map_err(|e| e.to_string())?;
     let reader = reader.with_guessed_format().map_err(|e| e.to_string())?;
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
@@ -679,8 +859,7 @@ fn decode_image(src: &Path, px: u32) -> Result<RgbImage, String> {
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     img.apply_orientation(orientation);
-    let img = if img.width() > px || img.height() > px { img.thumbnail(px, px) } else { img };
-    Ok(if img.color().has_alpha() { over_matte(&img) } else { img.to_rgb8() })
+    Ok(if img.width() > px || img.height() > px { img.thumbnail(px, px) } else { img })
 }
 
 /// Composite over the well grey, so a matte's transparent areas look like
@@ -937,11 +1116,9 @@ mod tests {
         assert_eq!(jpeg_size(&thumb), (352, 176));
         let v = image::open(&thumb).unwrap().to_rgb8().get_pixel(100, 100).0[0];
         let stored = {
-            let out = tools::run(
-                t.ffmpeg_args(&exr, 4, None, &[], "gbrpf32le", "pfm").unwrap(),
-                Duration::from_secs(30),
-            )
-            .unwrap();
+            let out =
+                tools::run(t.ffmpeg_args(&exr, 4, None, &[], true, None).unwrap(), Duration::from_secs(30))
+                    .unwrap();
             let p = Pnm::parse(&out).unwrap();
             f32::from_le_bytes(out[p.offset..p.offset + 4].try_into().unwrap())
         };
@@ -964,6 +1141,61 @@ mod tests {
         assert!((v.duration.unwrap() - 2.0).abs() < 0.1);
         assert_eq!(v.video.unwrap().codec, "h264");
         drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_colour_space_set_by_hand() {
+        let dir = temp("forced");
+        let grey = |p: &Path| image::RgbImage::from_pixel(64, 32, image::Rgb([128; 3])).save(p).unwrap();
+        let (png, f1, f2) = (dir.join("chart.png"), dir.join("plate.1001.png"), dir.join("plate.1002.png"));
+        for p in [&png, &f1, &f2] {
+            grey(p);
+        }
+        let t = thumbnailer(&dir);
+        let at = |p: &Path| image::open(p).unwrap().to_rgb8().get_pixel(10, 10).0[0];
+        let shown = |p: &Path| t.thumbnail(p, ThumbSize::Grid).unwrap();
+        let before = shown(&png);
+        assert_eq!(at(&before), 128, "as stored");
+
+        t.set_colour(&png, Some(Space::LogC3)).unwrap();
+        assert_eq!(t.colour(&png), Some(Space::LogC3));
+        let after = shown(&png);
+        assert_ne!(after, before, "a picture of its own");
+        let want = Transform::new(Space::LogC3, t.look.view).apply([128.0 / 255.0; 3])[0];
+        assert!(at(&after).abs_diff(want) <= 1, "{} vs {want}", at(&after));
+        assert!(want.abs_diff(128) > 10, "the test means something");
+
+        // A sequence's pattern covers every frame, and nothing else.
+        t.set_colour(&dir.join("plate.####.png"), Some(Space::AcesCct)).unwrap();
+        assert_eq!(t.colour(&f2), Some(Space::AcesCct));
+        assert_eq!(t.colour(&dir.join("plate.001.png")), None, "another padding, another sequence");
+        assert_eq!(t.colour(&dir.join("other.png")), None);
+
+        // Through ffmpeg (video, DPX...), by lut3d: the same numbers.
+        let mp4 = dir.join("grey.mp4");
+        if ffmpeg_make(
+            &t,
+            &["-f", "lavfi", "-i", "color=c=0x808080:s=128x64:d=1:r=24", "-pix_fmt", "yuv444p"],
+            &mp4,
+        ) {
+            let stored = at(&shown(&mp4));
+            t.set_colour(&mp4, Some(Space::LogC3)).unwrap();
+            let want = Transform::new(Space::LogC3, t.look.view).apply([f32::from(stored) / 255.0; 3])[0];
+            let got = at(&shown(&mp4));
+            assert!(got.abs_diff(want) <= 3, "{got} vs {want} (stored {stored})");
+            assert!(dir.join("cache/luts").join(format!("{}+arri-logc3.cube", t.look.view.name())).exists());
+        }
+
+        // Kept, and taken back.
+        drop(t);
+        let t = thumbnailer(&dir);
+        assert_eq!(t.colour(&png), Some(Space::LogC3));
+        assert_eq!(t.colour(&f1), Some(Space::AcesCct));
+        t.set_colour(&png, None).unwrap();
+        assert_eq!(t.thumbnail(&png, ThumbSize::Grid).unwrap(), before);
+        drop(t);
+        assert_eq!(thumbnailer(&dir).colour(&png), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

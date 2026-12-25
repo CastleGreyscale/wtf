@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::color::Space;
 use crate::config::Config;
 use crate::group::{EntryFlags, Flush, Grouper, ListingStats};
 use crate::item::Item;
@@ -59,12 +60,14 @@ pub enum Event {
         dir: PathBuf,
         error: String,
     },
-    /// Header metadata for the file `path` (a sequence's first frame).
+    /// Header metadata for the file `path` (a sequence's first frame), and
+    /// the colour space set for it by hand, if one was.
     Meta {
         req: RequestId,
         slot: usize,
         path: PathBuf,
         meta: Box<Meta>,
+        colour: Option<Space>,
     },
     /// A thumbnail of `source`, as a JPEG in the cache.
     Thumb {
@@ -607,7 +610,8 @@ impl Pool {
         match task {
             Task::Meta { slot, path } => {
                 let meta = Box::new(self.thumbs.meta(&path));
-                Event::Meta { req, slot, path, meta }
+                let colour = self.thumbs.colour(&path);
+                Event::Meta { req, slot, path, meta, colour }
             }
             Task::Thumb { size, job } => {
                 let ThumbJob { slot, source, force } = job;

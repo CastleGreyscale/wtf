@@ -150,6 +150,12 @@ export function targetOf(item) {
 export const dragOut = (items) =>
   call('drag_out', { targets: items.map(targetOf), thumb: items.find((i) => i.thumb)?.thumb ?? null });
 
+/** The input colour spaces: [{ name, label, group }], fetched once. */
+let spaces = null;
+export const colourSpaces = () => (spaces ??= call('colour_spaces').catch((e) => { spaces = null; throw e; }));
+/** Say what an item's pixels are (a space's name), or null: what it says itself. */
+export const colourSet = (item, space) => call('colour_set', { target: targetOf(item), space });
+
 export const rename = (item, newName) => call('rename', { target: targetOf(item), newName });
 export const moveItems = (items, dest) => call('move_items', { targets: items.map(targetOf), dest });
 export const trashItems = (items) => call('trash_items', { targets: items.map(targetOf) });

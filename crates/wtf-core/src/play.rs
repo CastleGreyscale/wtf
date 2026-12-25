@@ -24,6 +24,7 @@ use std::process::{Child, ChildStdout, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::color::Look;
 use crate::thumbs::{ThumbSize, Thumbnailer};
 
 /// Frames each picture fits in (the large view's fitted size).
@@ -70,16 +71,24 @@ impl Clip {
         b - a + 1
     }
 
-    /// Identifies the clip's pictures: a video rewritten on disk is a new
-    /// clip.
-    fn key(&self) -> String {
+    /// How it's shown now: with the colour space set for it, if any.
+    fn look(&self, thumbs: &Thumbnailer) -> Look {
+        match self {
+            Clip::Video { path, .. } => thumbs.look_for(path),
+            Clip::Sequence { first, .. } => thumbs.look_for(&self.frame_path(*first).unwrap_or_default()),
+        }
+    }
+
+    /// Identifies the clip's pictures: a video rewritten on disk, or shown
+    /// through another look, is a new clip.
+    fn key(&self, look: Look) -> String {
         match self {
             Clip::Video { path, .. } => {
                 let stamp = crate::meta::stat(path).map(|(s, m)| format!("{s}:{m}")).unwrap_or_default();
-                format!("v|{}|{stamp}", path.display())
+                format!("v|{}|{stamp}|{}", path.display(), look.tag())
             }
             Clip::Sequence { dir, prefix, padding, ext, .. } => {
-                format!("s|{}|{prefix}|{padding}|{ext}", dir.display())
+                format!("s|{}|{prefix}|{padding}|{ext}|{}", dir.display(), look.tag())
             }
         }
     }
@@ -122,6 +131,9 @@ struct Open {
     session: u64,
     clip: Arc<Clip>,
     key: String,
+    /// What its frames are made through, fixed when it opened: a colour
+    /// space set meanwhile is for the next open, not frames filed here.
+    look: Look,
     head: u64,
     /// 1 forward, -1 backward.
     dir: i64,
@@ -323,7 +335,8 @@ impl Player {
     /// filling at once.
     pub fn open(&self, clip: Clip, head: u64, limit: usize) -> Opened {
         let (first, last) = clip.range();
-        let key = clip.key();
+        let look = clip.look(&self.inner.thumbs);
+        let key = clip.key(look);
         let mut st = self.inner.lock();
         let session = st.next_session;
         st.next_session += 1;
@@ -334,6 +347,7 @@ impl Player {
             session,
             clip: Arc::new(clip),
             key,
+            look,
             head: head.clamp(first, last),
             dir: 1,
             urgent: None,
@@ -473,7 +487,7 @@ fn spawn(name: String, f: impl FnOnce() + Send + 'static) -> std::thread::JoinHa
 
 fn sequence_worker(inner: &Inner) {
     loop {
-        let (clip, key, f) = {
+        let (clip, key, look, f) = {
             let mut st = inner.lock();
             loop {
                 if st.stop {
@@ -482,11 +496,11 @@ fn sequence_worker(inner: &Inner) {
                 let job = match st.open.as_ref() {
                     Some(o) if matches!(*o.clip, Clip::Sequence { .. }) && st.running < o.limit => st
                         .wanted(inner.cap, |f| o.claimed.contains(&f))
-                        .map(|f| (o.clip.clone(), o.key.clone(), f)),
+                        .map(|f| (o.clip.clone(), o.key.clone(), o.look, f)),
                     _ => None,
                 };
                 if let Some(job) = job {
-                    st.open.as_mut().expect("open").claimed.insert(job.2);
+                    st.open.as_mut().expect("open").claimed.insert(job.3);
                     st.running += 1;
                     break job;
                 }
@@ -495,7 +509,7 @@ fn sequence_worker(inner: &Inner) {
         };
         let path = clip.frame_path(f).expect("a sequence");
         let slot = match path.try_exists() {
-            Ok(true) => match inner.thumbs.frame_bytes(&path, ThumbSize::Large, None) {
+            Ok(true) => match inner.thumbs.frame_bytes_in(&path, ThumbSize::Large, None, look) {
                 Ok(b) => Slot::Ready(Arc::new(b)),
                 Err(e) => Slot::Missing(e.into()),
             },
@@ -529,6 +543,7 @@ impl Decoder {
         path: &PathBuf,
         fps: f64,
         key: &str,
+        look: Look,
         from: u64,
     ) -> Result<Decoder, String> {
         let mut cmd = thumbs.tools.ffmpeg()?;
@@ -537,10 +552,19 @@ impl Decoder {
         }
         // JPEG decoders assume BT.601 full range: convert to it here, or
         // HD video's colours shift.
-        let vf = format!(
-            "scale=w='min({PX},iw)':h='min({PX},ih)':force_original_aspect_ratio=decrease:flags=area\
-             :out_color_matrix=bt601:out_range=full,format=yuvj444p"
+        let scale = format!(
+            "scale=w='min({PX},iw)':h='min({PX},ih)':force_original_aspect_ratio=decrease:flags=area"
         );
+        let to_jpeg = "out_color_matrix=bt601:out_range=full,format=yuvj444p";
+        let vf = match look.forced {
+            // A colour space set for it: through the view on the way (into
+            // 16 bits exactly, as `thumbs` does).
+            Some(s) => {
+                let cube = thumbs.cube(look.view, s)?;
+                format!("{scale}+accurate_rnd{},scale={to_jpeg}", crate::thumbs::lut3d(&mut cmd, &cube)?)
+            }
+            None => format!("{scale}:{to_jpeg}"),
+        };
         cmd.arg("-i").arg(path);
         cmd.args(["-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf", &vf]);
         cmd.args(["-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "-"]);
@@ -657,7 +681,7 @@ fn video_worker(inner: &Inner) {
                     Some(o) => match &*o.clip {
                         Clip::Video { path, fps, .. } => st
                             .wanted(inner.cap, |_| false)
-                            .map(|w| (path.clone(), *fps, o.key.clone(), o.dir, o.clip.range(), w)),
+                            .map(|w| (path.clone(), *fps, o.key.clone(), o.look, o.dir, o.clip.range(), w)),
                         Clip::Sequence { .. } => None,
                     },
                     None => None,
@@ -674,14 +698,14 @@ fn video_worker(inner: &Inner) {
                 st = inner.wait(st);
             }
         };
-        let (path, fps, key, dir, (first, _), w) = plan;
+        let (path, fps, key, look, dir, (first, _), w) = plan;
         let reuse = (REUSE_SECS * fps).max(24.0) as u64;
         let near = dec.as_ref().is_some_and(|d| d.key == key && d.next <= w && w - d.next <= reuse);
         if !near {
             // Backwards, start a chunk behind and read up to it.
             let from = if dir < 0 { w.saturating_sub((BACK_CHUNK_SECS * fps) as u64).max(first) } else { w };
             dec = None;
-            match Decoder::start(&inner.thumbs, &path, fps, &key, from) {
+            match Decoder::start(&inner.thumbs, &path, fps, &key, look, from) {
                 Ok(d) => dec = Some(d),
                 Err(e) => {
                     let mut st = inner.lock();
@@ -794,6 +818,7 @@ mod tests {
             session: 1,
             clip,
             key: String::new(),
+            look: Look::default(),
             head: 18,
             dir: 1,
             urgent: None,
@@ -906,6 +931,33 @@ mod tests {
     }
 
     #[test]
+    fn a_video_with_a_colour_space_set_plays_through_the_view() {
+        let (dir, t) = rig("video-look");
+        let Some(path) = counting_video(&dir, &t.tools) else {
+            eprintln!("no ffmpeg with libx264: skipped");
+            return;
+        };
+        let clip = Clip::Video { path: path.clone(), fps: 24.0, frames: 72 };
+        let p = Player::start(t.clone(), 1 << 30, 1);
+        let wait = Duration::from_secs(30);
+        let o = p.open(clip.clone(), 40, 1);
+        let plain = luma(&p.frame(o.session, 40, false, wait).unwrap());
+        t.set_colour(&path, Some(crate::color::Space::LogC3)).unwrap();
+        // Opened again: a new clip, not the frames already in RAM.
+        let o = p.open(clip, 40, 1);
+        let got = luma(&p.frame(o.session, 40, false, wait).unwrap());
+        let want = crate::color::Transform::new(crate::color::Space::LogC3, t.look.view)
+            .apply([f32::from(plain) / 255.0; 3])[0];
+        assert!(got.abs_diff(want) <= 4, "{got} vs {want} (as stored {plain})");
+        // The still path agrees.
+        let still = luma(&t.frame_bytes(&path, ThumbSize::Large, Some(seek_time(40, 24.0))).unwrap());
+        assert!(still.abs_diff(got) <= 3, "{still} vs {got}");
+        p.stop();
+        drop(p);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn the_budget_keeps_the_frames_nearest_the_head() {
         let (dir, t) = rig("budget");
         for f in 0..20 {
@@ -931,6 +983,7 @@ mod tests {
             session: 99,
             clip: Arc::new(clip),
             key: "k".into(),
+            look: Look::default(),
             head: 8,
             dir: 1,
             urgent: None,
