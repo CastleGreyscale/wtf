@@ -5,6 +5,7 @@
 //! the Channel it passed in, followed by the metadata and thumbnails the UI
 //! asks for while it's open. All state and work live in wtf-core.
 
+mod audio;
 mod dragout;
 mod dto;
 
@@ -34,6 +35,8 @@ struct App {
     ops: Arc<Ops>,
     sink: Sink,
     start_dir: PathBuf,
+    /// The large view's sound.
+    audio: Arc<audio::Audio>,
 }
 
 #[tauri::command]
@@ -302,6 +305,35 @@ async fn drag_out(
     dragout::start(window, paths, icon).await
 }
 
+/// Play `target`'s sound (a video's first audio stream, or an audio file)
+/// from `at` seconds, instead of any other; the large view times its
+/// pictures by `audio_clock`.
+#[tauri::command]
+async fn audio_play(target: TargetDto, at: f64, app: State<'_, App>) -> Result<(), String> {
+    let Target::Path(path) = Target::from(target) else { return Err("a sequence has no sound".into()) };
+    let at = if at.is_finite() { at } else { 0.0 };
+    // Starting waits on the device and ffmpeg: off the IPC thread.
+    let audio = app.audio.clone();
+    blocking(move || audio.play(path, at)).await
+}
+
+#[tauri::command]
+fn audio_stop(app: State<'_, App>) {
+    app.audio.stop();
+}
+
+/// Seconds into the file the sound has reached; null when none plays.
+#[tauri::command]
+fn audio_clock(app: State<'_, App>) -> Option<f64> {
+    app.audio.clock()
+}
+
+/// Volume 0..1, and mute.
+#[tauri::command]
+fn audio_volume(volume: f32, muted: bool, app: State<'_, App>) {
+    app.audio.set_volume(volume, muted);
+}
+
 /// The input colour spaces the viewer's picker offers.
 #[tauri::command]
 fn colour_spaces() -> Vec<dto::SpaceDto> {
@@ -523,7 +555,13 @@ fn main() {
             })));
             Ok(())
         })
-        .manage(App { core, ops: Arc::default(), sink, start_dir: start_dir_from_args() })
+        .manage(App {
+            audio: Arc::new(audio::Audio::start(core.thumbnailer().tools.clone())),
+            core,
+            ops: Arc::default(),
+            sink,
+            start_dir: start_dir_from_args(),
+        })
         .invoke_handler(tauri::generate_handler![
             start_dir,
             places,
@@ -535,6 +573,10 @@ fn main() {
             drag_out,
             colour_spaces,
             colour_set,
+            audio_play,
+            audio_stop,
+            audio_clock,
+            audio_volume,
             play_open,
             play_steer,
             play_cached,

@@ -150,6 +150,13 @@ export function targetOf(item) {
 export const dragOut = (items) =>
   call('drag_out', { targets: items.map(targetOf), thumb: items.find((i) => i.thumb)?.thumb ?? null });
 
+/** Play an item's sound (a video's, or an audio file) from `at` seconds; resolves once it's started. */
+export const audioPlay = (item, at) => call('audio_play', { target: targetOf(item), at });
+export const audioStop = () => call('audio_stop');
+/** Seconds into the file the sound has reached, or null when none plays. */
+export const audioClock = () => call('audio_clock');
+export const audioVolume = (volume, muted) => call('audio_volume', { volume, muted });
+
 /** The input colour spaces: [{ name, label, group }], fetched once. */
 let spaces = null;
 export const colourSpaces = () => (spaces ??= call('colour_spaces').catch((e) => { spaces = null; throw e; }));

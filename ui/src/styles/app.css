@@ -723,6 +723,40 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-viewer-colour select option, .wtf-viewer-colour select optgroup { background: var(--input-bg); color: var(--color-text); }
 /* A space set by hand: not what the file says, so it stands out. */
 .wtf-viewer-colour select.set { border-color: var(--color-accent-strong); color: var(--color-accent); }
+/* An audio file's playhead, over its waveform. */
+.wtf-viewer-playhead {
+  position: absolute;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--color-accent);
+  pointer-events: none;
+}
+.wtf-viewer-volume { display: flex; align-items: center; gap: var(--spacing-xs); }
+.wtf-viewer-volume .wtf-icon-btn { width: 22px; height: 22px; }
+.wtf-viewer-volume input[type='range'] {
+  /* Drawn here: WebKitGTK's native slider ignores the theme. */
+  appearance: none;
+  -webkit-appearance: none;
+  width: 72px;
+  height: 4px;
+  background: var(--input-border);
+  border-radius: 2px;
+  cursor: pointer;
+}
+.wtf-viewer-volume input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--color-text);
+}
+.wtf-viewer-volume input[type='range']::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border: none;
+  border-radius: 50%;
+  background: var(--color-text);
+}
 .wtf-viewer-tag {
   padding: 0 var(--spacing-xs);
   border: 1px solid var(--color-accent-strong);

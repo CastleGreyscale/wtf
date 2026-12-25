@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { TriangleAlert, X } from 'lucide-react';
+import { TriangleAlert, Volume2, VolumeX, X } from 'lucide-react';
 import * as api from '../api.js';
 import ItemIcon from './ItemIcon.jsx';
 import { thousands } from '../format.js';
@@ -14,6 +14,10 @@ import { playable } from '../scrub.js';
 // says what the item's pixels are (a camera log, ACEScg...), which puts
 // even a video or a JPEG through the colour view; `onColour` hears of a
 // change, so the grid's pictures are made again too.
+//
+// Sound (a video's, or an audio file's, whose picture is its waveform)
+// plays at 1x forward only, natively from the core (`audio_*`); then the
+// pictures follow the sound's clock rather than the wall's.
 
 const LARGE_PX = 2560;
 const MAX_SCALE = 32;
@@ -27,6 +31,22 @@ const KEEP = 16;
 const MAX_SPEED = 8;
 /** How often the core hears where the head is while playing. */
 const STEER_MS = 250;
+/** An audio file's timeline counts hundredths of a second. */
+const AUDIO_FPS = 100;
+/** How often the sound's clock is read while it plays. */
+const CLOCK_MS = 50;
+/** How long the pictures wait for the sound to start before going without it. */
+const SOUND_WAIT_MS = 600;
+const VOLUME_KEY = 'wtf.volume';
+
+/** { volume, muted } as last set, kept between runs. */
+function savedVolume() {
+  try {
+    const v = JSON.parse(localStorage.getItem(VOLUME_KEY));
+    if (v && typeof v.volume === 'number') return { volume: Math.min(1, Math.max(0, v.volume)), muted: !!v.muted };
+  } catch { /* none saved */ }
+  return { volume: 0.8, muted: false };
+}
 
 const message = (e) => (typeof e === 'string' ? e : e?.message ?? String(e));
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -41,12 +61,18 @@ function thumbFrame(item) {
 
 
 /**
- * What can be stepped: { first, last, gaps, start, fps }, or null for a
- * still. A sequence knows its range from the listing; a video once its
+ * What can be stepped: { first, last, gaps, start, fps, step }, or null for
+ * a still. A sequence knows its range from the listing; a video once its
  * session is open (from its metadata), counting from 0 and starting 10% in
- * as its thumbnail does.
+ * as its thumbnail does; an audio file from its metadata's duration, in
+ * hundredths of a second, an arrow stepping a second.
  */
-function timeline(item, session) {
+function timeline(item, session, meta) {
+  if (item.media === 'audio') {
+    const d = meta?.video?.duration;
+    if (!item.thumb || !d) return null;
+    return { first: 0, last: Math.max(0, Math.ceil(d * AUDIO_FPS) - 1), gaps: [], start: 0, fps: AUDIO_FPS, step: AUDIO_FPS };
+  }
   if (!playable(item)) return null;
   if (item.seq) {
     const s = item.seq;
@@ -151,11 +177,14 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   const [spaces, setSpaces] = useState([]);
   const [colour, setColour] = useState(undefined); // set here; undefined: as the metadata says
   const [look, setLook] = useState(0); // bumped when it changes: every picture is made again
+  const [vol, setVol] = useState(savedVolume);
   const dir = useRef(1); // the way frames were last stepped or played
   const panning = useRef(null);
   const frames = useRef(new Map()); // frame → Promise<{ url, release }>, oldest first
 
-  const tl = timeline(item, session);
+  const tl = timeline(item, session, meta);
+  const audioOnly = item.media === 'audio';
+  const hasSound = audioOnly || !!meta?.video?.audio;
   const frame = tl ? clamp(pos ?? tl.start, tl.first, tl.last) : null;
   const frameRef = useRef(frame);
   frameRef.current = frame;
@@ -176,7 +205,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   // Not while playing: the RAM frames are what plays.
   const largeShare = meta?.dims ? Math.min(1, LARGE_PX / Math.max(W, H)) : 1;
   const maybeScaled = !meta?.dims && !!natural && Math.max(...natural) >= LARGE_PX;
-  const wantFull = !!item.thumb && !playing && (largeShare < 1 || maybeScaled) && t.s > largeShare + 1e-3;
+  const wantFull = !!item.thumb && !playing && !audioOnly && (largeShare < 1 || maybeScaled) && t.s > largeShare + 1e-3;
 
   useLayoutEffect(() => {
     const el = stage.current;
@@ -191,6 +220,11 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   useEffect(() => {
     api.colourSpaces().then(setSpaces, () => {});
   }, []);
+
+  useEffect(() => {
+    api.audioVolume(vol.volume, vol.muted).catch(() => {});
+    try { localStorage.setItem(VOLUME_KEY, JSON.stringify(vol)); } catch { /* not kept */ }
+  }, [vol]);
 
   // A video or sequence: open its playback session, so its frames start
   // filling RAM from the default frame (or where the head is, when the
@@ -319,26 +353,83 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
 
   // Playing: show the frame the clock says, dropping frames when they
   // arrive late, looping at either end; the core hears where the head is.
+  // With sound (1x forward), the clock is the sound's: the pictures wait
+  // for it to start, and follow it while it advances (past its end, the
+  // wall's clock carries on from where it got).
   useEffect(() => {
-    if (!playing || !live || !tl) return undefined;
+    if (!playing || !tl || (!live && !audioOnly)) return undefined;
     const { first, last, fps } = tl;
     const span = last - first + 1;
     const wrap = (f) => first + ((((f - first) % span) + span) % span);
-    const f0 = frameRef.current;
     const t0 = performance.now();
     dir.current = playing.dir;
-    api.playSteer(session.session, playing.dir, f0).catch(() => {});
+    if (live) api.playSteer(live.session, playing.dir, frameRef.current).catch(() => {});
     let raf = 0;
     let stopped = false;
     let busy = false;
-    let at = f0;
+    let at = frameRef.current;
     let count = 0;
     let since = t0;
     let steered = t0;
+    // Where the clock runs from: frame `f` at time `t`. With sound, moved
+    // to each new reading of it.
+    let anchor = { f: frameRef.current, t: t0 };
+    let sound = hasSound && playing.dir > 0 && playing.speed === 1;
+    let heard = null; // the last reading: seconds into the file
+    let waiting = sound; // for the sound's first samples
+    let reading = false;
+    let read = t0;
+    let gen = 0;
+    const startSound = (f, now) => {
+      const mine = ++gen;
+      anchor = { f, t: now };
+      heard = null;
+      waiting = true;
+      // Both timelines count from the file's start: frame f is at f / fps.
+      api.audioPlay(item, f / fps).catch((e) => {
+        if (mine !== gen) return;
+        console.warn('sound', e);
+        sound = false;
+        waiting = false;
+        anchor = { f, t: performance.now() };
+      });
+    };
+    if (sound) startSound(anchor.f, t0);
     const tick = (now) => {
       if (stopped) return;
-      const target = wrap(f0 + playing.dir * Math.floor(((now - t0) / 1000) * fps * playing.speed));
-      if (!busy && target !== at) {
+      if (sound && !reading && now - read >= CLOCK_MS) {
+        reading = true;
+        read = now;
+        const mine = gen;
+        api.audioClock().then((s) => {
+          if (stopped || mine !== gen || s == null) return;
+          // Advancing: the sound is playing, so the pictures go by it.
+          if (heard != null && s > heard + 1e-4) {
+            anchor = { f: s * fps, t: performance.now() };
+            waiting = false;
+          }
+          heard = s;
+        }, () => {}).finally(() => { reading = false; });
+      }
+      if (waiting && now - anchor.t > SOUND_WAIT_MS) {
+        waiting = false; // it's not coming: go on without it
+        anchor = { f: anchor.f, t: now };
+      }
+      let raw = Math.floor(waiting
+        ? anchor.f
+        : anchor.f + playing.dir * ((now - anchor.t) / 1000) * fps * playing.speed);
+      if (sound && raw > last) {
+        // The end: round again, the sound from the start too.
+        startSound(first, now);
+        raw = first;
+      }
+      const target = wrap(raw);
+      if (audioOnly) {
+        if (target !== at) {
+          at = target;
+          setPos(target);
+        }
+      } else if (!busy && target !== at) {
         busy = true;
         for (let i = 1; i <= AHEAD_PLAYING; i++) getFrame(wrap(target + playing.dir * i), true).catch(() => {});
         getFrame(target).then(
@@ -355,11 +446,11 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
           if (!stopped) setPos(target);
         });
       }
-      if (now - steered >= STEER_MS) {
+      if (live && now - steered >= STEER_MS) {
         steered = now;
-        api.playSteer(session.session, playing.dir, at).catch(() => {});
+        api.playSteer(live.session, playing.dir, at).catch(() => {});
       }
-      if (now - since >= 1000) {
+      if (!audioOnly && now - since >= 1000) {
         setRate((count * 1000) / (now - since));
         count = 0;
         since = now;
@@ -371,9 +462,10 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
       stopped = true;
       cancelAnimationFrame(raf);
       setRate(null);
+      if (sound) api.audioStop().catch(() => {});
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, session]);
+  }, [playing, session, audioOnly && !!tl]);
 
   /** The head moves by hand: playback stops, and the core fills from there, the new way. */
   const moveTo = useCallback((f, way) => {
@@ -389,7 +481,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
       onStep(by > 0 ? 1 : -1);
       return;
     }
-    moveTo(clamp(frame + by, tl.first, tl.last), by > 0 ? 1 : -1);
+    moveTo(clamp(frame + by * (tl.step ?? 1), tl.first, tl.last), by > 0 ? 1 : -1);
   }, [tl, frame, onStep, moveTo]);
 
   const zoomTo = useCallback((s, cx = box.w / 2, cy = box.h / 2) => {
@@ -403,7 +495,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   }, [box, fit.s, t.s, t.x, t.y]);
 
   useEffect(() => {
-    const canPlay = !!live && !!tl;
+    const canPlay = (!!live || audioOnly) && !!tl;
     // L / J: play that way; again, faster. K: play or pause.
     const faster = (way) => setPlaying((p) => (p && p.dir === way
       ? { dir: way, speed: Math.min(p.speed * 2, MAX_SPEED) }
@@ -422,6 +514,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
       else if (k === 'k' && canPlay) setPlaying((p) => (p ? null : { dir: 1, speed: 1 }));
       else if (k === 'l' && canPlay) faster(1);
       else if (k === 'j' && canPlay) faster(-1);
+      else if (k === 'm' && hasSound) setVol((v) => ({ ...v, muted: !v.muted }));
       else if (k === '1') zoomTo(1);
       else if (k === '0' || k === 'f') setZoom(null);
       else if (k === '+' || k === '=') zoomTo(t.s * 2);
@@ -434,7 +527,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose, onStep, step, moveTo, tl, live, zoomTo, t.s]);
+  }, [onClose, onStep, step, moveTo, tl, live, audioOnly, hasSound, zoomTo, t.s]);
 
   // Wheel zoom, around the pointer. Not React's onWheel: that's passive,
   // and the webview would scroll or zoom itself.
@@ -466,15 +559,17 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   const zoomText = `${zoom ? '' : 'Fit · '}${Math.round(t.s * 100)}%`;
   let frameText = null;
   if (tl && item.seq) frameText = `${frame} of ${tl.first}–${tl.last}`;
+  else if (tl && audioOnly) frameText = `${timecode(frame, tl.fps)} of ${timecode(tl.last + 1, tl.fps)}`;
   else if (tl) frameText = `${thousands(frame)} of 0–${thousands(tl.last)} · ${timecode(frame, tl.fps)}`;
   let playText = null;
   if (playing) {
     playText = `${playing.dir > 0 ? '▶' : '◀'} ${playing.speed}×`;
-    if (rate != null) playText += ` · ${rate.toFixed(1)} of ${(tl.fps * playing.speed).toFixed(playing.speed === 1 && Number.isInteger(tl.fps) ? 0 : 1)} fps`;
+    if (rate != null && !audioOnly) playText += ` · ${rate.toFixed(1)} of ${(tl.fps * playing.speed).toFixed(playing.speed === 1 && Number.isInteger(tl.fps) ? 0 : 1)} fps`;
   }
   const keys = [
-    tl ? '← → frame' : null,
-    tl && session ? 'K play · J L back/fwd' : null,
+    tl ? (audioOnly ? '← → 1 s' : '← → frame') : null,
+    tl && (session || audioOnly) ? 'K play · J L back/fwd' : null,
+    hasSound ? 'M mute' : null,
     '↑ ↓ item',
     url ? '1 100% · 0 fit' : null,
     'Space close',
@@ -525,6 +620,12 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
             {!item.thumb && item.kind !== 'dir' && <span className="dim">No preview for this type</span>}
           </div>
         )}
+        {audioOnly && tl && url && (
+          <div
+            className="wtf-viewer-playhead"
+            style={{ left: t.x + ((frame - tl.first) / (tl.last - tl.first + 1)) * W * t.s, top: t.y, height: H * t.s }}
+          />
+        )}
         {err && (
           <div className="wtf-viewer-note">
             <TriangleAlert size={16} strokeWidth={1.8} aria-hidden="true" />
@@ -540,11 +641,37 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
         <span className="wtf-viewer-name" title={item.path}>{item.name}</span>
         {frameText && <span className="mono">{frameText}</span>}
         {playText && <span className="mono wtf-viewer-play">{playText}</span>}
-        {dims && <span className="mono dim">{`${dims[0]} × ${dims[1]}`}</span>}
+        {dims && !audioOnly && <span className="mono dim">{`${dims[0]} × ${dims[1]}`}</span>}
         {url && <span className="mono">{zoomText}</span>}
         {loading && <span className="wtf-spinner" aria-label={wantFull ? 'Loading full resolution' : 'Loading'} />}
         {!loading && current?.full && <span className="wtf-viewer-tag" title="Every pixel of the file">Full</span>}
-        {item.thumb && spaces.length > 0 && (
+        {hasSound && (
+          <span className="wtf-viewer-volume">
+            <button
+              type="button"
+              className="wtf-icon-btn"
+              title={vol.muted ? 'Unmute (M)' : 'Mute (M)'}
+              aria-pressed={vol.muted}
+              onClick={() => setVol((v) => ({ ...v, muted: !v.muted }))}
+            >
+              {vol.muted || vol.volume === 0
+                ? <VolumeX size={14} strokeWidth={1.8} aria-hidden="true" />
+                : <Volume2 size={14} strokeWidth={1.8} aria-hidden="true" />}
+            </button>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              value={vol.muted ? 0 : vol.volume}
+              aria-label="Volume"
+              title={`Volume ${Math.round(vol.volume * 100)}%`}
+              onChange={(e) => setVol({ volume: Number(e.target.value), muted: false })}
+              onPointerUp={(e) => e.currentTarget.blur()}
+            />
+          </span>
+        )}
+        {item.thumb && !audioOnly && spaces.length > 0 && (
           <label className="wtf-viewer-colour" title="What this item's pixels are, for showing it through the colour view">
             <span className="dim">Input</span>
             <select
