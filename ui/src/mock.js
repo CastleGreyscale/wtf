@@ -99,6 +99,13 @@ export async function call(cmd, args) {
     case 'inspect': return inspect(args.req, args.slot, args.path, args.preview);
     case 'view_frame': return viewFrame(args);
     case 'scrub_frame': return scrubFrame(args);
+    case 'colour_spaces': return SPACES;
+    case 'colour_set': {
+      const key = colourKey(args.target);
+      if (args.space) colours.set(key, args.space);
+      else colours.delete(key);
+      return undefined;
+    }
     case 'drag_out': console.info('mock drag_out', JSON.stringify(args.targets.map((t) => t.path))); return undefined;
     case 'play_open': return playOpen(args);
     case 'play_steer': return undefined;
@@ -176,10 +183,32 @@ export async function openDir(path, onEvent) {
 // A stand-in "frame": sky, ground and the file's name, hued by its name.
 // `label` replaces the frame number in the corner; `fine` adds a hairline
 // grid, so the viewer's 100% visibly holds more than its fitted view.
+// ── Input colour spaces set by hand ─────────────────────────────────────
+// By file, or a sequence's `dir/prefix####.ext`, as the core keeps them.
+// A picture with one set shows shifted in hue, so a change is visible.
+
+const SPACES = [
+  ['lin-rec709', 'Linear Rec.709', 'Scene-linear'], ['acescg', 'ACEScg', 'Scene-linear'],
+  ['aces2065-1', 'ACES2065-1', 'Scene-linear'], ['lin-rec2020', 'Linear Rec.2020', 'Scene-linear'],
+  ['lin-p3d65', 'Linear P3-D65', 'Scene-linear'], ['srgb', 'sRGB', 'Encoded'],
+  ['camera-rec709', 'Camera Rec.709', 'Encoded'], ['acescct', 'ACEScct', 'Encoded'],
+  ['apple-log', 'Apple Log', 'Camera log'], ['arri-logc3', 'ARRI LogC3 (EI800)', 'Camera log'],
+  ['arri-logc4', 'ARRI LogC4', 'Camera log'], ['bmdfilm-gen5', 'BMDFilm WideGamut Gen5', 'Camera log'],
+  ['slog3-sgamut3', 'Sony S-Log3 S-Gamut3', 'Camera log'],
+].map(([name, label, group]) => ({ name, label, group }));
+const colours = new Map();
+const colourKey = (t) => (t.seq ? `${t.seq.dir}/${t.seq.prefix}${'#'.repeat(t.seq.padding)}.${t.seq.ext}` : t.path);
+function colourFor(path) {
+  if (colours.has(path)) return colours.get(path);
+  const m = path.match(/^(.*?)(\d+)\.([A-Za-z0-9]+)$/);
+  return m ? colours.get(`${m[1]}${'#'.repeat(m[2].length)}.${m[3]}`) ?? null : null;
+}
+
 function picture(source, w, h, label = null, fine = false) {
   const name = source.split('/').pop();
   let hue = 0;
   for (const c of name.replace(/\d+/g, '')) hue = (hue * 31 + c.charCodeAt(0)) % 360;
+  if (colourFor(source)) hue = (hue + 150) % 360;
   const frame = label ?? ((name.match(/(\d+)\.\w+$/) || [])[1] || '');
   const grid = fine
     ? `<pattern id="g" width="2" height="2" patternUnits="userSpaceOnUse"><path d="M2 0H0V2" fill="none" stroke="#fff" stroke-width=".04" opacity=".5"/></pattern><rect width="160" height="90" fill="url(#g)"/>`
@@ -267,6 +296,15 @@ export function inspect(r, slot, path, preview) {
   if (r !== current.req) return;
   const ext = path.split('.').pop();
   const m = (META[ext] || (() => ({ heading: '', facts: [], size: 18_204 })))();
+  const colour = colourFor(path);
+  m.colourAuto = ext === 'exr' ? 'ACES2065-1' : 'As stored';
+  m.colour = colour;
+  if (colour) {
+    const set = `${SPACES.find((x) => x.name === colour)?.label ?? colour} (set by hand)`;
+    const f = m.facts.find((x) => x.k === 'Colour space');
+    if (f) f.v = set;
+    else m.facts.push({ k: 'Colour space', v: set }, { k: 'View', v: 'ACES 1.0 SDR' });
+  }
   current.timers.inspect.forEach(clearTimeout);
   current.timers.inspect = [];
   later('inspect', 30, () => current.onEvent({

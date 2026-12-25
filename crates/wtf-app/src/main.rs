@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use tauri::ipc::Channel;
 use tauri::{Emitter, Manager, State};
+use wtf_core::color;
 use wtf_core::launch::{self, Opening};
 use wtf_core::project::{self, Project};
 use wtf_core::pull::{Puller, Request};
@@ -301,6 +302,25 @@ async fn drag_out(
     dragout::start(window, paths, icon).await
 }
 
+/// The input colour spaces the viewer's picker offers.
+#[tauri::command]
+fn colour_spaces() -> Vec<dto::SpaceDto> {
+    dto::spaces()
+}
+
+/// Say what `target`'s pixels are (`Space::name`; None: what it says
+/// itself). Its pictures are made again through it from then on; the UI
+/// lists the folder again to pick them up.
+#[tauri::command]
+async fn colour_set(target: TargetDto, space: Option<String>, app: State<'_, App>) -> Result<(), String> {
+    let space = match space {
+        Some(n) => Some(color::Space::from_name(&n).ok_or_else(|| format!("no colour space called {n}"))?),
+        None => None,
+    };
+    let thumbs = app.core.thumbnailer();
+    blocking(move || thumbs.set_colour(&Target::from(target).colour_key(), space)).await
+}
+
 /// The apps an item can be opened in: configured ones, then the desktop's.
 #[tauri::command]
 async fn open_with_list(target: TargetDto) -> Result<Vec<ChoiceDto>, String> {
@@ -513,6 +533,8 @@ fn main() {
             view_frame,
             scrub_frame,
             drag_out,
+            colour_spaces,
+            colour_set,
             play_open,
             play_steer,
             play_cached,

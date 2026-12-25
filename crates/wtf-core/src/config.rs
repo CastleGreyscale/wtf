@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(t.server.thumb_map["Z:\\assets"], "/mnt/raid/assets");
         assert_eq!(d.color.look(), Look::default());
         let c = Config::parse("[color]\nview = \"untonemapped\"\nuntagged = \"ACEScg\"\n").unwrap();
-        assert_eq!(c.color.look(), Look { view: View::Untonemapped, untagged: Space::AcesCg });
+        assert_eq!(c.color.look(), Look { view: View::Untonemapped, untagged: Space::AcesCg, forced: None });
         let bad = Config::parse("[color]\nview = \"filmic\"\n").unwrap();
         assert_eq!(bad.color.look().view, View::Aces10Sdr, "an unknown name keeps the default");
     }

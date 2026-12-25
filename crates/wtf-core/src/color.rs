@@ -28,74 +28,40 @@ use crate::meta::{ExrPart, primaries_name};
 mod generated;
 use generated::*;
 
-/// A picture's colour space, as WTF knows them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Space {
-    /// Linear, Rec.709 / sRGB primaries: Blender's and most renderers'
-    /// default, and what an EXR without colour information is assumed to
-    /// be unless `[color] untagged` says otherwise.
-    #[default]
-    LinRec709,
-    /// Linear AP1, the ACES working space.
-    AcesCg,
-    /// Linear AP0, ACES interchange.
-    Aces2065,
-    LinRec2020,
-    LinP3D65,
-    /// sRGB-encoded Rec.709 in a float file (FUK's `fuk/colorSpace = sRGB`).
-    SrgbEncoded,
-}
+pub use generated::Space;
 
 impl Space {
-    pub const ALL: [Space; 6] = [
-        Space::LinRec709,
-        Space::AcesCg,
-        Space::Aces2065,
-        Space::LinRec2020,
-        Space::LinP3D65,
-        Space::SrgbEncoded,
-    ];
+    /// Every space, in the picker's order (`generated.rs`).
+    pub const ALL: [Space; generated::ALL.len()] = generated::ALL;
+
+    fn def(self) -> &'static Def {
+        &DEFS[self as usize]
+    }
 
     /// As config.toml and the UI name it.
     pub fn name(self) -> &'static str {
-        match self {
-            Space::LinRec709 => "lin-rec709",
-            Space::AcesCg => "acescg",
-            Space::Aces2065 => "aces2065-1",
-            Space::LinRec2020 => "lin-rec2020",
-            Space::LinP3D65 => "lin-p3d65",
-            Space::SrgbEncoded => "srgb",
-        }
+        self.def().name
     }
 
     /// As a person reads it (OCIO's studio config names, shortened).
     pub fn label(self) -> &'static str {
-        match self {
-            Space::LinRec709 => "Linear Rec.709",
-            Space::AcesCg => "ACEScg",
-            Space::Aces2065 => "ACES2065-1",
-            Space::LinRec2020 => "Linear Rec.2020",
-            Space::LinP3D65 => "Linear P3-D65",
-            Space::SrgbEncoded => "sRGB (encoded)",
-        }
+        self.def().label
+    }
+
+    /// "Scene-linear", "Encoded" or "Camera log": the picker's headings.
+    pub fn group(self) -> &'static str {
+        self.def().group
     }
 
     pub fn from_name(name: &str) -> Option<Space> {
         Space::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(name.trim()))
     }
 
-    fn to_acescg(self) -> [[f32; 3]; 3] {
-        match self {
-            Space::LinRec709 | Space::SrgbEncoded => LIN_REC709,
-            Space::AcesCg => IDENTITY,
-            Space::Aces2065 => ACES2065_1,
-            Space::LinRec2020 => LIN_REC2020,
-            Space::LinP3D65 => LIN_P3D65,
-        }
+    /// Scene-linear already (a matrix away from ACEScg).
+    pub fn is_linear(self) -> bool {
+        self.def().curve.is_none() && self != Space::SrgbEncoded
     }
 }
-
-const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// How a scene-linear picture is shown: an OCIO view on an sRGB display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -155,23 +121,41 @@ impl View {
     }
 }
 
-/// How scene-linear pictures are shown: the view, and the space an EXR
-/// naming none is taken to be in (`[color]` in config.toml).
+/// How pictures are shown: the view, the space an EXR naming none is taken
+/// to be in (`[color]` in config.toml), and the space someone said one
+/// item is in (the viewer's input picker), which beats what its header
+/// says and makes even a video or a JPEG go through the view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Look {
     pub view: View,
     pub untagged: Space,
+    pub forced: Option<Space>,
 }
 
 impl Look {
-    /// As the cache key and thumbd's `look=` hold it: `<view>+<untagged>`.
+    /// As the cache key and thumbd's `look=` hold it:
+    /// `<view>+<untagged>`, then `+<forced>` when there is one.
     pub fn tag(self) -> String {
-        format!("{}+{}", self.view.name(), self.untagged.name())
+        let mut t = format!("{}+{}", self.view.name(), self.untagged.name());
+        if let Some(f) = self.forced {
+            t = t + "+" + f.name();
+        }
+        t
     }
 
     pub fn from_tag(tag: &str) -> Option<Look> {
-        let (v, s) = tag.split_once('+')?;
-        Some(Look { view: View::from_name(v)?, untagged: Space::from_name(s)? })
+        let mut parts = tag.split('+');
+        let view = View::from_name(parts.next()?)?;
+        let untagged = Space::from_name(parts.next()?)?;
+        let forced = match parts.next() {
+            Some(f) => Some(Space::from_name(f)?),
+            None => None,
+        };
+        parts.next().is_none().then_some(Look { view, untagged, forced })
+    }
+
+    pub fn with(self, forced: Option<Space>) -> Look {
+        Look { forced, ..self }
     }
 }
 
@@ -194,61 +178,111 @@ pub fn detect(part: &ExrPart) -> Option<Space> {
     }
 }
 
-/// A colour space name as apps write it into headers: FUK's keys, OCIO's
-/// studio config names and their usual aliases.
+/// A colour space name as apps write it into headers: OCIO's studio config
+/// names and aliases, and FUK's keys.
 fn space_from_label(label: &str) -> Option<Space> {
     let l = label.trim().to_ascii_lowercase();
-    let l = l.strip_prefix("aces - ").unwrap_or(&l);
-    Some(match l {
-        "linear"
-        | "linear rec.709"
-        | "linear rec.709 (srgb)"
-        | "lin_rec709"
-        | "lin_srgb"
-        | "scene_linear"
-        | "linear srgb" => Space::LinRec709,
-        "acescg" | "lin_ap1" | "aces cg" => Space::AcesCg,
-        "aces2065-1" | "lin_ap0" | "aces" => Space::Aces2065,
-        "linear rec.2020" | "lin_rec2020" => Space::LinRec2020,
-        "linear p3-d65" | "lin_p3d65" => Space::LinP3D65,
-        "srgb" | "srgb encoded rec.709 (srgb)" | "srgb_texture" | "srgb - texture" | "srgb_rec709" => {
-            Space::SrgbEncoded
-        }
-        _ => return None,
-    })
+    Space::ALL.into_iter().find(|s| s.name() == l || s.def().aliases.contains(&l.as_str()))
 }
 
 /// One input space through one view: built once per picture, applied to
 /// every pixel.
 pub struct Transform {
+    decode: Decode,
     m: [[f32; 3]; 3],
-    decode_srgb: bool,
     table: Option<&'static [[f32; 3]]>,
+}
+
+/// An encoded space's way back to linear.
+enum Decode {
+    None,
+    Srgb,
+    Curve(&'static [f32]),
 }
 
 impl Transform {
     pub fn new(input: Space, view: View) -> Transform {
+        let def = input.def();
         let table = view.table();
         // Un-tone-mapped goes straight to linear Rec.709: fold that in.
         let m = match table {
-            Some(_) => input.to_acescg(),
-            None => mul(ACESCG_TO_LIN_REC709, input.to_acescg()),
+            Some(_) => def.to_acescg,
+            None => mul(ACESCG_TO_LIN_REC709, def.to_acescg),
         };
-        Transform { m, decode_srgb: input == Space::SrgbEncoded, table }
+        let decode = match (input, def.curve) {
+            (Space::SrgbEncoded, _) => Decode::Srgb,
+            (_, Some(i)) => Decode::Curve(curve(i)),
+            (_, None) => Decode::None,
+        };
+        Transform { decode, m, table }
     }
 
     /// A pixel's display value (sRGB-encoded, 8-bit).
     pub fn apply(&self, rgb: [f32; 3]) -> [u8; 3] {
-        let mut c = rgb.map(|v| if v.is_finite() { v } else { 0.0 });
-        if self.decode_srgb {
-            c = c.map(srgb_decode);
-        }
-        let c = apply3(&self.m, c);
         match self.table {
-            Some(t) => tetrahedral(t, c.map(acescct)).map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8),
-            None => c.map(srgb_encode_fast),
+            Some(_) => self.display(rgb).map(|v| (v * 255.0 + 0.5) as u8),
+            // The plain curve: from its table, straight to 8 bits.
+            None => self.linear(rgb).map(srgb_encode_fast),
         }
     }
+
+    /// A pixel's display value, 0..1.
+    pub fn display(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let c = self.linear(rgb);
+        match self.table {
+            Some(t) => tetrahedral(t, c.map(acescct)).map(|v| v.clamp(0.0, 1.0)),
+            None => c.map(|v| f32::from(crate::thumbs::srgb_encode(v)) / 255.0),
+        }
+    }
+
+    /// ACEScg (linear Rec.709 for Un-tone-mapped).
+    fn linear(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let c = rgb.map(|v| if v.is_finite() { v } else { 0.0 });
+        let c = match self.decode {
+            Decode::None => c,
+            Decode::Srgb => c.map(srgb_decode),
+            Decode::Curve(t) => c.map(|v| decode_curve(t, v)),
+        };
+        apply3(&self.m, c)
+    }
+
+    /// The whole transform as an `n`^3 `.cube` (code values 0..1 in,
+    /// display values out), for ffmpeg's `lut3d` filter: how an encoded
+    /// video plays through a picked space.
+    pub fn cube(&self, n: usize) -> String {
+        use std::fmt::Write;
+        let mut out = format!("# WTF colour view\nLUT_3D_SIZE {n}\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n");
+        let at = |i: usize| i as f32 / (n - 1) as f32;
+        // .cube runs red fastest.
+        for b in 0..n {
+            for g in 0..n {
+                for r in 0..n {
+                    let [x, y, z] = self.display([at(r), at(g), at(b)]);
+                    let _ = writeln!(out, "{x:.6} {y:.6} {z:.6}");
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Curve `i` from `curves.bin`.
+fn curve(i: usize) -> &'static [f32] {
+    static ALL: OnceLock<Vec<f32>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        let bytes: &[u8] = include_bytes!("color/curves.bin");
+        bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
+    });
+    &all[i * CURVE_N..(i + 1) * CURVE_N]
+}
+
+/// A code value through a baked curve, interpolated; past either end, the
+/// last step carried on (a log curve's ends are near straight in code).
+fn decode_curve(t: &[f32], v: f32) -> f32 {
+    let step = (CURVE_HI - CURVE_LO) / (CURVE_N - 1) as f32;
+    let x = (v - CURVE_LO) / step;
+    let i = (x.floor().max(0.0) as usize).min(CURVE_N - 2);
+    t[i] + (t[i + 1] - t[i]) * (x - i as f32)
 }
 
 fn mul(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
@@ -359,6 +393,37 @@ mod tests {
     }
 
     #[test]
+    fn encoded_spaces_agree_with_ocio() {
+        assert_eq!(WANT_CODES.len(), Space::ALL.iter().filter(|s| !s.is_linear()).count());
+        for (space, want) in WANT_CODES {
+            let t = Transform::new(*space, View::Aces10Sdr);
+            for (c, w) in CODES.iter().zip(want) {
+                let got = t.apply(*c);
+                assert!(
+                    got.iter().zip(w).all(|(a, b)| a.abs_diff(*b) <= 2),
+                    "{space:?} {c:?}: {got:?} vs OCIO {w:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cube_holds_the_transform() {
+        let t = Transform::new(Space::LogC3, View::Aces10Sdr);
+        let cube = t.cube(5);
+        let rows: Vec<Vec<f32>> = cube
+            .lines()
+            .filter(|l| l.starts_with(|c: char| c.is_ascii_digit()))
+            .map(|l| l.split(' ').map(|v| v.parse().unwrap()).collect())
+            .collect();
+        assert!(cube.contains("LUT_3D_SIZE 5"));
+        assert_eq!(rows.len(), 125);
+        // Red runs fastest: row 1 is (0.25, 0, 0), row 5 is (0, 0.25, 0).
+        assert_eq!(rows[1], t.display([0.25, 0.0, 0.0]).map(|v| (v * 1e6).round() / 1e6));
+        assert_eq!(rows[5], t.display([0.0, 0.25, 0.0]).map(|v| (v * 1e6).round() / 1e6));
+    }
+
+    #[test]
     fn inputs_meet_in_acescg() {
         // Mid grey is mid grey in every linear space (same white).
         let aces = Transform::new(Space::AcesCg, View::Aces10Sdr).apply([0.18; 3]);
@@ -405,6 +470,10 @@ mod tests {
         assert_eq!(detect(&part(Some("Linear"), None)), Some(Space::LinRec709));
         assert_eq!(detect(&part(Some("ACES - ACES2065-1"), None)), Some(Space::Aces2065));
         assert_eq!(detect(&part(Some("Something custom"), Some(ap1))), Some(Space::AcesCg));
+        // OCIO's names and aliases, any case.
+        assert_eq!(detect(&part(Some("ARRI LogC3 (EI800)"), None)), Some(Space::LogC3));
+        assert_eq!(detect(&part(Some("acescct_ap1"), None)), Some(Space::AcesCct));
+        assert_eq!(detect(&part(Some("Utility - sRGB - Texture"), None)), Some(Space::SrgbEncoded));
     }
 
     #[test]
@@ -416,9 +485,14 @@ mod tests {
             assert_eq!(View::from_name(v.name()), Some(v));
         }
         assert_eq!(View::from_name("nope"), None);
-        let look = Look { view: View::Aces20Sdr, untagged: Space::AcesCg };
+        let look = Look { view: View::Aces20Sdr, untagged: Space::AcesCg, forced: None };
         assert_eq!(look.tag(), "aces-2.0-sdr+acescg");
         assert_eq!(Look::from_tag(&look.tag()), Some(look));
+        let forced = look.with(Some(Space::LogC3));
+        assert_eq!(forced.tag(), "aces-2.0-sdr+acescg+arri-logc3");
+        assert_eq!(Look::from_tag(&forced.tag()), Some(forced));
         assert_eq!(Look::from_tag("aces-2.0-sdr"), None);
+        assert_eq!(Look::from_tag("aces-2.0-sdr+acescg+nope"), None);
+        assert_eq!(Look::from_tag("aces-2.0-sdr+acescg+acescg+acescg"), None);
     }
 }

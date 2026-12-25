@@ -70,16 +70,17 @@ impl Clip {
         b - a + 1
     }
 
-    /// Identifies the clip's pictures: a video rewritten on disk is a new
-    /// clip.
-    fn key(&self) -> String {
+    /// Identifies the clip's pictures: a video rewritten on disk, or shown
+    /// through another look (a colour space set for it), is a new clip.
+    fn key(&self, thumbs: &Thumbnailer) -> String {
         match self {
             Clip::Video { path, .. } => {
                 let stamp = crate::meta::stat(path).map(|(s, m)| format!("{s}:{m}")).unwrap_or_default();
-                format!("v|{}|{stamp}", path.display())
+                format!("v|{}|{stamp}|{}", path.display(), thumbs.look_for(path).tag())
             }
-            Clip::Sequence { dir, prefix, padding, ext, .. } => {
-                format!("s|{}|{prefix}|{padding}|{ext}", dir.display())
+            Clip::Sequence { dir, prefix, padding, ext, first, .. } => {
+                let look = thumbs.look_for(&self.frame_path(*first).unwrap_or_default()).tag();
+                format!("s|{}|{prefix}|{padding}|{ext}|{look}", dir.display())
             }
         }
     }
@@ -323,7 +324,7 @@ impl Player {
     /// filling at once.
     pub fn open(&self, clip: Clip, head: u64, limit: usize) -> Opened {
         let (first, last) = clip.range();
-        let key = clip.key();
+        let key = clip.key(&self.inner.thumbs);
         let mut st = self.inner.lock();
         let session = st.next_session;
         st.next_session += 1;
@@ -537,10 +538,19 @@ impl Decoder {
         }
         // JPEG decoders assume BT.601 full range: convert to it here, or
         // HD video's colours shift.
-        let vf = format!(
-            "scale=w='min({PX},iw)':h='min({PX},ih)':force_original_aspect_ratio=decrease:flags=area\
-             :out_color_matrix=bt601:out_range=full,format=yuvj444p"
+        let scale = format!(
+            "scale=w='min({PX},iw)':h='min({PX},ih)':force_original_aspect_ratio=decrease:flags=area"
         );
+        let to_jpeg = "out_color_matrix=bt601:out_range=full,format=yuvj444p";
+        let vf = match thumbs.colour(path) {
+            // A colour space set for it: through the view on the way (into
+            // 16 bits exactly, as `thumbs` does).
+            Some(s) => {
+                let cube = thumbs.cube(thumbs.look.view, s)?;
+                format!("{scale}+accurate_rnd{},scale={to_jpeg}", crate::thumbs::lut3d(&mut cmd, &cube)?)
+            }
+            None => format!("{scale}:{to_jpeg}"),
+        };
         cmd.arg("-i").arg(path);
         cmd.args(["-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf", &vf]);
         cmd.args(["-c:v", "mjpeg", "-q:v", "2", "-f", "image2pipe", "-"]);
@@ -900,6 +910,33 @@ mod tests {
         p.steer(o.session, -1, Some(0));
         let l = luma(&p.frame(o.session, 70, true, wait).unwrap());
         assert!(near(70, l), "{l}");
+        p.stop();
+        drop(p);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_video_with_a_colour_space_set_plays_through_the_view() {
+        let (dir, t) = rig("video-look");
+        let Some(path) = counting_video(&dir, &t.tools) else {
+            eprintln!("no ffmpeg with libx264: skipped");
+            return;
+        };
+        let clip = Clip::Video { path: path.clone(), fps: 24.0, frames: 72 };
+        let p = Player::start(t.clone(), 1 << 30, 1);
+        let wait = Duration::from_secs(30);
+        let o = p.open(clip.clone(), 40, 1);
+        let plain = luma(&p.frame(o.session, 40, false, wait).unwrap());
+        t.set_colour(&path, Some(crate::color::Space::LogC3)).unwrap();
+        // Opened again: a new clip, not the frames already in RAM.
+        let o = p.open(clip, 40, 1);
+        let got = luma(&p.frame(o.session, 40, false, wait).unwrap());
+        let want = crate::color::Transform::new(crate::color::Space::LogC3, t.look.view)
+            .apply([f32::from(plain) / 255.0; 3])[0];
+        assert!(got.abs_diff(want) <= 4, "{got} vs {want} (as stored {plain})");
+        // The still path agrees.
+        let still = luma(&t.frame_bytes(&path, ThumbSize::Large, Some(seek_time(40, 24.0))).unwrap());
+        assert!(still.abs_diff(got) <= 3, "{still} vs {got}");
         p.stop();
         drop(p);
         std::fs::remove_dir_all(&dir).unwrap();

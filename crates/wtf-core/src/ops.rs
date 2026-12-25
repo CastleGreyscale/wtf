@@ -49,6 +49,16 @@ impl Target {
         }
     }
 
+    /// Where a colour space set for this is kept
+    /// (`Thumbnailer::set_colour`): the file, or the sequence's
+    /// `dir/prefix####.ext`, which every frame finds.
+    pub fn colour_key(&self) -> PathBuf {
+        match self {
+            Target::Path(p) => p.clone(),
+            Target::Sequence { dir, prefix, padding, ext } => dir.join(seq_name(prefix, *padding, ext)),
+        }
+    }
+
     /// The files this is right now: the path, or the sequence's frames,
     /// lowest first.
     pub fn files(&self) -> Result<Vec<PathBuf>, String> {

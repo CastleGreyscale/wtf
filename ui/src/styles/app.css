@@ -701,6 +701,19 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 }
 .wtf-viewer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .wtf-viewer-keys { margin-left: auto; overflow: hidden; text-overflow: ellipsis; font-size: var(--font-size-xs); }
+.wtf-viewer-colour { display: flex; align-items: center; gap: var(--spacing-xs); }
+.wtf-viewer-colour select {
+  height: 20px;
+  max-width: 220px;
+  padding: 0 var(--spacing-xs);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+}
+/* A space set by hand: not what the file says, so it stands out. */
+.wtf-viewer-colour select.set { border-color: var(--color-accent-strong); color: var(--color-accent); }
 .wtf-viewer-tag {
   padding: 0 var(--spacing-xs);
   border: 1px solid var(--color-accent-strong);

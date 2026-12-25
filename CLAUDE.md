@@ -113,7 +113,8 @@ Footage → Files to leave room for wider scope).
     target, a sequence frame or a video `at`, large|full, `ahead`),
     `scrub_frame` (hover-scrub: sample k of n, grid|preview, `ahead`;
     answers `{ file, frame }`), `drag_out` (targets + a thumb source),
-    and playback: `play_open`, `play_steer`, `play_cached`, `play_why`,
+    `colour_spaces` and `colour_set` (target, space name or null; the UI
+    then lists the folder again so every picture is remade), and playback: `play_open`, `play_steer`, `play_cached`, `play_why`,
     `play_close`, with frames served from RAM by the `wtfframe://`
     protocol (`dto::frame_response`; `http://wtfframe.localhost` on
     Windows). The UI loads frames as images, not `fetch`: wry registers
@@ -148,7 +149,10 @@ Footage → Files to leave room for wider scope).
   `ContextMenu`, `RenameField`, `Transfers` with `usePulls`, `PullDialog`,
   `Viewer`: the large view, keyed by item path, driven by the selection).
   The Viewer's keys are a window capture listener that stops what it
-  handles, so the grid and App shortcuts don't also see them.
+  handles, so the grid and App shortcuts don't also see them. Its Input
+  picker bumps a `look` counter: the play session reopens at the head
+  (only one opened for the current look is `live`), `shown` pictures
+  carry their look, and the old picture stays up until the new one lands.
   `styles/` (`variables.css` tokens, `cuss/base.css`, `app.css`). The
   current project lives in `App.jsx`, kept in `localStorage` (`wtf.project`).
 
@@ -199,11 +203,30 @@ Footage → Files to leave room for wider scope).
     and reference colours; commit its output, never edit it). `detect`:
     `fuk/colorSpace` (FUK writes what the pixels are: Linear, sRGB,
     ACEScg...), then `colorSpace`/`oiio:ColorSpace`, then chromaticities.
-    The look's tag is in the cache key of scene-linear pictures only, and
-    goes to thumbd as `look=`; thumbd echoes it in `X-WTF-Look`, and an
-    answer without the echo (an older thumbd) is made locally instead.
-    `META_VERSION` 2 (ExrPart gained `color_space`).
-  - DPX and video are shown as stored.
+    The look's tag is in the cache key of scene-linear pictures, and of
+    anything with a space set; it goes to thumbd as `look=`; thumbd echoes
+    it in `X-WTF-Look`, and an answer without the echo (an older thumbd,
+    or a 400 from a thumbd that can't read a 3-part tag) is made locally
+    instead. `META_VERSION` 2 (ExrPart gained `color_space`).
+  - Input spaces set by hand (`Look::forced`, tag
+    `<view>+<untagged>+<forced>`): `Thumbnailer::set_colour` keeps them in
+    the cache's `index.sqlite` (`colour` table) and memory, keyed by file
+    or by a sequence's `dir/prefix####.ext` (`Target::colour_key`);
+    `colour(frame)` tries the path, then its pattern. `look_for(src)` is
+    the look `frame`, `cached`, `frame_bytes` use. Display-referred routes
+    go through the view: `image` crate files in process
+    (`decode_image_through`), ffmpeg ones by `lut3d` and a 33^3 `.cube`
+    (`Transform::cube`, written once a run to `<cache>/luts/`, named
+    relative to ffmpeg's working folder so no path escaping). 33 not 65:
+    65 adds ~160 ms of ffmpeg parsing per picture. The scale before a
+    cube needs `accurate_rnd`: swscale's quick path into rgb48 is a level
+    or two low, which a log curve makes ~5. Playback (`play::Decoder`)
+    adds the same lut3d; `Clip::key` includes the look tag, so a change
+    is a new clip in the RAM cache. The bake (`tools/color/bake.py`)
+    splits each encoded space into a curve (`color/curves.bin`, 4097
+    samples over -0.125..1.125, extrapolated) and a matrix to ACEScg, and
+    checks the split against OCIO.
+  - DPX and video are shown as stored, unless a space is set.
   - Sequences are drawn from the middle frame on disk; metadata comes from
     the first frame.
 - The UI may only load images from the cache folder: that's all the asset
@@ -312,9 +335,9 @@ Footage → Files to leave room for wider scope).
   item's cached grid thumbnail, never a decode.
 - M6 OCIO (Brad): ACES 1.0 SDR by default; an EXR naming no colour
   space is Linear Rec.709; the view applies everywhere; videos stay as
-  stored. Still to come: an input colour space picker in the large view
-  for one item (ACEScg, Linear Rec.709, sRGB, camera logs like LogC3 and
-  S-Log3), videos included. AgX (Blender's view) isn't in OCIO's ACES
+  stored, unless the large view's Input picker sets a space for the item
+  (scene-linear, encoded, camera logs; videos included; kept until set
+  back to Auto). AgX (Blender's view) isn't in OCIO's ACES
   configs: check its licence before adding it (commercial use).
 - M6 hover-scrub (Brad): 20 fixed samples per clip (not every frame),
   at grid size in cells and preview size in the detail panel, made only
