@@ -16,6 +16,11 @@
 //! [server.thumb_map]           # optional: local folder → its path on the server, where the
 //! "/mnt/studio" = "/srv/studio"   # mount doesn't say (SMB, Windows drives); NFS needs none
 //!
+//! [color]                     # how EXR and HDR previews are shown (OCIO, sRGB display)
+//! view = "aces-1.0-sdr"        # or "aces-2.0-sdr", "untonemapped"
+//! untagged = "lin-rec709"      # an EXR naming no colour space: or "acescg", "aces2065-1",
+//!                              # "lin-rec2020", "lin-p3d65", "srgb"
+//!
 //! [project]
 //! markers = ["01_projects", "02_assets"]  # a folder holding all of these is a project
 //!
@@ -40,6 +45,8 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::color::{Look, Space, View};
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -48,7 +55,45 @@ pub struct Config {
     pub server: ServerConfig,
     pub project: ProjectConfig,
     pub pull: PullConfig,
+    pub color: ColorConfig,
     pub open_with: Vec<OpenWith>,
+}
+
+/// The colour view for scene-linear previews (see `color`), by name.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ColorConfig {
+    pub view: Option<String>,
+    pub untagged: Option<String>,
+}
+
+impl ColorConfig {
+    /// The view and untagged space named, the defaults for a name WTF
+    /// doesn't know (said once on stderr).
+    pub fn look(&self) -> Look {
+        let mut look = Look::default();
+        if let Some(n) = &self.view {
+            match View::from_name(n) {
+                Some(v) => look.view = v,
+                None => eprintln!(
+                    "wtf: config.toml: [color] view {n:?} isn't one of {:?}",
+                    View::ALL.map(View::name)
+                ),
+            }
+        }
+        if let Some(n) = &self.untagged {
+            match Space::from_name(n) {
+                Some(s) => look.untagged = s,
+                None => {
+                    eprintln!(
+                        "wtf: config.toml: [color] untagged {n:?} isn't one of {:?}",
+                        Space::ALL.map(Space::name)
+                    )
+                }
+            }
+        }
+        look
+    }
 }
 
 /// What makes a folder a project. A `.wtf` folder always does.
@@ -256,5 +301,10 @@ mod tests {
         .unwrap();
         assert_eq!(t.server.thumb_service, "http://wopr:8484");
         assert_eq!(t.server.thumb_map["Z:\\assets"], "/mnt/raid/assets");
+        assert_eq!(d.color.look(), Look::default());
+        let c = Config::parse("[color]\nview = \"untonemapped\"\nuntagged = \"ACEScg\"\n").unwrap();
+        assert_eq!(c.color.look(), Look { view: View::Untonemapped, untagged: Space::AcesCg });
+        let bad = Config::parse("[color]\nview = \"filmic\"\n").unwrap();
+        assert_eq!(bad.color.look().view, View::Aces10Sdr, "an unknown name keeps the default");
     }
 }

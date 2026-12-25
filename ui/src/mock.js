@@ -232,6 +232,8 @@ const META = {
       { k: 'Pixel type', v: 'half ×16, float ×1' },
       { k: 'Compression', v: 'DWAA · level 45' },
       { k: 'Primaries', v: 'ACES AP0' },
+      { k: 'Colour space', v: 'ACES2065-1' },
+      { k: 'View', v: 'ACES 1.0 SDR' },
       { k: 'Frame rate', v: '24' },
       { k: 'Timecode', v: '01:00:41:17' },
       { k: 'Software', v: 'Nuke 16.0v3' },

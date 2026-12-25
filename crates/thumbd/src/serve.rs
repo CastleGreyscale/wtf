@@ -4,7 +4,7 @@
 //! | Request | Answer |
 //! | --- | --- |
 //! | `GET /health` | JSON: version, metadata version, roots |
-//! | `GET /thumb?path=&size=grid\|preview\|large\|full&at=` | JPEG (`full`: PNG, never scaled); `at` = seconds into a video; 422 with the reason when it can't be made |
+//! | `GET /thumb?path=&size=grid\|preview\|large\|full&at=&look=` | JPEG (`full`: PNG, never scaled); `at` = seconds into a video; `look` = how EXR and HDR are shown (`<view>+<space>`, echoed in `X-WTF-Look`); 422 with the reason when it can't be made |
 //! | `GET /meta?path=&v=` | metadata JSON (`v` must match `META_VERSION`, else 409) |
 //! | `POST /enqueue` | `[{"path", "size"}]` to make in the background (not `full`); 202 |
 //!
@@ -21,6 +21,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use tiny_http::{Header, Method, Request, Response, StatusCode};
+use wtf_core::color::Look;
+use wtf_core::service::LOOK_HEADER;
 use wtf_core::thumbs::{Cache, META_VERSION, ThumbSize, Thumbnailer};
 use wtf_core::tools::Tools;
 
@@ -158,7 +160,7 @@ impl Shared {
         let q = |key: &str| query_value(query, key);
         let response = match (rq.method(), route) {
             (Method::Get, "/health") => self.health(),
-            (Method::Get, "/thumb") => self.thumb(q("path"), q("size"), q("at")),
+            (Method::Get, "/thumb") => self.thumb(q("path"), q("size"), q("at"), q("look")),
             (Method::Get, "/meta") => self.meta(q("path"), q("v")),
             (Method::Post, "/enqueue") => {
                 let mut body = String::new();
@@ -193,6 +195,7 @@ impl Shared {
         path: Option<String>,
         size: Option<String>,
         at: Option<String>,
+        look: Option<String>,
     ) -> Response<std::io::Cursor<Vec<u8>>> {
         let Some(size) = size.as_deref().map_or(Some(ThumbSize::Grid), ThumbSize::from_name) else {
             return text(400, "size is grid, preview, large or full");
@@ -202,17 +205,26 @@ impl Shared {
             Some(Ok(t)) if t.is_finite() && t >= 0.0 => Some(t),
             Some(_) => return text(400, "at is seconds into the video"),
         };
+        // How the client shows EXR and HDR (`Look::tag`); this thumbd's own
+        // default for an older client that doesn't say.
+        let look = match look.as_deref().map(Look::from_tag) {
+            None => self.thumbs.look,
+            Some(Some(l)) => l,
+            Some(None) => return text(400, "look is <view>+<space>, e.g. aces-1.0-sdr+lin-rec709"),
+        };
         let real = match allowed(&self.roots, path.as_deref().unwrap_or("")) {
             Ok(p) => p,
             Err(r) => return self.refused(r),
         };
-        let made = self.thumbs.frame(&real, size, at);
+        let made = self.thumbs.frame_in(&real, size, at, look);
         match made.and_then(|f| std::fs::read(&f).map(|b| (f, b)).map_err(|e| e.to_string())) {
             Ok((file, bytes)) => {
                 self.counts.thumbs.fetch_add(1, Ordering::Relaxed);
                 let png = file.extension().is_some_and(|e| e == "png");
                 let kind = if png { "image/png" } else { "image/jpeg" };
-                Response::from_data(bytes).with_header(header("Content-Type", kind))
+                Response::from_data(bytes)
+                    .with_header(header("Content-Type", kind))
+                    .with_header(header(LOOK_HEADER, &look.tag()))
             }
             Err(why) => {
                 self.counts.failed.fetch_add(1, Ordering::Relaxed);

@@ -218,3 +218,54 @@ fn viewer_sizes_over_http() {
     let mut r = agent.post(format!("{}/enqueue", rig.url)).send(body).unwrap();
     assert_eq!(r.body_mut().read_to_string().unwrap(), "0 queued");
 }
+
+#[test]
+fn looks_are_asked_for_and_echoed() {
+    let rig = Rig::new("look");
+    let exr = rig.root.join("plates/grey.exr");
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x808080:s=320x180", "-frames:v", "1"])
+        .args(["-pix_fmt", "gbrpf32le"])
+        .arg(&exr)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("skipped: no ffmpeg with the EXR encoder");
+        return;
+    }
+    let s = rig.client();
+    // Two looks, two different pictures, each made through the look asked.
+    let pixel = |look: &str| {
+        let Fetch::Got(jpeg) = s.frame(&exr, ThumbSize::Grid, None, Some(look)) else { panic!("no {look}") };
+        image::load_from_memory(&jpeg).unwrap().to_rgb8().get_pixel(10, 10).0[0]
+    };
+    let (aces, flat) = (pixel("aces-1.0-sdr+lin-rec709"), pixel("untonemapped+lin-rec709"));
+    assert_ne!(aces, flat, "the look reached thumbd");
+
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let path = exr.to_str().unwrap().replace('\\', "%5C").replace(':', "%3A");
+    let r = agent.get(format!("{}/thumb?path={path}&look=untonemapped%2Bacescg", rig.url)).call().unwrap();
+    assert_eq!(r.headers().get("x-wtf-look").unwrap(), "untonemapped+acescg");
+    let bad = agent.get(format!("{}/thumb?path={path}&look=filmic", rig.url)).call().unwrap();
+    assert_eq!(bad.status().as_u16(), 400);
+
+    // A thumbd from before looks answers without saying which it used: the
+    // client makes that picture itself rather than show the wrong one.
+    let old = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", old.server_addr().to_ip().unwrap());
+    let answer = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let req = old.recv().unwrap();
+            let _ = req.respond(tiny_http::Response::from_data(vec![0xFF, 0xD8, 0xFF, 0xD9]));
+        }
+    });
+    let base = rig.base.to_str().unwrap().to_owned();
+    let stale = Service::new(&ServerConfig {
+        thumb_service: url,
+        thumb_map: [(base.clone(), base)].into(),
+        ..ServerConfig::default()
+    })
+    .unwrap();
+    assert!(matches!(stale.frame(&exr, ThumbSize::Grid, None, Some("aces-1.0-sdr+lin-rec709")), Fetch::Here));
+    assert!(matches!(stale.frame(&exr, ThumbSize::Grid, None, None), Fetch::Got(_)), "no look asked: taken");
+    answer.join().unwrap();
+}
