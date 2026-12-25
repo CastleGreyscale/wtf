@@ -9,6 +9,7 @@ pub mod group;
 pub mod item;
 pub mod launch;
 pub mod meta;
+pub mod nuke;
 pub mod ops;
 pub mod paths;
 pub mod places;

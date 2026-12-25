@@ -112,7 +112,12 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     there. Tried so far (Linux): Resolve's media pool works; Blender
     takes a video, and an EXR sequence comes in as one image (set it to
     a sequence and its Offset to the first frame minus 1, or drop it into
-    the Video Sequencer); Natron doesn't take it. **Nuke is untested.**
+    the Video Sequencer); Natron doesn't take it. Nuke takes no drops
+    from Wayland apps (a file manager's neither): use Copy for Nuke.
+  - Copy for Nuke (right-click): the selection as Nuke Read nodes, to
+    paste with Ctrl+V into Nuke's Node Graph. A sequence comes with its
+    frame range, a video with 1 to its last frame, a deep EXR as a
+    DeepRead; sound, folders and scenes are left out.
   - Colour-managed previews (OCIO): EXR and HDR are shown as Resolve or Nuke
     set up for ACES shows them on an sRGB monitor, everywhere (grid, hover,
     detail panel, large view, playback). The view is "ACES 1.0 SDR" by

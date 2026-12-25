@@ -26,6 +26,8 @@ const SELECT_WAIT_MS = 4000;
 /** What to paste into an app: a sequence's `####` path, else the path. */
 const pathOf = (item) => item.seq?.patterns[0]?.full ?? item.path;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** What Nuke's Read takes: a sequence, a picture or a video. */
+const forNuke = (item) => item.kind === 'seq' || item.media === 'image' || item.media === 'video';
 /** `dir` is `root` or somewhere under it. */
 const within = (dir, root) => !!dir && !!root && dir.startsWith(root)
   && (dir.length === root.length || /[\\/]/.test(dir[root.length]) || /[\\/]$/.test(root));
@@ -304,6 +306,20 @@ export default function App() {
     copy(picked.map(pathOf).join('\n'), picked.length === 1 ? pathOf(picked[0]) : plural(picked.length, 'path'));
   };
 
+  // Nuke takes no drops from a Wayland app: its Read nodes go on the
+  // clipboard instead, for Ctrl+V in the Node Graph.
+  const copyForNuke = async () => {
+    const picked = pickedItems();
+    if (!picked.some(forNuke)) return;
+    try {
+      const r = await api.nukeReads(picked);
+      const left = r.skipped ? ` (${r.skipped} left out)` : '';
+      copy(r.text, `${plural(r.count, 'Read node')} for Nuke${left}: Ctrl+V in its Node Graph`);
+    } catch (e) {
+      toast(String(e), 7000);
+    }
+  };
+
   // ── Selection and menus ─────────────────────────────────────────────
 
   const onPick = useCallback((slot, e) => {
@@ -471,6 +487,11 @@ export default function App() {
         ? [{ label: 'Paste into folder', disabled: !clip, onClick: () => paste(item.path), ...ro }]
         : []),
       { label: many ? `Copy ${n} paths` : 'Copy path', keys: 'Ctrl+Shift+C', onClick: copyPaths },
+      {
+        label: 'Copy for Nuke',
+        onClick: copyForNuke,
+        ...(pickedItems().some(forNuke) ? {} : { disabled: true, title: "Nuke's Read takes sequences, pictures and videos" }),
+      },
       '-',
       ...pullEntries,
       '-',

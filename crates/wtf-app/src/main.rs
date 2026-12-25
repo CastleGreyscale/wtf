@@ -21,8 +21,8 @@ use wtf_core::pull::{Puller, Request};
 use wtf_core::{Config, Core, Ops, RequestId, Target, ThumbSize, paths, places};
 
 use dto::{
-    ChoiceDto, JobDto, Opened, OutcomeDto, PlaceDto, PlayDto, ProjectDto, PullJobDto, ScrubDto, TargetDto,
-    UiEvent, path_str,
+    ChoiceDto, JobDto, NukeDto, NukeItemDto, Opened, OutcomeDto, PlaceDto, PlayDto, ProjectDto, PullJobDto,
+    ScrubDto, TargetDto, UiEvent, path_str,
 };
 
 /// The listing the UI is looking at. Events for any other request are from a
@@ -305,6 +305,23 @@ async fn drag_out(
     dragout::start(window, paths, icon).await
 }
 
+/// "Copy for Nuke": `items` as Nuke Read nodes, script text to paste into
+/// its Node Graph (Nuke takes no drops from a Wayland app). What a Read
+/// doesn't take is left out and counted.
+#[tauri::command]
+async fn nuke_reads(items: Vec<NukeItemDto>, app: State<'_, App>) -> Result<NukeDto, String> {
+    let thumbs = app.core.thumbnailer();
+    blocking(move || {
+        let mut reads = Vec::new();
+        for item in &items {
+            reads.extend(item.read(|p| thumbs.meta(p))?);
+        }
+        let skipped = items.len() - reads.len();
+        Ok(NukeDto { text: wtf_core::nuke::script(&reads), count: reads.len(), skipped })
+    })
+    .await
+}
+
 /// Play `target`'s sound (a video's first audio stream, or an audio file)
 /// from `at` seconds, instead of any other; the large view times its
 /// pictures by `audio_clock`.
@@ -571,6 +588,7 @@ fn main() {
             view_frame,
             scrub_frame,
             drag_out,
+            nuke_reads,
             colour_spaces,
             colour_set,
             audio_play,

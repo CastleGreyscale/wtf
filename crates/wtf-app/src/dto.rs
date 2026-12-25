@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use wtf_core::color::{self, Look, Space};
 use wtf_core::engine::ThumbJob;
+use wtf_core::item::media_class;
 use wtf_core::meta::{DpxInfo, ExrInfo, ExrPart, ImageInfo, VideoInfo, box_size, primaries_name};
+use wtf_core::nuke::{self, nuke_path};
 use wtf_core::play::{Clip, seek_time};
 use wtf_core::seq::format_gaps;
 use wtf_core::thumbs::{Route, route};
@@ -750,6 +752,69 @@ impl TargetDto {
     }
 }
 
+/// An item for "Copy for Nuke": a sequence comes with the range the UI
+/// lists it over.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NukeItemDto {
+    #[serde(flatten)]
+    pub target: TargetDto,
+    pub first: Option<u64>,
+    pub last: Option<u64>,
+}
+
+/// Read nodes to paste into Nuke, and how many items were left out.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct NukeDto {
+    pub text: String,
+    pub count: usize,
+    pub skipped: usize,
+}
+
+impl NukeItemDto {
+    /// Its Read node: None for what a Read doesn't take (sound, folders,
+    /// scenes). `meta` is asked about a video, for its length, and about an
+    /// EXR, for whether it's deep.
+    pub fn read(&self, meta: impl Fn(&Path) -> Meta) -> Result<Option<nuke::Read>, String> {
+        let deep = |m: &Meta| matches!(&m.format, Format::Exr(e) if e.deep);
+        let exr = |ext: &str| ext.eq_ignore_ascii_case("exr");
+        let t = &self.target;
+        if let Some(s) = &t.seq {
+            let (first, last) = match (self.first, self.last) {
+                (Some(a), Some(b)) => (a, b.max(a)),
+                _ => return Err(format!("{} came without its frame range", t.path)),
+            };
+            let file = format!(
+                "{}/{}{}.{}",
+                s.dir.trim_end_matches(['/', '\\']),
+                s.prefix,
+                "#".repeat(s.padding.max(1)),
+                s.ext
+            );
+            let deep = exr(&s.ext) && t.view_source(Some(first)).is_ok_and(|p| deep(&meta(&p)));
+            return Ok(Some(nuke::Read { file: nuke_path(&file), range: Some((first, last)), deep }));
+        }
+        let path = Path::new(&t.path);
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let read = match media_class(ext) {
+            // Nuke numbers a video's frames from 1; one whose length can't
+            // be told still gets its node, and Nuke works the range out.
+            MediaClass::Video => {
+                let range = match t.clip(0, 0, &meta(path)) {
+                    Ok((Clip::Video { frames, .. }, _)) => Some((1, frames)),
+                    _ => None,
+                };
+                nuke::Read { file: nuke_path(&t.path), range, deep: false }
+            }
+            MediaClass::Image => {
+                nuke::Read { file: nuke_path(&t.path), range: None, deep: exr(ext) && deep(&meta(path)) }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(read))
+    }
+}
+
 /// A hover-scrub picture (`scrub_frame`): its file in the cache, and the
 /// frame it shows.
 #[derive(Serialize, Debug, PartialEq)]
@@ -1393,5 +1458,51 @@ mod tests {
         let p = serde_json::to_value(ProjectDto::from(wtf_core::project::Project::at(Path::new("/x/demo"))))
             .unwrap();
         assert_eq!(p, json!({ "root": "/x/demo", "name": "demo" }));
+    }
+    #[test]
+    fn nuke_reads_for_each_kind() {
+        use wtf_core::meta::VideoStream;
+        let dir = temp("nuke");
+        std::fs::write(dir.join("plate.1001.exr"), b"").unwrap();
+        let d = path_str(&dir);
+        let item = |v: Value| -> NukeItemDto { serde_json::from_value(v).unwrap() };
+        let deep = |p: &Path| Meta {
+            format: Format::Exr(ExrInfo { deep: p.ends_with("plate.1001.exr"), ..ExrInfo::default() }),
+            ..Meta::default()
+        };
+        let seq = item(json!({
+            "path": format!("{d}/plate.1001.exr"), "first": 1001, "last": 1100,
+            "seq": { "dir": d, "prefix": "plate.", "padding": 4, "ext": "exr" },
+        }));
+        let r = seq.read(deep).unwrap().unwrap();
+        assert_eq!((r.file, r.range, r.deep), (format!("{d}/plate.####.exr"), Some((1001, 1100)), true));
+
+        let no_range = item(
+            json!({ "path": "/a/p.1.exr", "seq": { "dir": "/a", "prefix": "p.", "padding": 1, "ext": "exr" } }),
+        );
+        assert!(no_range.read(deep).is_err());
+
+        let video = |frames: Option<u64>| {
+            move |_: &Path| Meta {
+                format: Format::Video(VideoInfo {
+                    video: Some(VideoStream { fps: Some(24.0), frames, ..VideoStream::default() }),
+                    ..VideoInfo::default()
+                }),
+                ..Meta::default()
+            }
+        };
+        let mov = item(json!({ "path": "/v/ref.MOV", "seq": null }));
+        assert_eq!(mov.read(video(Some(240))).unwrap().unwrap().range, Some((1, 240)));
+        assert_eq!(mov.read(video(None)).unwrap().unwrap().range, None);
+
+        let still = item(json!({ "path": "/v/still.png", "seq": null }));
+        assert_eq!(
+            still.read(|_| Meta::default()).unwrap(),
+            Some(nuke::Read { file: "/v/still.png".into(), range: None, deep: false })
+        );
+        for skip in ["/v/tone.wav", "/v/comp.nk", "/v/notes.txt", "/v/folder"] {
+            assert_eq!(item(json!({ "path": skip, "seq": null })).read(|_| Meta::default()).unwrap(), None);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
