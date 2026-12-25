@@ -615,6 +615,25 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-task-choice-label { display: block; font-size: var(--font-size-sm); }
 .wtf-task-choice-note { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
 .wtf-task-row { display: flex; gap: var(--spacing-xs); }
+.wtf-task-check { display: flex; align-items: center; gap: var(--spacing-sm); font-size: var(--font-size-sm); cursor: pointer; }
+.wtf-task-check input { accent-color: var(--color-accent-strong); margin: 0; }
+.wtf-task-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--spacing-xs); margin-top: var(--spacing-sm); }
+.wtf-task-slots .wtf-modal-input:nth-child(2), .wtf-task-slots .wtf-modal-input:nth-child(5) { text-align: center; }
+.wtf-task-slots .wtf-modal-input:nth-child(3), .wtf-task-slots .wtf-modal-input:nth-child(6) { text-align: right; }
+.wtf-task-mark { align-items: center; margin-top: var(--spacing-xs); }
+.wtf-task-mark .wtf-modal-input { flex: 1; min-width: 0; }
+.wtf-task-mark input[type=range] { width: 96px; accent-color: var(--color-accent-strong); }
+.wtf-task-pct { width: 3.5em; text-align: right; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.wtf-task-tokens { display: flex; flex-wrap: wrap; gap: 2px var(--spacing-xs); margin-top: var(--spacing-xs); }
+.wtf-task-token {
+  padding: 0 var(--spacing-2xs);
+  border: 0;
+  background: none;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+.wtf-task-token:hover { color: var(--color-accent); }
 .wtf-task-tag { margin-left: var(--spacing-sm); color: var(--color-accent); font-size: var(--font-size-xs); }
 .wtf-task-row select.wtf-modal-input { flex: 1; min-width: 0; width: auto; }
 .wtf-task-row .wtf-task-width { flex: none; width: 84px; }

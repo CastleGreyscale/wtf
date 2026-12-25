@@ -35,6 +35,8 @@
 //! [tasks]                      # transcodes and the like (see `tasks`)
 //! jobs = 2                     # run at once; each ffmpeg uses several cores itself
 //! start_frame = 1001           # a movie made into frames is numbered from here
+//! shot_pattern = '^[A-Za-z]*\d+'             # burn-ins' {shot} (first group, else the match)
+//! version_pattern = '(?:^|[._\- ])([vV]\d+)' # and {version}
 //!
 //! [[open_with]]                # an app for the right-click menu (see `launch`)
 //! name = "Nuke"
@@ -72,13 +74,23 @@ pub struct TasksConfig {
     pub jobs: usize,
     /// A movie made into frames starts at this number.
     pub start_frame: u64,
+    /// Burn-ins' `{shot}` and `{version}`: found in the name by these
+    /// (the first group if there is one, else the whole match).
+    pub shot_pattern: String,
+    pub version_pattern: String,
 }
 
 impl Default for TasksConfig {
     fn default() -> Self {
         // An encoder already uses several cores: two keeps the machine
         // busy without a pile of half-done files.
-        TasksConfig { jobs: 2, start_frame: 1001 }
+        TasksConfig {
+            jobs: 2,
+            start_frame: 1001,
+            // sh010_comp_v003: sh010, v003.
+            shot_pattern: r"^[A-Za-z]*\d+".into(),
+            version_pattern: r"(?:^|[._\- ])([vV]\d+)".into(),
+        }
     }
 }
 
@@ -291,6 +303,16 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_burn_in_patterns_as_written_in_the_docs() {
+        let c = Config::parse(
+            "[tasks]\nshot_pattern = '^[A-Za-z]*\\d+'\nversion_pattern = '(?:^|[._\\- ])([vV]\\d+)'\n",
+        )
+        .unwrap();
+        let d = TasksConfig::default();
+        assert_eq!((c.tasks.shot_pattern, c.tasks.version_pattern), (d.shot_pattern, d.version_pattern));
+    }
 
     #[test]
     fn defaults_and_overrides() {

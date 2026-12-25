@@ -11,6 +11,31 @@ const SIZES = [
   ['uhd', 'Fit UHD (3840 × 2160)'],
 ];
 const memoryKey = (id) => `wtf.task.${id}`;
+const BURN_KEY = 'wtf.task.burn';
+const SLOT_NAMES = ['Top left', 'Top centre', 'Top right', 'Bottom left', 'Bottom centre', 'Bottom right'];
+const TOKENS = ['shot', 'version', 'name', 'file', 'frame', 'timecode', 'range', 'fps', 'res', 'colour', 'codec', 'date', 'project', 'user'];
+const BURN_DEFAULT = {
+  slots: ['{shot} {version}', '{name}', '{date}', '{colour}', '{codec}', '{timecode}  {frame}'],
+  watermark: '',
+  opacity: 0.25,
+};
+
+/** The burn-in's texts: one set for every task, as last used. */
+function burnTexts() {
+  try {
+    const b = JSON.parse(localStorage.getItem(BURN_KEY));
+    if (Array.isArray(b?.slots) && b.slots.length === 6) return { ...BURN_DEFAULT, ...b };
+  } catch {
+    // The default, then.
+  }
+  return BURN_DEFAULT;
+}
+
+/** Today by this machine's clock, YYYY-MM-DD. */
+function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 /** How this task last ran (codec, size, colour, place), remembered per task. */
 function remembered(preset) {
@@ -32,6 +57,9 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
   const preset = presets.find((p) => p.id === presetId) ?? presets[0];
   const [opts, setOpts] = useState(() => settingsFor(preset));
   const [preview, setPreview] = useState(null);
+  const [texts, setTexts] = useState(burnTexts);
+  // Where a token clicked goes: the field last typed in.
+  const lastField = useRef(5);
 
   // Off a server share by default: nothing is ever written there.
   function settingsFor(p) {
@@ -44,20 +72,26 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
       size: SIZES.some(([s]) => s === m.size) ? m.size : p.size ?? 'original',
       width: m.width ?? '1920',
       shown: m.shown ?? p.shown,
+      burn: m.burn ?? false,
       place,
       sub: m.sub ?? p.folder,
       dir: m.dir ?? '',
     };
   }
 
+  // Each task's settings as changed in this dialog, kept while you look at another.
+  const drafts = useRef({});
   const pick = (id) => {
+    drafts.current[preset.id] = opts;
     setPresetId(id);
-    setOpts(settingsFor(presets.find((p) => p.id === id)));
+    setOpts(drafts.current[id] ?? settingsFor(presets.find((p) => p.id === id)));
   };
 
   const codec = preset.codecs.find((c) => c.id === opts.codec) ?? preset.codecs[0];
   // EXR out keeps the scene's light: there's no "as shown" for it.
   const shown = codec.display && opts.shown;
+  const movie = codec.kind === 'movie';
+  const burning = movie && opts.burn;
   const spec = {
     preset: preset.id,
     codec: codec.id,
@@ -67,6 +101,7 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
     place: opts.place,
     folder: opts.place === 'beside' ? opts.sub : opts.place === 'folder' ? opts.dir : null,
     project: project?.root ?? null,
+    burn: burning ? { ...texts, date: today(), project: project?.name ?? '' } : null,
   };
   const specKey = JSON.stringify(spec);
 
@@ -95,9 +130,17 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
     e.preventDefault();
     if (!ok.length) return;
     localStorage.setItem(memoryKey(preset.id), JSON.stringify(opts));
+    if (burning) localStorage.setItem(BURN_KEY, JSON.stringify(texts));
     onRun(spec);
   };
   const set = (k) => (e) => setOpts((o) => ({ ...o, [k]: e.target.value }));
+  const setSlot = (i, text) => setTexts((t) => ({ ...t, slots: t.slots.map((s, j) => (j === i ? text : s)) }));
+  const addToken = (tok) => {
+    const at = lastField.current;
+    const put = (s) => `${s}${s && !s.endsWith(' ') ? ' ' : ''}{${tok}}`;
+    if (at === 'watermark') setTexts((t) => ({ ...t, watermark: put(t.watermark) }));
+    else setSlot(at, put(texts.slots[at]));
+  };
   const what = items.length === 1 ? items[0].name : `${items.length} items`;
 
   return (
@@ -177,6 +220,67 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
                 : 'The pixels as they are, no view applied.'}
           </div>
         </fieldset>
+
+        {movie && (
+          <fieldset className="wtf-task-group">
+            <legend className="wtf-modal-label">Burn-in</legend>
+            <label className="wtf-task-check">
+              <input type="checkbox" checked={opts.burn} onChange={(e) => setOpts((o) => ({ ...o, burn: e.target.checked }))} />
+              Text on every frame
+            </label>
+            {opts.burn && (
+              <>
+                <div className="wtf-task-slots">
+                  {SLOT_NAMES.map((label, i) => (
+                    <input
+                      key={label}
+                      className="wtf-modal-input mono"
+                      value={texts.slots[i]}
+                      placeholder={label}
+                      title={label}
+                      aria-label={`Burn-in ${label.toLowerCase()}`}
+                      onFocus={() => (lastField.current = i)}
+                      onChange={(e) => setSlot(i, e.target.value)}
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                  ))}
+                </div>
+                <div className="wtf-task-row wtf-task-mark">
+                  <input
+                    className="wtf-modal-input mono"
+                    value={texts.watermark}
+                    placeholder="Watermark, e.g. FOR REVIEW"
+                    aria-label="Watermark"
+                    onFocus={() => (lastField.current = 'watermark')}
+                    onChange={(e) => setTexts((t) => ({ ...t, watermark: e.target.value }))}
+                    spellCheck={false}
+                    autoComplete="off"
+                  />
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={1}
+                    step={0.05}
+                    value={texts.opacity}
+                    disabled={!texts.watermark.trim()}
+                    aria-label="Watermark opacity"
+                    title="Watermark opacity"
+                    onChange={(e) => setTexts((t) => ({ ...t, opacity: Number(e.target.value) }))}
+                  />
+                  <span className="wtf-task-pct mono">{Math.round(texts.opacity * 100)}%</span>
+                </div>
+                <div className="wtf-task-tokens">
+                  {TOKENS.map((tok) => (
+                    <button key={tok} type="button" className="wtf-task-token mono" onMouseDown={(e) => e.preventDefault()} onClick={() => addToken(tok)}>
+                      {`{${tok}}`}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </fieldset>
+        )}
 
         <fieldset className="wtf-task-group">
           <legend className="wtf-modal-label">Output</legend>

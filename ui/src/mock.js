@@ -893,6 +893,8 @@ function taskPlan(t, spec) {
   const size = spec.size || 'original';
   if (!SIZE_NAMES.includes(size)) throw new Error(`No size "${size}"`);
   if (size === 'width' && !(spec.width >= 16 && spec.width <= 16384)) throw new Error('A width from 16 to 16384');
+  const burn = spec.burn && (spec.burn.slots?.some((x) => x.trim()) || spec.burn.watermark?.trim());
+  if (burn && codec.kind === 'frames') throw new Error(`${codec.label}: burn-ins go on movies, not frames`);
   const { item, dir } = take(t);
   const still = item.kind === 'file' && item.media === 'image';
   if (item.kind !== 'seq' && item.media !== 'video' && !(still && preset.stills)) {
@@ -975,7 +977,7 @@ function taskRun(targets, spec) {
         }
       } else out = uniqueOut(output, reserved());
       const job = {
-        id: nextTask++, name: item.name, task: `${preset.label} · ${codec.label}`, source: item.seq ? item.seq.patterns[0].full : item.path,
+        id: nextTask++, name: item.name, task: `${preset.label} · ${codec.label}${spec.burn ? ' + burn-in' : ''}`, source: item.seq ? item.seq.patterns[0].full : item.path,
         output: out, dest: out.slice(0, out.lastIndexOf('/')), status: 'queued', frames, framesDone: 0, error: null, item, sequence,
       };
       tasks.push(job);

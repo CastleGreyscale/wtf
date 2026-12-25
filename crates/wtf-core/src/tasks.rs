@@ -18,6 +18,7 @@
 //!   still to finish, gets ` (2)`, ` (3)`... (`unique`). Nothing is written
 //!   on a server share.
 
+pub mod burn;
 pub mod ffmpeg;
 
 use std::collections::VecDeque;

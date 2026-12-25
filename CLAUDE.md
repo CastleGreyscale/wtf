@@ -92,6 +92,18 @@ Footage → Files to leave room for wider scope).
     folders in a selection for what's in them, recursively (Grouper per
     folder, links not followed, hidden folders and the presets' own
     output folders skipped, at most `MOST` items).
+    Burn-ins (`tasks::burn`, movies only): drawtext in JetBrains Mono
+    (OFL, `include_bytes!` from `assets/fonts`, written to
+    `<cache>/fonts/`). No text goes in the filtergraph: each slot's text
+    is a file `<cache>/burn/<xxh3>.txt`, and ffmpeg runs in the cache
+    folder (cubes are `luts/<name>` from there too), so the graph never
+    needs escaping. Only drawtext's expansion applies (`\` and `%`
+    escaped); `{frame}` / `{timecode}` are `%{eif:...}` sums on `n`. In a
+    piped run they go on the encoder, where `n` counts the movie's frames,
+    held ones too. `{shot}` / `{version}` come from `[tasks]
+    shot_pattern` / `version_pattern` (regex). Tested by drawing through
+    our files and through the literal text (`expansion=none`) and
+    comparing pixels.
     `tools.oiiotool` is found (optional) for the EXR tasks to come.
 
   - `service` (M5): the thumbd client (ureq, plain HTTP, no connection

@@ -25,6 +25,7 @@ use crate::ops::Target;
 use crate::project::{self, Project};
 use crate::thumbs::{Route, Thumbnailer, route};
 
+use super::burn::{self, Burn, Vars};
 use super::{Job, OUT, Output, Pix, Run, Segment, Step, writable};
 
 /// What a codec makes.
@@ -509,6 +510,8 @@ pub struct Spec {
     pub shown: bool,
     pub size: Size,
     pub place: Place,
+    /// Text drawn on every frame (movies only).
+    pub burn: Option<Burn>,
 }
 
 /// Where outputs go.
@@ -540,8 +543,8 @@ pub fn out_dir(target: &Target, place: &Place, config: &Config) -> PathBuf {
 /// The colour a job's pictures go through.
 enum Colour {
     Stored,
-    /// The view's `.cube`, in `lut3d` (ffmpeg runs in its folder).
-    Cube(PathBuf),
+    /// The view's `.cube` for a space, in `lut3d` (ffmpeg runs in the cache).
+    Cube(PathBuf, Space, View),
     /// The view, here (`Pix::Display`).
     Linear(Space, View),
 }
@@ -583,10 +586,14 @@ pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config)
     let shown = spec.shown && codec.display;
     let colour = match look.forced {
         _ if shown && src.linear => Colour::Linear(thumbs.input_space(&src.first, look), look.view),
-        Some(space) if shown => Colour::Cube(thumbs.cube(look.view, space)?),
+        Some(space) if shown => Colour::Cube(thumbs.cube(look.view, space)?, space, look.view),
         _ => Colour::Stored,
     };
-    let cube = matches!(colour, Colour::Cube(_));
+    let cube = matches!(colour, Colour::Cube(..));
+    let burn = spec.burn.as_ref().filter(|b| !b.is_empty());
+    if burn.is_some() && codec.kind == Kind::Frames {
+        return Err(format!("{}: burn-ins go on movies, not frames", codec.label));
+    }
     let alpha = src.alpha && codec.alpha_pix.is_some();
     let piped = matches!(colour, Colour::Linear(..)) || (codec.kind == Kind::Movie && gaps);
 
@@ -599,15 +606,29 @@ pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config)
             format!("scale={w}:{h}{}", if cube { ":flags=accurate_rnd" } else { "" })
         });
     }
+    // ffmpeg runs in the cache folder when the graph names files there:
+    // plain relative names, nothing in them to escape.
+    let root = thumbs.cache_dir();
     let mut cwd = None;
-    if let Colour::Cube(c) = &colour {
+    if let Colour::Cube(c, ..) = &colour {
         let file = c.file_name().and_then(|n| n.to_str()).ok_or("a cube needs a plain name")?;
-        picture.push(format!("format=rgb48le,lut3d=file={file}:interp=tetrahedral"));
-        cwd = c.parent().map(Path::to_path_buf);
+        if c.parent() != Some(&root.join("luts")) {
+            return Err(format!("{}: not in the cache's luts folder", c.display()));
+        }
+        picture.push(format!("format=rgb48le,lut3d=file=luts/{file}:interp=tetrahedral"));
+        cwd = Some(root.to_path_buf());
     }
     if (fw, fh) != (w, h) {
         picture.push(format!("pad={fw}:{fh}:(ow-iw)/2:(oh-ih)/2"));
     }
+    // The burn-in, on the whole frame (bars too).
+    let burned = match burn {
+        Some(b) => {
+            cwd = Some(root.to_path_buf());
+            burn::filters(b, &vars(&src, target, &colour, codec, config)?, fh, root)?
+        }
+        None => Vec::new(),
+    };
 
     // Into the codec. RGB going to YUV: the Rec.709 matrix; ffmpeg 9 takes
     // colour tags from the frames, not -color_trc and the like, so they're
@@ -675,8 +696,10 @@ pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config)
             ["-f", "rawvideo", "-pix_fmt", raw_out, "-s", &format!("{fw}x{fh}")].map(String::from).to_vec();
         args.extend(["-framerate".into(), rate_text(src.fps), "-i".into(), "-".into()]);
         args.extend(["-map", "0:v", "-an"].map(String::from));
-        if !encode.is_empty() {
-            args.extend(["-vf".into(), encode.join(",")]);
+        // Burnt in here, where `n` counts the movie's frames, held ones too.
+        let tail: Vec<String> = burned.iter().chain(&encode).cloned().collect();
+        if !tail.is_empty() {
+            args.extend(["-vf".into(), tail.join(",")]);
         }
         args.extend(codec_args);
         args.extend(out_opts);
@@ -690,14 +713,15 @@ pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config)
             (Some(a), Some(b)) if !frames_out => b - a + 1,
             _ => src.frames,
         };
-        (Run::Piped { decode, encode: Step::new(args), w: fw, h: fh, pix }, frames)
+        let encode = Step { args, cwd: if burned.is_empty() { None } else { cwd.clone() } };
+        (Run::Piped { decode, encode, w: fw, h: fh, pix }, frames)
     } else {
         // One step; frames out of a gappy sequence, one per run.
         let runs: Vec<Option<(u64, u64)>> = match &src.runs {
             Some(r) => r.iter().map(|&r| Some(r)).collect(),
             None => vec![None],
         };
-        let chain = picture.iter().chain(&encode).cloned().collect::<Vec<_>>().join(",");
+        let chain = picture.iter().chain(&burned).chain(&encode).cloned().collect::<Vec<_>>().join(",");
         let steps = runs
             .into_iter()
             .map(|run| {
@@ -734,7 +758,7 @@ pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config)
     };
     Ok(Job {
         name,
-        task: format!("{} · {}", preset.label, codec.label),
+        task: format!("{} · {}{}", preset.label, codec.label, if burn.is_some() { " + burn-in" } else { "" }),
         source: src.text,
         output,
         kind,
@@ -742,6 +766,66 @@ pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config)
         run,
         replace: preset.keep_name,
     })
+}
+
+/// What a burn-in's tokens stand for, for `src`.
+fn vars(
+    src: &Source,
+    target: &Target,
+    colour: &Colour,
+    codec: &Codec,
+    config: &Config,
+) -> Result<Vars, String> {
+    let find = |key: &str, pattern: &str| -> Result<String, String> {
+        let re = regex::Regex::new(pattern).map_err(|e| format!("[tasks] {key}: {e}"))?;
+        Ok(re
+            .captures(&src.base)
+            .and_then(|c| c.get(1).or_else(|| c.get(0)))
+            .map(|m| m.as_str().to_owned())
+            .unwrap_or_default())
+    };
+    let (first, last) = match (src.numbers.first(), src.numbers.last()) {
+        (Some(&a), Some(&b)) => (a, b),
+        _ => (config.tasks.start_frame, config.tasks.start_frame + src.frames.max(1) - 1),
+    };
+    let rate = (src.fps.round() as u64).max(1);
+    // A sequence's timecode counts from frame 0; a video's is its own.
+    let tc_start = match (&src.runs, &src.timecode) {
+        (Some(_), _) => first,
+        (None, Some(tc)) => timecode_frames(tc, rate).unwrap_or(0),
+        (None, None) => 0,
+    };
+    let fps = if (src.fps - src.fps.round()).abs() < 0.001 {
+        format!("{}", src.fps.round())
+    } else {
+        format!("{:.3}", src.fps)
+    };
+    Ok(Vars {
+        name: src.base.clone(),
+        file: target.display_name(),
+        shot: find("shot_pattern", &config.tasks.shot_pattern)?,
+        version: find("version_pattern", &config.tasks.version_pattern)?,
+        range: format!("{first}-{last}"),
+        fps,
+        res: format!("{}×{}", src.w, src.h),
+        colour: match colour {
+            Colour::Linear(space, view) | Colour::Cube(_, space, view) => {
+                format!("{} → {}", space.label(), view.label())
+            }
+            Colour::Stored => "as stored".into(),
+        },
+        codec: codec.label.into(),
+        first,
+        tc_start,
+        rate,
+    })
+}
+
+/// `HH:MM:SS:FF` (or `;FF`, counted as non-drop) as frames at `rate`.
+fn timecode_frames(tc: &str, rate: u64) -> Option<u64> {
+    let p: Vec<u64> = tc.split([':', ';', '.']).map(|n| n.trim().parse().ok()).collect::<Option<_>>()?;
+    let [h, m, s, f] = p[..] else { return None };
+    Some(((h * 60 + m) * 60 + s) * rate + f)
 }
 
 /// `job`'s output is there already and newer than everything it's made
@@ -1120,6 +1204,7 @@ mod tests {
             shown,
             size: Size::Original,
             place: Place::Beside("_transcodes".into()),
+            burn: None,
         }
     }
 
@@ -1481,10 +1566,10 @@ mod tests {
         let job = plan(&Target::Path(src), &spec("review", None, true), &t, &Config::default()).unwrap();
         let Run::Direct(steps) = &job.run else { panic!("{:?}", job.run) };
         assert!(
-            steps[0].args.iter().any(|a| a.contains("lut3d=file=aces-1.0-sdr+acescct.cube")),
+            steps[0].args.iter().any(|a| a.contains("lut3d=file=luts/aces-1.0-sdr+acescct.cube")),
             "{steps:?}"
         );
-        assert_eq!(steps[0].cwd.as_deref(), Some(dir.join(".cache/luts").as_path()));
+        assert_eq!(steps[0].cwd.as_deref(), Some(dir.join(".cache").as_path()));
         let out = run(job, &t);
         assert_eq!(probe(&t, &out, "stream=nb_read_frames"), "3");
         drop(t);
@@ -1528,6 +1613,7 @@ mod tests {
             shown: true,
             size: Size::from_name(preset("proxy").unwrap().size, None).unwrap(),
             place: Place::Beside("Proxy".into()),
+            burn: None,
         };
         let target = Target::Path(src.clone());
         let job = plan(&target, &proxy, &t, &Config::default()).unwrap();
@@ -1624,6 +1710,116 @@ mod tests {
             shown(expand(picked, preset("frames")).unwrap()),
             ["shot/comp/v2/out.####.dpx", "shot/plate.####.exr", "shot/ref.mov", "shot/still.jpg", "/a.mp4"]
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The first frame of `file` as grey pixels, `w` wide.
+    fn first_frame(t: &Thumbnailer, file: &Path) -> Vec<u8> {
+        let mut cmd = t.tools.ffmpeg().unwrap();
+        cmd.args(["-v", "error", "-i"]).arg(file).args([
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "-",
+        ]);
+        tools::run(cmd, Duration::from_secs(60)).unwrap()
+    }
+
+    #[test]
+    fn burn_ins_go_on_movies_from_sequences_and_videos() {
+        let dir = temp("burn");
+        let t = thumbnailer(&dir);
+        if t.tools.ffmpeg.is_none() {
+            return;
+        }
+        // Flat grey, with a gap: the piped route.
+        make(
+            &t,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x404040:size=320x180:rate=24",
+                "-frames:v",
+                "6",
+                "-start_number",
+                "1001",
+            ],
+            &dir.join("sh010_comp_v003.%04d.png"),
+        );
+        std::fs::remove_file(dir.join("sh010_comp_v003.1003.png")).unwrap();
+        let seq = Target::Sequence {
+            dir: dir.clone(),
+            prefix: "sh010_comp_v003.".into(),
+            padding: 4,
+            ext: "png".into(),
+        };
+        let mut b = Burn { date: "2026-12-25".into(), project: "demo".into(), ..Burn::default() };
+        b.slots[0] = "{shot} {version}".into();
+        b.slots[5] = "{timecode} {frame}".into();
+        let burnt = Spec { burn: Some(b.clone()), ..spec("review", None, false) };
+        let job = plan(&seq, &burnt, &t, &Config::default()).unwrap();
+        assert_eq!(job.task, "Review · H.264 + burn-in");
+        let Run::Piped { encode, .. } = &job.run else { panic!("{:?}", job.run) };
+        assert_eq!(encode.cwd.as_deref(), Some(dir.join(".cache").as_path()));
+        assert!(encode.args.iter().any(|a| a.starts_with("drawtext=fontfile=fonts/")), "{encode:?}");
+        let out = run(job, &t);
+        assert_eq!(probe(&t, &out, "stream=nb_read_frames"), "6");
+        let px = first_frame(&t, &out);
+        let at = |x: usize, y: usize| px[y * 320 + x];
+        assert!((4..60).any(|x| (4..14).any(|y| at(x, y) > 200)), "top left");
+        assert!((200..316).any(|x| (164..176).any(|y| at(x, y) > 200)), "bottom right");
+        assert!(at(160, 90).abs_diff(0x40) < 8, "the middle: {}", at(160, 90));
+
+        let src = Source::of(&seq, &t, false).unwrap();
+        let v = vars(&src, &seq, &Colour::Stored, codec("h264").unwrap(), &Config::default()).unwrap();
+        assert_eq!(
+            (v.shot.as_str(), v.version.as_str(), v.range.as_str(), v.fps.as_str(), v.res.as_str()),
+            ("sh010", "v003", "1001-1006", "24", "320×180")
+        );
+        assert_eq!((v.first, v.tc_start, v.rate, v.colour.as_str()), (1001, 1001, 24, "as stored"));
+
+        // A video, straight through: counted from its own timecode.
+        let mov = dir.join("ref.mov");
+        make(
+            &t,
+            &["-f", "lavfi", "-i", "color=c=0x404040:size=320x180:rate=25", "-t", "0.4", "-c:v", "mjpeg"],
+            &mov,
+        );
+        let mut cmd = t.tools.ffmpeg().unwrap();
+        let tagged = dir.join("tc.mov");
+        cmd.args(["-v", "error", "-i"])
+            .arg(&mov)
+            .args(["-c", "copy", "-timecode", "10:00:00:12"])
+            .arg(&tagged);
+        tools::run(cmd, Duration::from_secs(60)).unwrap();
+        let video = Target::Path(tagged.clone());
+        let job =
+            plan(&video, &Spec { burn: Some(b), ..spec("editorial", None, false) }, &t, &Config::default())
+                .unwrap();
+        let Run::Direct(steps) = &job.run else { panic!("{:?}", job.run) };
+        assert!(steps[0].args.iter().any(|a| a.contains("drawtext")) && steps[0].cwd.is_some());
+        let src = Source::of(&video, &t, false).unwrap();
+        let v = vars(&src, &video, &Colour::Stored, codec("prores_hq").unwrap(), &Config::default()).unwrap();
+        assert_eq!((v.first, v.tc_start, v.rate), (1001, (10 * 3600) * 25 + 12, 25));
+        let out = run(job, &t);
+        assert_eq!(probe(&t, &out, "stream=codec_name,nb_read_frames"), "prores,10");
+
+        // Frames take none.
+        let frames = Spec { burn: burnt.burn.clone(), ..spec("frames", Some("png16"), false) };
+        assert_eq!(
+            plan(&seq, &frames, &t, &Config::default()),
+            Err("PNG 16-bit: burn-ins go on movies, not frames".into())
+        );
+        // An empty one is none at all.
+        let empty = Spec { burn: Some(Burn::default()), ..spec("frames", Some("png16"), false) };
+        assert!(plan(&seq, &empty, &t, &Config::default()).is_ok());
+        assert_eq!(timecode_frames("01:00:00;02", 30), Some(108_002));
+        assert_eq!(timecode_frames("bad", 24), None);
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
