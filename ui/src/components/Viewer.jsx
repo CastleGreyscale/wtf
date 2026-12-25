@@ -5,16 +5,24 @@ import ItemIcon from './ItemIcon.jsx';
 import { thousands } from '../format.js';
 
 // The large inspection view (Space): one item over the whole body of the
-// window, fitted, with zoom to every pixel and, for a sequence or a video,
-// frame stepping and a scrub bar. Fitted it shows the "large" picture
-// (about 2.5K); zoomed past what that holds it asks for the full frame.
+// window, fitted, with zoom to every pixel. Fitted it shows the "large"
+// picture (about 2.5K); zoomed past what that holds it asks for the full
+// frame. A video or sequence opens as a playback session: its frames fill
+// a RAM cache from the playhead (see wtf-core `play`), so stepping is
+// instant once they're in, and K / J / L play it.
 
 const LARGE_PX = 2560;
 const MAX_SCALE = 32;
 const MARGIN = 24; // px of well kept around a fitted picture
 const WHEEL_RATE = 0.0015;
-/** Frames fetched ahead in the direction of travel. */
+/** Frames fetched ahead in the direction of travel, paused and playing. */
 const AHEAD = 2;
+const AHEAD_PLAYING = 3;
+/** Decoded frames kept here, on top of the core's RAM cache. */
+const KEEP = 16;
+const MAX_SPEED = 8;
+/** How often the core hears where the head is while playing. */
+const STEER_MS = 250;
 
 const message = (e) => (typeof e === 'string' ? e : e?.message ?? String(e));
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -27,37 +35,35 @@ function thumbFrame(item) {
   return Number.isFinite(n) ? n : s.first;
 }
 
-/** A video's timing, when its metadata says enough to step through it. */
-function clipOf(meta) {
-  const v = meta?.video;
-  if (!v?.duration) return null;
-  const fps = v.fps || 24;
-  const frames = v.frames || Math.max(1, Math.round(v.duration * fps));
-  return { fps, frames };
-}
+const playable = (item) => !!item?.thumb && (!!item.seq || item.media === 'video');
 
 /**
- * What can be stepped: { first, last, gaps, start } in frames, or null for
- * a still. A video counts from 0 and starts 10% in, as its thumbnail does.
+ * What can be stepped: { first, last, gaps, start, fps }, or null for a
+ * still. A sequence knows its range from the listing; a video once its
+ * session is open (from its metadata), counting from 0 and starting 10% in
+ * as its thumbnail does.
  */
-function timeline(item, meta) {
-  if (!item?.thumb) return null;
+function timeline(item, session) {
+  if (!playable(item)) return null;
   if (item.seq) {
     const s = item.seq;
-    return { first: s.first, last: s.last, gaps: s.gapList ?? [], start: thumbFrame(item) };
+    return { first: s.first, last: s.last, gaps: s.gapList ?? [], start: thumbFrame(item), fps: session?.fps ?? 24 };
   }
-  if (item.media !== 'video') return null;
-  const c = clipOf(meta);
-  return c ? { first: 0, last: c.frames - 1, gaps: [], start: Math.round(c.frames * 0.1), fps: c.fps } : null;
+  if (!session) return null;
+  const { first, last, fps } = session;
+  return { first, last, gaps: [], start: first + Math.floor((last - first) / 10), fps };
 }
 
 const inGap = (gaps, f) => gaps.some(([a, b]) => f >= a && f <= b);
 
-/** The viewFrame arguments for `item` at frame `pos` (null: its default). */
+/**
+ * The viewFrame arguments for `item` at frame `pos` (null: its default).
+ * A video frame's time is a quarter frame before its start: ffmpeg keeps
+ * the first frame at or after it, which is then exactly `pos`.
+ */
 function request(item, tl, pos, size, ahead = false) {
-  if (item.seq) return { frame: pos ?? tl?.start ?? item.seq.first, size, ahead };
-  // Half a frame in: a seek to a frame's very start can land on the one before.
-  if (tl?.fps && pos != null) return { at: (pos + 0.5) / tl.fps, size, ahead };
+  if (item.seq) return { frame: pos ?? tl?.start ?? thumbFrame(item), size, ahead };
+  if (tl?.fps && pos != null) return { at: Math.max(0, (pos - 0.25) / tl.fps), size, ahead };
   return { size, ahead };
 }
 
@@ -68,7 +74,15 @@ function timecode(frame, fps) {
   return `${String(m).padStart(2, '0')}:${s.toFixed(2).padStart(5, '0')}`;
 }
 
-function Scrub({ tl, pos, onPos }) {
+/** An image URL, decoded before it's used: no blank flash when it's swapped in. */
+async function decoded(url) {
+  const img = new Image();
+  img.src = url;
+  await img.decode().catch(() => {});
+  return url;
+}
+
+function Scrub({ tl, pos, cached, onPos }) {
   const track = useRef(null);
   const span = tl.last - tl.first + 1;
   const at = (e) => {
@@ -76,6 +90,7 @@ function Scrub({ tl, pos, onPos }) {
     return clamp(tl.first + Math.floor(((e.clientX - r.left) / r.width) * span), tl.first, tl.last);
   };
   const pct = (f) => `${((f - tl.first) / span) * 100}%`;
+  const width = (a, b) => `max(2px, ${((b - a + 1) / span) * 100}%)`;
   return (
     <div
       className="wtf-scrub"
@@ -90,8 +105,11 @@ function Scrub({ tl, pos, onPos }) {
       }}
     >
       <div className="wtf-scrub-track">
+        {cached.map(([a, b]) => (
+          <span key={`c${a}`} className="wtf-scrub-cached" style={{ left: pct(a), width: width(a, b) }} />
+        ))}
         {tl.gaps.map(([a, b]) => (
-          <span key={a} className="wtf-scrub-gap" style={{ left: pct(a), width: `max(2px, ${((b - a + 1) / span) * 100}%)` }} />
+          <span key={a} className="wtf-scrub-gap" style={{ left: pct(a), width: width(a, b) }} />
         ))}
         <span className="wtf-scrub-head" style={{ left: `calc(${pct(pos)} + ${50 / span}%)` }} />
       </div>
@@ -100,10 +118,10 @@ function Scrub({ tl, pos, onPos }) {
 }
 
 /**
- * `item` large. `meta` is its metadata once inspected (dimensions, a
- * video's length); `placeholder` a smaller picture of it to show until the
- * large one lands; `neighbours` the items before and after, fetched ahead.
- * Up and Down (and Left and Right on a still) call `onStep(-1 | 1)`.
+ * `item` large. `meta` is its metadata once inspected (dimensions);
+ * `placeholder` a smaller picture of it to show until the large one lands;
+ * `neighbours` the items before and after, fetched ahead. Up and Down (and
+ * Left and Right on a still) call `onStep(-1 | 1)`.
  * Keyed by the item's path: each item opens at its default frame, fitted.
  */
 export default function Viewer({ item, meta, placeholder, neighbours, onStep, onClose }) {
@@ -115,11 +133,18 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   const [natural, setNatural] = useState(null); // [w, h] of the picture on screen
   const [error, setError] = useState(null); // { path, pos, text }
   const [loading, setLoading] = useState(false);
-  const dir = useRef(1); // the way frames were last stepped
+  const [session, setSession] = useState(null); // { session, first, last, fps }
+  const [playing, setPlaying] = useState(null); // { dir, speed }
+  const [cached, setCached] = useState([]); // frames in RAM, [[a, b], ...]
+  const [rate, setRate] = useState(null); // frames shown per second while playing
+  const dir = useRef(1); // the way frames were last stepped or played
   const panning = useRef(null);
+  const frames = useRef(new Map()); // frame → Promise<{ url, release }>, oldest first
 
-  const tl = timeline(item, meta);
+  const tl = timeline(item, session);
   const frame = tl ? clamp(pos ?? tl.start, tl.first, tl.last) : null;
+  const frameRef = useRef(frame);
+  frameRef.current = frame;
   const current = shown && shown.path === item.path ? shown : null;
 
   // Every pixel's worth: the metadata's size, else what the picture holds.
@@ -131,9 +156,10 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   // Large holds this share of the pixels; zoomed past it, ask for them all.
   // A file no bigger than Large has nothing more to give (most video).
   // Without its size, a picture Large-sized may have been scaled down.
+  // Not while playing: the RAM frames are what plays.
   const largeShare = meta?.dims ? Math.min(1, LARGE_PX / Math.max(W, H)) : 1;
   const maybeScaled = !meta?.dims && !!natural && Math.max(...natural) >= LARGE_PX;
-  const wantFull = !!item.thumb && (largeShare < 1 || maybeScaled) && t.s > largeShare + 1e-3;
+  const wantFull = !!item.thumb && !playing && (largeShare < 1 || maybeScaled) && t.s > largeShare + 1e-3;
 
   useLayoutEffect(() => {
     const el = stage.current;
@@ -145,28 +171,80 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
     return () => ro.disconnect();
   }, []);
 
-  // Fetch what's on screen. Each fetch replaces the one before (the core
-  // drops it if it hasn't started); the old picture stays up meanwhile.
-  const size = wantFull ? 'full' : 'large';
-  // Not moved yet: the default frame, as fetched ahead from the item before.
-  const want = item.thumb ? request(item, tl, pos == null ? null : frame, size) : null;
-  const wantKey = want ? `${item.path}|${want.frame ?? want.at ?? ''}|${size}` : null;
+  // A video or sequence: open its playback session, so its frames start
+  // filling RAM from the default frame.
   useEffect(() => {
-    if (!want) return undefined;
+    if (!playable(item)) return undefined;
+    let live = true;
+    const s = item.seq;
+    api.playOpen(item, s ? { first: s.first, last: s.last, head: thumbFrame(item) } : {}).then(
+      (o) => live && setSession(o),
+      (e) => live && setError({ path: item.path, pos: null, text: message(e) }),
+    );
+    const held = frames.current;
+    return () => {
+      live = false;
+      api.playClose(false).catch(() => {});
+      for (const p of held.values()) p.then((f) => f.release(), () => {});
+      held.clear();
+    };
+    // Keyed by item: once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** Frame `f` from RAM, decoded, kept for the next few asks. */
+  const getFrame = useCallback((f, ahead = false) => {
+    const held = frames.current;
+    if (held.has(f)) {
+      const p = held.get(f);
+      held.delete(f); // most recent last
+      held.set(f, p);
+      return p;
+    }
+    const p = api.playFrame(session.session, f, ahead).then(async (fr) => ({ ...fr, url: await decoded(fr.url) }));
+    // A guess that came too early, or a closed session: ask again later.
+    p.catch((e) => { if (['not yet', 'closed'].includes(message(e)) && held.get(f) === p) held.delete(f); });
+    held.set(f, p);
+    for (const [k, old] of held) {
+      if (held.size <= KEEP) break;
+      if (k === frameRef.current) continue;
+      held.delete(k);
+      old.then((x) => x.release(), () => {});
+    }
+    return p;
+  }, [session]);
+
+  useEffect(() => {
+    if (!session) return undefined;
+    let live = true;
+    const poll = () => api.playCached(session.session).then((r) => live && setCached(r), () => {});
+    poll();
+    const id = setInterval(poll, 400);
+    return () => { live = false; clearInterval(id); };
+  }, [session]);
+
+  // Fetch what's on screen while paused. The old picture stays up meanwhile.
+  const size = wantFull ? 'full' : 'large';
+  let wantKey = null;
+  if (item.thumb && !playing) {
+    if (!playable(item)) wantKey = `still|${size}`;
+    else if (session) wantKey = `${session.session}|${frame}|${size}`;
+  }
+  useEffect(() => {
+    if (!wantKey) return undefined;
+    if (current && current.pos === frame && current.full === (size === 'full')) return undefined;
     let live = true;
     const at = { path: item.path, pos: frame };
     setLoading(true);
-    api.viewFrame(item, want).then(
+    const got = size === 'large' && session
+      ? getFrame(frame).then((f) => f.url)
+      : api.viewFrame(item, request(item, tl, session ? frame : null, size)).then(decoded);
+    got.then(
       (url) => {
-        // Decoded before it replaces what's shown: no blank flash.
-        const img = new Image();
-        img.src = url;
-        return img.decode().catch(() => {}).then(() => {
-          if (!live) return;
-          setShown({ ...at, url, full: size === 'full' });
-          setError(null);
-          setLoading(false);
-        });
+        if (!live) return;
+        setShown({ ...at, url, full: size === 'full' });
+        setError(null);
+        setLoading(false);
       },
       (e) => {
         if (!live || message(e) === 'superseded') return;
@@ -178,33 +256,102 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wantKey]);
 
-  // Once a frame is up, the next ones the way frames are going, and the
+  // Paused on a frame: the next ones the way frames are going, and the
   // items either side, so a step lands on something already made.
   useEffect(() => {
-    if (!current || current.full) return;
-    const later = [];
-    if (tl) {
+    if (!current || current.full || playing) return;
+    if (session && tl) {
       for (let i = 1, f = frame; i <= AHEAD; i++) {
         f += dir.current;
         if (f < tl.first || f > tl.last) break;
-        if (!inGap(tl.gaps, f)) later.push([item, request(item, tl, f, 'large', true)]);
+        if (!inGap(tl.gaps, f)) getFrame(f, true).catch(() => {});
       }
     }
+    // A neighbour's default frame: a still's or a sequence's goes to the
+    // disk cache, where its playback reads it from (a video plays from its
+    // own reader, so there's nothing to fetch for it).
     for (const n of neighbours) {
-      if (n?.thumb) later.push([n, request(n, timeline(n, null), null, 'large', true)]);
+      if (n?.thumb && !(n.media === 'video' && !n.seq)) {
+        api.viewFrame(n, request(n, null, null, 'large', true)).catch(() => {});
+      }
     }
-    for (const [it, args] of later) api.viewFrame(it, args).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current?.url]);
+
+  // Playing: show the frame the clock says, dropping frames when they
+  // arrive late, looping at either end; the core hears where the head is.
+  useEffect(() => {
+    if (!playing || !session || !tl) return undefined;
+    const { first, last, fps } = tl;
+    const span = last - first + 1;
+    const wrap = (f) => first + ((((f - first) % span) + span) % span);
+    const f0 = frameRef.current;
+    const t0 = performance.now();
+    dir.current = playing.dir;
+    api.playSteer(session.session, playing.dir, f0).catch(() => {});
+    let raf = 0;
+    let stopped = false;
+    let busy = false;
+    let at = f0;
+    let count = 0;
+    let since = t0;
+    let steered = t0;
+    const tick = (now) => {
+      if (stopped) return;
+      const target = wrap(f0 + playing.dir * Math.floor(((now - t0) / 1000) * fps * playing.speed));
+      if (!busy && target !== at) {
+        busy = true;
+        for (let i = 1; i <= AHEAD_PLAYING; i++) getFrame(wrap(target + playing.dir * i), true).catch(() => {});
+        getFrame(target).then(
+          (f) => {
+            if (stopped) return;
+            setShown({ path: item.path, pos: target, url: f.url, full: false });
+            setError(null);
+            count += 1;
+          },
+          (e) => !stopped && setError({ path: item.path, pos: target, text: message(e) }),
+        ).finally(() => {
+          busy = false;
+          at = target;
+          if (!stopped) setPos(target);
+        });
+      }
+      if (now - steered >= STEER_MS) {
+        steered = now;
+        api.playSteer(session.session, playing.dir, at).catch(() => {});
+      }
+      if (now - since >= 1000) {
+        setRate((count * 1000) / (now - since));
+        count = 0;
+        since = now;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(raf);
+      setRate(null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, session]);
+
+  /** The head moves by hand: playback stops, and the core fills from there, the new way. */
+  const moveTo = useCallback((f, way) => {
+    setPlaying(null);
+    // Said outright: a frame fetched ahead earlier loads without moving it.
+    if (session) api.playSteer(session.session, way, f).catch(() => {});
+    dir.current = way;
+    setPos(f);
+  }, [session]);
 
   const step = useCallback((by) => {
     if (!tl) {
       onStep(by > 0 ? 1 : -1);
       return;
     }
-    dir.current = by > 0 ? 1 : -1;
-    setPos(clamp(frame + by, tl.first, tl.last));
-  }, [tl, frame, onStep]);
+    moveTo(clamp(frame + by, tl.first, tl.last), by > 0 ? 1 : -1);
+  }, [tl, frame, onStep, moveTo]);
 
   const zoomTo = useCallback((s, cx = box.w / 2, cy = box.h / 2) => {
     const ns = clamp(s, fit.s, MAX_SCALE);
@@ -217,17 +364,25 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   }, [box, fit.s, t.s, t.x, t.y]);
 
   useEffect(() => {
+    const canPlay = !!session && !!tl;
+    // L / J: play that way; again, faster. K: play or pause.
+    const faster = (way) => setPlaying((p) => (p && p.dir === way
+      ? { dir: way, speed: Math.min(p.speed * 2, MAX_SPEED) }
+      : { dir: way, speed: 1 }));
     const onKey = (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const k = e.key;
+      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       let done = true;
       if (k === ' ' || k === 'Escape') onClose();
       else if (k === 'ArrowUp') onStep(-1);
       else if (k === 'ArrowDown') onStep(1);
       else if (k === 'ArrowLeft') step(e.shiftKey ? -10 : -1);
       else if (k === 'ArrowRight') step(e.shiftKey ? 10 : 1);
-      else if (k === 'Home' && tl) { dir.current = 1; setPos(tl.first); }
-      else if (k === 'End' && tl) { dir.current = -1; setPos(tl.last); }
+      else if (k === 'Home' && tl) moveTo(tl.first, 1);
+      else if (k === 'End' && tl) moveTo(tl.last, -1);
+      else if (k === 'k' && canPlay) setPlaying((p) => (p ? null : { dir: 1, speed: 1 }));
+      else if (k === 'l' && canPlay) faster(1);
+      else if (k === 'j' && canPlay) faster(-1);
       else if (k === '1') zoomTo(1);
       else if (k === '0' || k === 'f') setZoom(null);
       else if (k === '+' || k === '=') zoomTo(t.s * 2);
@@ -240,7 +395,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose, onStep, step, tl, zoomTo, t.s]);
+  }, [onClose, onStep, step, moveTo, tl, session, zoomTo, t.s]);
 
   // Wheel zoom, around the pointer. Not React's onWheel: that's passive,
   // and the webview would scroll or zoom itself.
@@ -267,11 +422,23 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   };
 
   const url = current?.url ?? placeholder;
-  const err = error && error.path === item.path && error.pos === frame ? error.text : null;
+  const err = error && error.path === item.path && (error.pos === frame || error.pos === null) ? error.text : null;
   const zoomText = `${zoom ? '' : 'Fit · '}${Math.round(t.s * 100)}%`;
   let frameText = null;
   if (tl && item.seq) frameText = `${frame} of ${tl.first}–${tl.last}`;
   else if (tl) frameText = `${thousands(frame)} of 0–${thousands(tl.last)} · ${timecode(frame, tl.fps)}`;
+  let playText = null;
+  if (playing) {
+    playText = `${playing.dir > 0 ? '▶' : '◀'} ${playing.speed}×`;
+    if (rate != null) playText += ` · ${rate.toFixed(1)} of ${(tl.fps * playing.speed).toFixed(playing.speed === 1 && Number.isInteger(tl.fps) ? 0 : 1)} fps`;
+  }
+  const keys = [
+    tl ? '← → frame' : null,
+    tl && session ? 'K play · J L back/fwd' : null,
+    '↑ ↓ item',
+    url ? '1 100% · 0 fit' : null,
+    'Space close',
+  ].filter(Boolean).join(' · ');
 
   return (
     <div className="wtf-viewer" role="dialog" aria-label={`${item.name}, large`}>
@@ -328,17 +495,16 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
           <X size={16} strokeWidth={1.8} aria-hidden="true" />
         </button>
       </div>
-      {tl && <Scrub tl={tl} pos={frame} onPos={(f) => { dir.current = f >= frame ? 1 : -1; setPos(f); }} />}
+      {tl && <Scrub tl={tl} pos={frame} cached={cached} onPos={(f) => moveTo(f, f >= frame ? 1 : -1)} />}
       <div className="wtf-viewer-bar">
         <span className="wtf-viewer-name" title={item.path}>{item.name}</span>
         {frameText && <span className="mono">{frameText}</span>}
+        {playText && <span className="mono wtf-viewer-play">{playText}</span>}
         {dims && <span className="mono dim">{`${dims[0]} × ${dims[1]}`}</span>}
         {url && <span className="mono">{zoomText}</span>}
         {loading && <span className="wtf-spinner" aria-label={wantFull ? 'Loading full resolution' : 'Loading'} />}
         {!loading && current?.full && <span className="wtf-viewer-tag" title="Every pixel of the file">Full</span>}
-        <span className="wtf-viewer-keys dim">
-          {tl ? '← → frame · ' : ''}↑ ↓ item{url ? ' · 1 100% · 0 fit' : ''} · Space close
-        </span>
+        <span className="wtf-viewer-keys dim">{keys}</span>
       </div>
     </div>
   );

@@ -5,6 +5,7 @@
 //! [cache]
 //! max_mb = 2048                # thumbnail cache size before old ones go
 //! full_mb = 4096               # full frames the viewer loaded at 100%, kept apart
+//! ram_mb = 0                   # RAM for frames of the clip being played; 0 = a quarter of the RAM
 //! [thumbs]
 //! local_jobs = 0               # thumbnails made at once on local disks; 0 = auto
 //! [server]
@@ -115,6 +116,8 @@ pub struct OpenWith {
 pub struct CacheConfig {
     pub max_mb: u64,
     pub full_mb: u64,
+    /// The playback cache, in RAM (see `play`); 0 = a quarter of the RAM.
+    pub ram_mb: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -142,7 +145,7 @@ impl Default for CacheConfig {
         // Grid thumbnails measured 3-25 KB, previews 15-60 KB: room for
         // well over 50k items.
         // Full frames: a 4K PNG is about 5-25 MB, so a few hundred of them.
-        CacheConfig { max_mb: 2048, full_mb: 4096 }
+        CacheConfig { max_mb: 2048, full_mb: 4096, ram_mb: 0 }
     }
 }
 
@@ -196,6 +199,15 @@ impl Config {
 
     pub fn full_cache_bytes(&self) -> u64 {
         self.cache.full_mb.saturating_mul(1 << 20)
+    }
+
+    /// The playback cache's RAM budget: as set, else a quarter of the
+    /// machine's (4 GB when that can't be read).
+    pub fn ram_cache_bytes(&self) -> u64 {
+        match self.cache.ram_mb {
+            0 => crate::play::total_memory().map_or(4 << 30, |m| m / 4),
+            mb => mb.saturating_mul(1 << 20),
+        }
     }
 
     /// How often an open share folder is re-read; zero = never.

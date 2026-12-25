@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use wtf_core::engine::ThumbJob;
 use wtf_core::meta::{DpxInfo, ExrInfo, ExrPart, ImageInfo, VideoInfo, box_size, primaries_name};
+use wtf_core::play::Clip;
 use wtf_core::seq::format_gaps;
 use wtf_core::thumbs::route;
 use wtf_core::{
@@ -636,6 +637,84 @@ impl TargetDto {
     }
 }
 
+/// A clip opened for playback (`play_open`).
+#[derive(Serialize, Debug, PartialEq)]
+pub struct PlayDto {
+    pub session: u64,
+    pub first: u64,
+    pub last: u64,
+    pub fps: f64,
+}
+
+impl TargetDto {
+    /// What plays for this target: a sequence over `first..=last`, or the
+    /// video at `path` by its metadata (`meta`, of the file named by
+    /// `meta_path`: a sequence's first frame, for its frame rate). Its fps
+    /// comes back too: the file's, else 24.
+    pub fn clip(&self, first: u64, last: u64, meta: &Meta) -> Result<(Clip, f64), String> {
+        let rate = |r: Option<f64>| r.filter(|f| f.is_finite() && *f > 0.0).unwrap_or(24.0);
+        match (&self.seq, &meta.format) {
+            (Some(s), format) => {
+                let fps = rate(match format {
+                    Format::Exr(e) => e.parts.first().and_then(|p| p.fps),
+                    Format::Dpx(d) => d.fps.map(f64::from),
+                    _ => None,
+                });
+                let clip = Clip::Sequence {
+                    dir: PathBuf::from(&s.dir),
+                    prefix: s.prefix.clone(),
+                    padding: s.padding,
+                    ext: s.ext.clone(),
+                    first,
+                    last: last.max(first),
+                };
+                Ok((clip, fps))
+            }
+            (None, Format::Video(v)) => {
+                let fps = rate(v.video.as_ref().and_then(|s| s.fps));
+                let frames = v
+                    .video
+                    .as_ref()
+                    .and_then(|s| s.frames)
+                    .filter(|&n| n > 0)
+                    .or_else(|| v.duration.map(|d| (d * fps).round() as u64).filter(|&n| n > 0))
+                    .ok_or("can't tell how long this video is")?;
+                Ok((Clip::Video { path: PathBuf::from(&self.path), fps, frames }, fps))
+            }
+            (None, _) => Err(meta.error.clone().unwrap_or_else(|| "not a video or a sequence".into())),
+        }
+    }
+}
+
+/// `wtfframe://localhost/<session>/<frame>[?ahead]`: a frame's JPEG from
+/// RAM, waiting for it to be made. 404 with the reason when it has no
+/// picture, 409 when another clip was opened since, 503 when it's still
+/// being made (ask again).
+pub fn frame_response(core: &wtf_core::Core, uri: &tauri::http::Uri) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::{Response, header};
+    let mut parts = uri.path().trim_matches('/').split('/').map(str::parse::<u64>);
+    let ahead = uri.query().is_some_and(|q| q.split('&').any(|p| p == "ahead"));
+    let reply = |status: u16, kind: &str, body: Vec<u8>| {
+        Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, kind)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            // A session's frames never change: let the webview keep them.
+            .header(header::CACHE_CONTROL, if status == 200 { "private, max-age=600" } else { "no-store" })
+            .body(body)
+            .expect("a valid response")
+    };
+    let (Some(Ok(session)), Some(Ok(frame)), None) = (parts.next(), parts.next(), parts.next()) else {
+        return reply(400, "text/plain", b"expected /<session>/<frame>".to_vec());
+    };
+    match core.player().frame(session, frame, ahead, std::time::Duration::from_secs(20)) {
+        Ok(jpeg) => reply(200, "image/jpeg", jpeg.as_ref().clone()),
+        Err(e) if e == "closed" => reply(409, "text/plain", e.into_bytes()),
+        Err(e) if e == "not yet" => reply(503, "text/plain", e.into_bytes()),
+        Err(e) => reply(404, "text/plain", e.into_bytes()),
+    }
+}
+
 impl From<TargetDto> for Target {
     fn from(t: TargetDto) -> Self {
         match t.seq {
@@ -900,6 +979,94 @@ mod tests {
         assert_eq!(v, json!({"type": "changed", "req": req}));
         core.close();
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Playback: a clip from a target, then its frames over `wtfframe://`
+    /// as the webview fetches them.
+    #[test]
+    fn playback_frames_over_the_protocol() {
+        let root = temp("play");
+        let dir = root.join("shots");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in [1, 2, 3, 5] {
+            image::RgbImage::from_pixel(64, 32, image::Rgb([f * 40, 0, 0]))
+                .save(dir.join(format!("p.{f:04}.png")))
+                .unwrap();
+        }
+        let (core, _events) = core(&root);
+        let target: TargetDto = serde_json::from_value(json!({
+            "path": path_str(&dir.join("p.0001.png")),
+            "seq": {"dir": path_str(&dir), "prefix": "p.", "padding": 4, "ext": "png"},
+        }))
+        .unwrap();
+        let meta = core.thumbnailer().meta(&dir.join("p.0001.png"));
+        let (clip, fps) = target.clip(1, 5, &meta).unwrap();
+        assert_eq!(fps, 24.0, "no rate in a PNG: 24");
+        let o = core.player().open(clip, 1, usize::MAX);
+        let get = |path: &str| {
+            let r = frame_response(&core, &path.parse().unwrap());
+            (r.status().as_u16(), r.headers().get("access-control-allow-origin").is_some(), r.into_body())
+        };
+        let (status, cors, body) = get(&format!("wtfframe://localhost/{}/2", o.session));
+        assert_eq!((status, cors), (200, true));
+        assert_eq!(image::load_from_memory(&body).unwrap().width(), 64);
+        let (status, _, body) = get(&format!("wtfframe://localhost/{}/4", o.session));
+        assert_eq!((status, String::from_utf8(body).unwrap().as_str()), (404, "Frame 4 is missing"));
+        assert_eq!(get(&format!("wtfframe://localhost/{}/9", o.session)).0, 404, "outside the range");
+        // What the UI asks when an image load fails (it can't read the 404).
+        let why = |f| core.player().reason(o.session, f);
+        assert_eq!((why(4), why(2)), (Some("Frame 4 is missing".to_owned()), None));
+        assert_eq!(get("wtfframe://localhost/nope").0, 400);
+        // The UI's cached line.
+        let t0 = std::time::Instant::now();
+        while core.player().cached(o.session) != [(1, 3), (5, 5)] {
+            assert!(t0.elapsed().as_secs() < 30, "{:?}", core.player().cached(o.session));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Another clip opened: the old session's frames answer 409.
+        let still: TargetDto =
+            serde_json::from_value(json!({"path": path_str(&dir.join("p.0001.png")), "seq": null})).unwrap();
+        assert!(still.clip(0, 0, &meta).is_err(), "a still doesn't play");
+        let o2 = core.player().open(
+            Clip::Sequence {
+                dir: dir.clone(),
+                prefix: "p.".into(),
+                padding: 4,
+                ext: "png".into(),
+                first: 5,
+                last: 5,
+            },
+            5,
+            1,
+        );
+        assert_eq!(get(&format!("wtfframe://localhost/{}/2", o.session)).0, 409);
+        assert_eq!(core.player().reason(o.session, 2).as_deref(), Some("closed"));
+        assert_eq!(get(&format!("wtfframe://localhost/{}/5", o2.session)).0, 200);
+        core.close();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_video_clip_from_its_metadata() {
+        use wtf_core::meta::VideoStream;
+        let target: TargetDto = serde_json::from_value(json!({"path": "/v/a.mov", "seq": null})).unwrap();
+        let video = |duration: Option<f64>, fps: Option<f64>, frames: Option<u64>| Meta {
+            format: Format::Video(VideoInfo {
+                duration,
+                video: Some(VideoStream { fps, frames, ..VideoStream::default() }),
+                ..VideoInfo::default()
+            }),
+            ..Meta::default()
+        };
+        let (clip, fps) = target.clip(0, 0, &video(Some(10.0), Some(25.0), None)).unwrap();
+        assert_eq!((clip, fps), (Clip::Video { path: "/v/a.mov".into(), fps: 25.0, frames: 250 }, 25.0));
+        let (clip, _) = target.clip(0, 0, &video(Some(10.0), None, Some(239))).unwrap();
+        assert_eq!(
+            clip,
+            Clip::Video { path: "/v/a.mov".into(), fps: 24.0, frames: 239 },
+            "the stream's count wins"
+        );
+        assert!(target.clip(0, 0, &video(None, Some(25.0), None)).is_err());
     }
 
     fn facts(f: &[FactDto]) -> Vec<(&str, &str)> {

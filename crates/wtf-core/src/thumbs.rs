@@ -422,6 +422,28 @@ impl Thumbnailer {
         if let Some(r) = self.lookup_or_fetch(src, size, at, &key) {
             return r;
         }
+        let bytes = self.render(route, src, size, at)?;
+        self.cache_for(size)?.store(&key, src, &bytes)
+    }
+
+    /// `frame`'s encoded picture, kept nowhere: for the playback cache,
+    /// which holds its own in RAM and would only churn the disk's. A copy
+    /// already on disk, or thumbd's, still saves the decode.
+    pub fn frame_bytes(&self, src: &Path, size: ThumbSize, at: Option<f64>) -> Result<Vec<u8>, String> {
+        let (route, key) = self.key(src, size, at)?;
+        if let Some(hit) = self.cache_for(size)?.lookup(&key, src) {
+            return std::fs::read(hit).map_err(|e| e.to_string());
+        }
+        match self.service.as_ref().map(|s| s.frame(src, size, at)) {
+            Some(Fetch::Got(bytes)) => return Ok(bytes),
+            Some(Fetch::Failed(why)) => return Err(why),
+            _ => {}
+        }
+        self.render(route, src, size, at)
+    }
+
+    /// Decode `src` and encode it at `size`.
+    fn render(&self, route: Route, src: &Path, size: ThumbSize, at: Option<f64>) -> Result<Vec<u8>, String> {
         let px = size.px();
         let rgb = match route {
             Route::Image => decode_image(src, px).or_else(|e| {
@@ -433,8 +455,7 @@ impl Thumbnailer {
             Route::Ffmpeg => self.ffmpeg_rgb(src, px, None, &[]),
             Route::Video => self.video_frame(src, px, at),
         }?;
-        let bytes = encode(&rgb, size)?;
-        self.cache_for(size)?.store(&key, src, &bytes)
+        encode(&rgb, size)
     }
 
     fn video_frame(&self, src: &Path, px: u32, at: Option<f64>) -> Result<RgbImage, String> {

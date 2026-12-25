@@ -581,6 +581,13 @@ export default function App() {
   useEffect(() => {
     if (viewing && !showViewer) setViewing(false);
   }, [viewing, showViewer]);
+  // Closed: the playback cache's RAM goes back (stepping between items
+  // keeps it, so going back to one is instant).
+  const wasShowing = useRef(false);
+  useEffect(() => {
+    if (wasShowing.current && !showViewer) api.playClose(true).catch(() => {});
+    wasShowing.current = showViewer;
+  }, [showViewer]);
 
   // Inspect the selection: header facts plus the large preview, ahead of the
   // grid's thumbnails. Debounced so arrowing through a folder only asks for

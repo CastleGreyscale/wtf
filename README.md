@@ -84,6 +84,17 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     (Shift: 10), Home and End, or the scrub bar under the picture, which
     marks missing frames in red; stepping onto one says so. Up and Down
     move to the previous or next item; Space or Esc closes.
+  - Playback, as in a compositor's RAM preview: K plays and pauses, L
+    plays forward and J backward (press again for 2×, 4×, 8×), looping.
+    A video or sequence's frames fill RAM from the playhead as soon as it
+    opens (a green line on the scrub bar shows what's in), so stepping
+    and playing are instant once they're in; a frame not in yet is
+    dropped to keep time. A video is read front to back by one ffmpeg
+    (a 4K H.264 clip fills at 160+ frames a second here, 4K ProRes from
+    the share at about 110); a sequence's frames are made in parallel.
+    The budget is `ram_mb` (below), a quarter of the RAM by default; a
+    clip longer than that plays through as a rolling window. Silent for
+    now.
   - Full frames are kept in a cache of their own (`full_mb`, below), so
     they never push out thumbnails. thumbd makes these too when it serves
     the file; an older thumbd leaves them to WTF.
@@ -137,6 +148,7 @@ and screenshots without the app.
 [cache]
 max_mb = 2048                # least recently used thumbnails go past this
 full_mb = 4096               # full-resolution frames from the large view, kept apart
+ram_mb = 0                   # RAM for playback frames; 0 = a quarter of the machine's
 [thumbs]
 local_jobs = 0               # thumbnails made at once on local disks; 0 = half the cores, up to 6
 [server]
@@ -206,6 +218,8 @@ In the large view:
 | Space, Esc | Close |
 | Left / Right | Previous / next frame of a sequence or video (Shift: 10); on a still, the previous / next item |
 | Home / End | First / last frame |
+| K | Play / pause |
+| L / J | Play forward / backward; again: faster (up to 8×) |
 | Up / Down | Previous / next item |
 | 1, double-click | 100% (double-click again: fit) |
 | 0, F | Fit |
