@@ -954,6 +954,7 @@ mod tests {
         st.open = None;
         drop(st);
         p.stop();
+        drop(p); // Windows won't delete the cache while it's open
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
