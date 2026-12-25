@@ -51,7 +51,7 @@ impl Target {
 
     /// The files this is right now: the path, or the sequence's frames,
     /// lowest first.
-    fn files(&self) -> Result<Vec<PathBuf>, String> {
+    pub fn files(&self) -> Result<Vec<PathBuf>, String> {
         match self {
             Target::Path(p) => {
                 // symlink_metadata: a dangling link can still be renamed.

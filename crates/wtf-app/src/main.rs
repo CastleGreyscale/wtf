@@ -5,6 +5,7 @@
 //! the Channel it passed in, followed by the metadata and thumbnails the UI
 //! asks for while it's open. All state and work live in wtf-core.
 
+mod dragout;
 mod dto;
 
 use std::path::{Path, PathBuf};
@@ -280,6 +281,26 @@ async fn blocking<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| format!("Stopped: {e}"))?
 }
 
+/// Drag `targets` out of the window as a system drag of their files (see
+/// `dragout`); `thumb` is the first one's thumbnail source, for the
+/// picture under the cursor.
+#[tauri::command]
+async fn drag_out(
+    targets: Vec<TargetDto>,
+    thumb: Option<String>,
+    window: tauri::WebviewWindow,
+    app: State<'_, App>,
+) -> Result<(), String> {
+    let thumbs = app.core.thumbnailer();
+    let (paths, icon) = blocking(move || {
+        let targets: Vec<Target> = targets.into_iter().map(Target::from).collect();
+        let paths = dragout::paths(&targets)?;
+        Ok((paths, dragout::icon(&thumbs, thumb.as_deref().map(Path::new))))
+    })
+    .await?;
+    dragout::start(window, paths, icon).await
+}
+
 /// The apps an item can be opened in: configured ones, then the desktop's.
 #[tauri::command]
 async fn open_with_list(target: TargetDto) -> Result<Vec<ChoiceDto>, String> {
@@ -490,6 +511,7 @@ fn main() {
             inspect,
             view_frame,
             scrub_frame,
+            drag_out,
             play_open,
             play_steer,
             play_cached,

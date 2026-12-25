@@ -104,6 +104,12 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     (a 4K H.264 clip's take ~0.3–0.6 s each to make; thumbd makes them
     for files it serves). A file too big to preview over the share isn't
     scrubbed until its preview is made.
+  - Drag out to other apps: drag items past the edge of the window and
+    the drag becomes the system's, so they drop into Resolve's media pool,
+    Blender, Nuke's node graph or a file manager as files. A sequence
+    carries every frame (apps make one clip of a dropped run of numbered
+    frames). It always copies, so it works from a server share too.
+    Inside the window, dropping on a folder still moves items there.
   - Full frames are kept in a cache of their own (`full_mb`, below), so
     they never push out thumbnails. thumbd makes these too when it serves
     the file; an older thumbd leaves them to WTF.

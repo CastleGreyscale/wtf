@@ -112,7 +112,8 @@ Footage → Files to leave room for wider scope).
     `pull_control`, `pulled`, `view_frame` (the large view: a
     target, a sequence frame or a video `at`, large|full, `ahead`),
     `scrub_frame` (hover-scrub: sample k of n, grid|preview, `ahead`;
-    answers `{ file, frame }`), and playback: `play_open`, `play_steer`, `play_cached`, `play_why`,
+    answers `{ file, frame }`), `drag_out` (targets + a thumb source),
+    and playback: `play_open`, `play_steer`, `play_cached`, `play_why`,
     `play_close`, with frames served from RAM by the `wtfframe://`
     protocol (`dto::frame_response`; `http://wtfframe.localhost` on
     Windows). The UI loads frames as images, not `fetch`: wry registers
@@ -279,12 +280,21 @@ Footage → Files to leave room for wider scope).
     mounted under `~` (not the doc's 10.10.10.1 and `/srv/assets`).
   - Merged (PRs #11, #12); Brad installed it on the server.
 - M6 (polish), one PR per part, in this order: large view, hover-scrub,
-  frame-range pulls, drag-out to apps, OCIO. Large view decided with Brad:
+  drag-out to apps, OCIO. Large view decided with Brad:
   - Quick Look–like, inside the window (over `.wtf-body`), Space toggles,
     Esc closes, Up/Down = item, Left/Right = frame (item on a still).
   - Fit from Large (2.5K), Full only when zoomed past what Large holds.
   - Sequences and video: step + scrub bar with gaps marked, no playback.
   - An older thumbd answers 400 to large/full: WTF decodes locally.
+- M6 frame-range pulls: dropped (Brad: you want the whole sequence;
+  trimming would muddy the waters). Don't add range pulls or handles.
+- M6 drag-out (Brad): the in-window pointer drag hands over to a system
+  drag once the pointer leaves the window (`dragOut` in App.jsx →
+  `drag_out` → `dragout.rs`, the `drag` crate: GTK on Linux, OLE on
+  Windows, on the main thread). A sequence carries every frame
+  (`Target::files`); always a copy, so it starts on read-only shares
+  too (dropping onto folders there stays off). The icon is the first
+  item's cached grid thumbnail, never a decode.
 - M6 hover-scrub (Brad): 20 fixed samples per clip (not every frame),
   at grid size in cells and preview size in the detail panel, made only
   on hover (no background pre-making), on mouse move (no modifier key);
