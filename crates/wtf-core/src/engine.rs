@@ -549,6 +549,10 @@ impl Pool {
             };
             let id = task.id();
             let ev = self.run(req, remote, task);
+            // Sent before the slot is given back: otherwise the next job
+            // can start, finish and report first, and results arrive out
+            // of priority order.
+            let _ = self.events.send(ev);
             {
                 let mut q = self.lock();
                 q.running -= 1;
@@ -557,7 +561,6 @@ impl Pool {
                 }
             }
             self.wake.notify_one();
-            let _ = self.events.send(ev);
         }
     }
 
