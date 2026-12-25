@@ -7,6 +7,8 @@
 //!   colour view here (`color`).
 //! - DPX, video and the rest come back as 8-bit RGB (PPM), shown as stored:
 //!   log DPX looks flat, which is honest about what's on disk.
+//! - Audio files come back as a waveform picture (ffmpeg's showwavespic),
+//!   always made here: thumbd before audio would only refuse them.
 //! - Unless someone set the item's input colour space (the viewer's picker,
 //!   kept in `index.sqlite`): then it goes through the view too, by ffmpeg's
 //!   `lut3d` and a `.cube` written here, or in process for what the `image`
@@ -99,6 +101,8 @@ const MATTE: [f32; 3] = [43.0, 43.0, 43.0];
 /// Points along each edge of a view's `.cube` for ffmpeg: the usual size
 /// for footage LUTs, and quick for ffmpeg to load on every thumbnail.
 const CUBE_N: usize = 33;
+/// A waveform's colour: a light grey on the well's.
+const WAVE_COLOUR: &str = "0xb4b4b4";
 
 /// How a file becomes pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +115,8 @@ pub enum Route {
     Ffmpeg,
     /// ffmpeg, one frame 10% in.
     Video,
+    /// ffmpeg, the whole file drawn as a waveform.
+    Audio,
 }
 
 pub fn route(ext: &str) -> Option<Route> {
@@ -122,6 +128,7 @@ pub fn route(ext: &str) -> Option<Route> {
         // Camera raw and proprietary cinema formats need their own SDKs.
         "r3d" | "braw" | "ari" => return None,
         _ if media_class(&ext) == MediaClass::Video => Route::Video,
+        _ if media_class(&ext) == MediaClass::Audio => Route::Audio,
         _ => return None,
     })
 }
@@ -502,8 +509,7 @@ impl Thumbnailer {
         src: &Path,
         size: ThumbSize,
         at: Option<f64>,
-        key: &str,
-        look: Option<&str>,
+        (route, key, look): (Route, &str, Option<&str>),
     ) -> Option<Result<PathBuf, String>> {
         let cache = match self.cache_for(size) {
             Ok(c) => c,
@@ -512,7 +518,7 @@ impl Thumbnailer {
         if let Some(hit) = cache.lookup(key, src) {
             return Some(Ok(hit));
         }
-        match self.service.as_ref()?.frame(src, size, at, look) {
+        match self.service.as_ref().filter(|_| route != Route::Audio)?.frame(src, size, at, look) {
             Fetch::Got(bytes) => Some(cache.store(key, src, &bytes)),
             // thumbd read the file next to the disk with the same decoders:
             // trying again here would only cost the network.
@@ -525,7 +531,7 @@ impl Thumbnailer {
     /// thumbd); None otherwise. For files too big to read over a share.
     pub fn without_decoding(&self, src: &Path, size: ThumbSize) -> Option<Result<PathBuf, String>> {
         match self.key(src, size, None, self.look_for(src)) {
-            Ok((_, key, tag)) => self.lookup_or_fetch(src, size, None, &key, tag.as_deref()),
+            Ok((route, key, tag)) => self.lookup_or_fetch(src, size, None, (route, &key, tag.as_deref())),
             Err(e) => Some(Err(e)),
         }
     }
@@ -551,7 +557,7 @@ impl Thumbnailer {
         look: Look,
     ) -> Result<PathBuf, String> {
         let (route, key, tag) = self.key(src, size, at, look)?;
-        if let Some(r) = self.lookup_or_fetch(src, size, at, &key, tag.as_deref()) {
+        if let Some(r) = self.lookup_or_fetch(src, size, at, (route, &key, tag.as_deref())) {
             return r;
         }
         let bytes = self.render(route, src, size, at, look)?;
@@ -597,7 +603,12 @@ impl Thumbnailer {
         if let Some(hit) = self.cache_for(size)?.lookup(&key, src) {
             return std::fs::read(hit).map_err(|e| e.to_string());
         }
-        match self.service.as_ref().map(|s| s.frame(src, size, at, tag.as_deref())) {
+        match self
+            .service
+            .as_ref()
+            .filter(|_| route != Route::Audio)
+            .map(|s| s.frame(src, size, at, tag.as_deref()))
+        {
             Some(Fetch::Got(bytes)) => return Ok(bytes),
             Some(Fetch::Failed(why)) => return Err(why),
             _ => {}
@@ -616,7 +627,7 @@ impl Thumbnailer {
     ) -> Result<Vec<u8>, String> {
         let px = size.px();
         // A space set by hand puts display-referred files through the view.
-        let forced = look.forced.filter(|_| route != Route::Linear);
+        let forced = look.forced.filter(|_| !matches!(route, Route::Linear | Route::Audio));
         let cube = forced.map(|s| self.cube(look.view, s)).transpose()?;
         let cube = cube.as_deref();
         let rgb = match route {
@@ -632,8 +643,25 @@ impl Thumbnailer {
             Route::Linear => self.ffmpeg_linear(src, px, look),
             Route::Ffmpeg => self.ffmpeg_rgb(src, px, None, &[], cube),
             Route::Video => self.video_frame(src, px, at, cube),
+            Route::Audio => self.waveform(src, px.min(ThumbSize::Large.px())),
         }?;
         encode(&rgb, size)
+    }
+
+    /// `src`'s first audio stream as a waveform `px` wide (16:9, as the
+    /// image wells are), loudest peaks reaching the edges, over the well's
+    /// grey. The square-root scale keeps quiet passages visible.
+    fn waveform(&self, src: &Path, px: u32) -> Result<RgbImage, String> {
+        let (w, h) = (px, (px * 9 / 16) & !1);
+        let mut cmd = self.tools.ffmpeg()?;
+        cmd.arg("-i").arg(src).args(["-filter_complex"]).arg(format!(
+            "[0:a:0]aformat=channel_layouts=mono,\
+             showwavespic=s={w}x{h}:colors={WAVE_COLOUR}:scale=sqrt:draw=full:filter=peak"
+        ));
+        cmd.args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"]);
+        let png = tools::run(cmd, FFMPEG_TIMEOUT)?;
+        let img = image::load_from_memory(&png).map_err(|e| format!("ffmpeg: {e}"))?;
+        Ok(over_matte(&img))
     }
 
     fn video_frame(
@@ -962,6 +990,10 @@ mod tests {
         assert_eq!(route("png"), Some(Route::Image));
         assert_eq!(route("dpx"), Some(Route::Ffmpeg));
         assert_eq!(route("mov"), Some(Route::Video));
+        assert_eq!(
+            (route("WAV"), route("flac"), route("mp3")),
+            (Some(Route::Audio), Some(Route::Audio), Some(Route::Audio))
+        );
         assert_eq!((route("cr2"), route("r3d"), route("nk")), (None, None, None));
         assert!(reads_whole_file("exr") && !reads_whole_file("mov"));
     }
@@ -1196,6 +1228,30 @@ mod tests {
         assert_eq!(t.thumbnail(&png, ThumbSize::Grid).unwrap(), before);
         drop(t);
         assert_eq!(thumbnailer(&dir).colour(&png), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn audio_is_drawn_as_a_waveform() {
+        let dir = temp("wave");
+        let t = thumbnailer(&dir);
+        let wav = dir.join("tone.wav");
+        // Silent for a second, then loud: the picture's left is flat.
+        if !ffmpeg_make(
+            &t,
+            &["-f", "lavfi", "-i", "sine=f=220:d=4,volume='if(lt(t,1),0,8)':eval=frame", "-ac", "2"],
+            &wav,
+        ) {
+            return;
+        }
+        let file = t.thumbnail(&wav, ThumbSize::Grid).unwrap();
+        let img = image::open(&file).unwrap().to_rgb8();
+        assert_eq!(img.dimensions(), (352, 198));
+        let column = |x: u32| (0..198).filter(|&y| img.get_pixel(x, y).0[0] > 120).count();
+        assert!(column(20) < 6, "silence is a line at most: {}", column(20));
+        assert!(column(250) > 60, "the loud part fills the height: {}", column(250));
+        assert!(img.get_pixel(250, 2).0[0].abs_diff(43) < 12, "the well's grey behind it");
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

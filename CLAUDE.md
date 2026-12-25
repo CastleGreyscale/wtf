@@ -114,7 +114,9 @@ Footage → Files to leave room for wider scope).
     `scrub_frame` (hover-scrub: sample k of n, grid|preview, `ahead`;
     answers `{ file, frame }`), `drag_out` (targets + a thumb source),
     `colour_spaces` and `colour_set` (target, space name or null; the UI
-    then lists the folder again so every picture is remade), and playback: `play_open`, `play_steer`, `play_cached`, `play_why`,
+    then lists the folder again so every picture is remade), sound:
+    `audio_play` (target, at seconds), `audio_stop`, `audio_clock`,
+    `audio_volume`, and playback: `play_open`, `play_steer`, `play_cached`, `play_why`,
     `play_close`, with frames served from RAM by the `wtfframe://`
     protocol (`dto::frame_response`; `http://wtfframe.localhost` on
     Windows). The UI loads frames as images, not `fetch`: wry registers
@@ -227,6 +229,21 @@ Footage → Files to leave room for wider scope).
     samples over -0.125..1.125, extrapolated) and a matrix to ACEScg, and
     checks the split against OCIO.
   - DPX and video are shown as stored, unless a space is set.
+  - Audio files (`Route::Audio`): a waveform (ffmpeg `showwavespic`, peak,
+    sqrt scale, 16:9) over the well's grey. Never fetched from thumbd
+    (`lookup_or_fetch` skips it) and thumbd's scan skips them: a thumbd
+    from before audio would answer 422 and the item would show failed.
+- Sound (`wtf-app/src/audio.rs`, not wtf-core: thumbd builds static with
+  no ALSA): cpal on the default output, ffmpeg decoding `-ss at` to f32le
+  at the device's rate and channels into an rtrb ring; the callback counts
+  frames played, which is `audio_clock`. One sound at a time, on its own
+  thread (cpal streams aren't Send everywhere). The Viewer plays sound at
+  1x forward only and then times pictures by the clock (polled every
+  50 ms, re-anchoring when it advances; waits up to 600 ms for it to
+  start, and carries on by the wall clock past its end). An audio file's
+  timeline is in 1/100 s (`AUDIO_FPS`), arrows step 1 s. Volume and mute
+  live in localStorage (`wtf.volume`); the slider is squared to gain.
+  ALSA's null device consumes instantly, so it can't test timing.
   - Sequences are drawn from the middle frame on disk; metadata comes from
     the first frame.
 - The UI may only load images from the cache folder: that's all the asset
@@ -333,6 +350,9 @@ Footage → Files to leave room for wider scope).
   (`Target::files`); always a copy, so it starts on read-only shares
   too (dropping onto folders there stays off). The icon is the first
   item's cached grid thumbnail, never a decode.
+- M6 sound (Brad): waveforms for audio files (grid and large view, with
+  a playhead), sound at 1x forward only, mute (M) + slider remembered,
+  only in the large view.
 - M6 OCIO (Brad): ACES 1.0 SDR by default; an EXR naming no colour
   space is Linear Rec.709; the view applies everywhere; videos stay as
   stored, unless the large view's Input picker sets a space for the item

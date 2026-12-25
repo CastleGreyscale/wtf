@@ -125,6 +125,14 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     scaler clamps floats, so WTF uses its `zscale` filter (zimg) where the
     ffmpeg has it, as most builds do. Videos, DPX and ordinary images are
     shown as stored.
+  - Sound: the large view plays a video's sound, and audio files (WAV,
+    FLAC, MP3, AIFF...), at 1x forward; faster and reverse are silent.
+    While it plays the pictures follow the sound, so they stay in sync.
+    Audio files get a waveform as their picture, in the grid and the
+    large view, where a playhead line crosses it. The viewer bar has a
+    mute button (M) and a volume slider, kept between runs. Nothing else
+    makes sound: hovering and selecting stay quiet. Waveforms are always
+    drawn by WTF, never asked of thumbd.
   - Input colour space, per item: the large view's Input picker says what
     an item's pixels really are, when its header doesn't or is wrong:
     scene-linear (Linear Rec.709, ACEScg, ACES2065-1, Rec.2020, P3),
@@ -146,7 +154,8 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
 
 Requires Rust 1.93+ and [bun](https://bun.sh). On Linux, also WebKitGTK 4.1 and
 libsoup 3 development files (Arch: `webkit2gtk-4.1`; Debian/Ubuntu:
-`libwebkit2gtk-4.1-dev`). On Windows, also the Visual Studio Build Tools
+`libwebkit2gtk-4.1-dev`), and ALSA's for sound (Arch: `alsa-lib`;
+Debian/Ubuntu: `libasound2-dev`; PipeWire and PulseAudio play through it). On Windows, also the Visual Studio Build Tools
 (the "Desktop development with C++" workload); the app runs on the WebView2
 runtime Windows already has. CI builds a Windows installer for every pull
 request and push to main: it's in the run's artifacts as `wtf-windows-nsis`.

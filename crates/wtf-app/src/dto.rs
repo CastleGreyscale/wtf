@@ -203,6 +203,8 @@ pub struct ClipDto {
     duration: Option<f64>,
     fps: Option<f64>,
     frames: Option<u64>,
+    /// It has an audio stream: the large view plays it.
+    audio: bool,
 }
 
 impl MetaDto {
@@ -235,6 +237,7 @@ impl MetaDto {
                     duration: v.duration,
                     fps: v.video.as_ref().and_then(|s| s.fps),
                     frames: v.video.as_ref().and_then(|s| s.frames),
+                    audio: !v.audio.is_empty(),
                 }),
                 _ => None,
             },

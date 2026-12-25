@@ -37,7 +37,7 @@ const MEDIA = { exr: 'image', png: 'image', jpg: 'image', mov: 'video', mp4: 'vi
 const file = (dir, name) => {
   const ext = name.includes('.') ? name.split('.').pop() : null;
   const media = MEDIA[ext] || 'other';
-  const thumb = media === 'image' || media === 'video' ? `${dir}/${name}` : null;
+  const thumb = media === 'image' || media === 'video' || media === 'audio' ? `${dir}/${name}` : null;
   return {
     name, path: `${dir}/${name}`, kind: 'file', hidden: name.startsWith('.'), ext, media, thumb, seq: null,
     remake: (d, n = name) => file(d, n),
@@ -99,6 +99,10 @@ export async function call(cmd, args) {
     case 'inspect': return inspect(args.req, args.slot, args.path, args.preview);
     case 'view_frame': return viewFrame(args);
     case 'scrub_frame': return scrubFrame(args);
+    case 'audio_play': sound = { at: args.at, t: performance.now(), path: args.target.path }; console.info('mock audio_play', args.target.path, args.at.toFixed(2)); return undefined;
+    case 'audio_stop': if (sound) console.info('mock audio_stop'); sound = null; return undefined;
+    case 'audio_clock': return sound ? sound.at + (performance.now() - sound.t) / 1000 : null;
+    case 'audio_volume': console.info('mock audio_volume', args.volume, args.muted); return undefined;
     case 'colour_spaces': return SPACES;
     case 'colour_set': {
       const key = colourKey(args.target);
@@ -197,6 +201,8 @@ const SPACES = [
   ['slog3-sgamut3', 'Sony S-Log3 S-Gamut3', 'Camera log'],
 ].map(([name, label, group]) => ({ name, label, group }));
 const colours = new Map();
+/** The sound playing: { at, t, path }; its clock runs from `at` seconds at `t`. */
+let sound = null;
 const colourKey = (t) => (t.seq ? `${t.seq.dir}/${t.seq.prefix}${'#'.repeat(t.seq.padding)}.${t.seq.ext}` : t.path);
 function colourFor(path) {
   if (colours.has(path)) return colours.get(path);
@@ -204,7 +210,22 @@ function colourFor(path) {
   return m ? colours.get(`${m[1]}${'#'.repeat(m[2].length)}.${m[3]}`) ?? null : null;
 }
 
+/** An audio file's picture: a made-up waveform, the same for the same name. */
+function waveform(source, w, h) {
+  let seed = 0;
+  for (const c of source) seed = (seed * 31 + c.charCodeAt(0)) % 9973;
+  const bars = [];
+  for (let x = 0; x < 160; x++) {
+    const a = 6 + 30 * Math.abs(Math.sin(x / 9 + seed) * Math.sin(x / 23 + seed / 7));
+    bars.push(`<rect x="${x}" y="${45 - a}" width="0.8" height="${2 * a}"/>`);
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 160 90" preserveAspectRatio="none">
+    <rect width="160" height="90" fill="#2b2b2b"/><g fill="#b4b4b4">${bars.join('')}</g></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 function picture(source, w, h, label = null, fine = false) {
+  if (source.endsWith('.wav')) return waveform(source, w, h);
   const name = source.split('/').pop();
   let hue = 0;
   for (const c of name.replace(/\d+/g, '')) hue = (hue * 31 + c.charCodeAt(0)) % 360;
@@ -270,11 +291,17 @@ const META = {
     ],
     size: 48_234_112,
   }),
+  wav: () => ({
+    video: { duration: 42.5, fps: null, frames: null, audio: true },
+    heading: 'WAV',
+    facts: [{ k: 'Duration', v: '00:00:42.50' }, { k: 'Audio', v: 'pcm_s24le · 48 kHz · stereo' }],
+    size: 31_457_280,
+  }),
   png: () => ({ dims: [1920, 1080], heading: 'PNG', facts: [{ k: 'Resolution', v: '1920 × 1080' }, { k: 'Colour', v: 'RGBA, 16-bit' }], size: 6_120_448 }),
   jpg: () => ({ dims: [3840, 2160], heading: 'JPEG', facts: [{ k: 'Resolution', v: '3840 × 2160' }, { k: 'Colour', v: 'RGB, 8-bit' }], size: 2_402_011 }),
   mov: () => ({
     dims: [1920, 1080],
-    video: { duration: 10.01, fps: 23.976, frames: 240 },
+    video: { duration: 10.01, fps: 23.976, frames: 240, audio: true },
     heading: 'QuickTime / MOV',
     facts: [
       { k: 'Codec', v: 'prores · HQ' },

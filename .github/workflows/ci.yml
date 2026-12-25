@@ -37,7 +37,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev ffmpeg
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev libasound2-dev ffmpeg
 
       # Before cargo: tauri::generate_context! reads ui/dist (frontendDist).
       - name: Build UI

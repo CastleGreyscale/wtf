@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use wtf_core::thumbs::{Cache, ThumbSize, Thumbnailer, route};
+use wtf_core::thumbs::{Cache, Route, ThumbSize, Thumbnailer, route};
 use wtf_core::tools::Tools;
 use wtf_core::{EntryFlags, Grouper, ItemKind};
 
@@ -146,7 +146,8 @@ fn walk_one(dir: &Path) -> (Vec<PathBuf>, Vec<Job>) {
             ItemKind::Dir => subdirs.push(item.path),
             ItemKind::File => {
                 let ext = item.path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                if route(ext).is_some() {
+                // Waveforms are always drawn by WTF itself (see `thumbs`).
+                if route(ext).is_some_and(|r| r != Route::Audio) {
                     jobs.push(Job { thumb: item.path.clone(), meta: item.path });
                 }
             }
