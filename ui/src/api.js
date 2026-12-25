@@ -150,6 +150,15 @@ export function targetOf(item) {
 export const dragOut = (items) =>
   call('drag_out', { targets: items.map(targetOf), thumb: items.find((i) => i.thumb)?.thumb ?? null });
 
+/**
+ * "Copy for Nuke": `items` as Nuke Read nodes, script text to paste into its
+ * Node Graph. Resolves to { text, count, skipped }: what a Read doesn't take
+ * (sound, folders, scenes) is left out and counted.
+ */
+export const nukeReads = (items) => call('nuke_reads', {
+  items: items.map((i) => ({ ...targetOf(i), first: i.seq?.first ?? null, last: i.seq?.last ?? null })),
+});
+
 /** Play an item's sound (a video's, or an audio file) from `at` seconds; resolves once it's started. */
 export const audioPlay = (item, at) => call('audio_play', { target: targetOf(item), at });
 export const audioStop = () => call('audio_stop');

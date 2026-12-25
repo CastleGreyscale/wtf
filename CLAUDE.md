@@ -113,6 +113,8 @@ Footage → Files to leave room for wider scope).
     target, a sequence frame or a video `at`, large|full, `ahead`),
     `scrub_frame` (hover-scrub: sample k of n, grid|preview, `ahead`;
     answers `{ file, frame }`), `drag_out` (targets + a thumb source),
+    `nuke_reads` (targets with a sequence's first/last; answers
+    `{ text, count, skipped }`),
     `colour_spaces` and `colour_set` (target, space name or null; the UI
     then lists the folder again so every picture is remade), sound:
     `audio_play` (target, at seconds), `audio_stop`, `audio_clock`,
@@ -349,7 +351,20 @@ Footage → Files to leave room for wider scope).
   Windows, on the main thread). A sequence carries every frame
   (`Target::files`); always a copy, so it starts on read-only shares
   too (dropping onto folders there stays off). The icon is the first
-  item's cached grid thumbnail, never a decode.
+  item's cached grid thumbnail, never a decode. Tried by Brad on Linux
+  (Hyprland): Resolve works; Blender takes an mp4, an EXR sequence lands
+  as one image (Offset = first frame − 1, or the VSE); Natron doesn't;
+  Artcraft apps take no drags from anywhere. Nuke (17.1, Qt on xcb, so
+  XWayland) takes no drops from Wayland apps at all, Thunar's included:
+  not ours to fix. Instead "Copy for Nuke" (`nuke_reads`, core `nuke`)
+  copies Read nodes as script text for Ctrl+V in the Node Graph: a
+  sequence's `####` path with its listed range, a video 1..=frames from
+  its metadata (none when unknown: Nuke works it out), a deep EXR a
+  DeepRead, paths quoted for Tcl, nodes 110 apart. Checked by pasting
+  into Nuke in terminal mode (`nuke.nodePaste`): ranges, formats and
+  pixels come through. The `drag` crate's GTK side can't offer
+  text/plain, so dragging the text instead would need our own GTK drag
+  source.
 - M6 sound (Brad): waveforms for audio files (grid and large view, with
   a playhead), sound at 1x forward only, mute (M) + slider remembered,
   only in the large view.

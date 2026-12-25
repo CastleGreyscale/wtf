@@ -110,6 +110,7 @@ export async function call(cmd, args) {
       else colours.delete(key);
       return undefined;
     }
+    case 'nuke_reads': return nukeReads(args.items);
     case 'drag_out': console.info('mock drag_out', JSON.stringify(args.targets.map((t) => t.path))); return undefined;
     case 'play_open': return playOpen(args);
     case 'play_steer': return undefined;
@@ -270,6 +271,24 @@ function thumbEvent(r, { slot, source, force }, size) {
   }
   const [w, h] = size === 'grid' ? [352, 198] : [768, 432];
   return { ...base, type: 'thumb', file: picture(source, w, h) };
+}
+
+// The core's nuke::script, roughly: braces round a path with a space.
+function nukeReads(items) {
+  const reads = [];
+  for (const t of items) {
+    const ext = t.path.split('.').pop().toLowerCase();
+    const media = t.seq ? 'image' : MEDIA[ext];
+    if (media !== 'image' && media !== 'video') continue;
+    const file = t.seq ? `${t.seq.dir}/${t.seq.prefix}${'#'.repeat(t.seq.padding)}.${t.seq.ext}` : t.path;
+    const frames = media === 'video' ? (META[ext]?.().video?.frames ?? 240) : null;
+    const range = t.seq ? [t.first, t.last] : frames && [1, frames];
+    const r = range ? ` first ${range[0]}\n last ${range[1]}\n origfirst ${range[0]}\n origlast ${range[1]}\n origset true\n` : '';
+    const q = /^[\w/.#%:+,@=~-]+$/.test(file) ? file : `{${file}}`;
+    reads.push(`Read {\n inputs 0\n file ${q}\n${r} xpos ${reads.length * 110}\n ypos 0\n}\n`);
+  }
+  console.info('mock nuke_reads\n' + reads.join(''));
+  return { text: reads.join(''), count: reads.length, skipped: items.length - reads.length };
 }
 
 const META = {
