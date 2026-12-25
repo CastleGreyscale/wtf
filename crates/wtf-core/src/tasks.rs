@@ -946,7 +946,8 @@ mod tests {
         assert_eq!(v.status, Status::Cancelled);
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "the part file is gone");
         t.retry(id);
-        assert_eq!(t.jobs()[0].status, Status::Queued);
+        // A free worker may take it at once.
+        assert!(matches!(t.jobs()[0].status, Status::Queued | Status::Running));
         t.cancel(id);
         assert_eq!(wait_for(&t, id).status, Status::Cancelled);
         std::fs::remove_dir_all(&dir).unwrap();
