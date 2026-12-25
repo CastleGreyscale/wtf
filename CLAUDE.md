@@ -349,7 +349,13 @@ Footage → Files to leave room for wider scope).
   Windows, on the main thread). A sequence carries every frame
   (`Target::files`); always a copy, so it starts on read-only shares
   too (dropping onto folders there stays off). The icon is the first
-  item's cached grid thumbnail, never a decode.
+  item's cached grid thumbnail, never a decode. Tried by Brad on Linux
+  (Hyprland): Resolve works; Blender takes an mp4, an EXR sequence lands
+  as one image (Offset = first frame − 1, or the VSE); Natron doesn't;
+  Artcraft apps take no drags from anywhere. Nuke is untested (installed,
+  not yet set up). If Nuke wants a `####` path rather than files, the
+  `drag` crate's GTK side can't offer text/plain: that would need our own
+  GTK drag source.
 - M6 sound (Brad): waveforms for audio files (grid and large view, with
   a playhead), sound at 1x forward only, mute (M) + slider remembered,
   only in the large view.
