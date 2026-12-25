@@ -433,6 +433,19 @@ impl Thumbnailer {
         self.cache_for(size).ok()?.lookup(&key, src)
     }
 
+    /// A drag's picture under the cursor: `src`'s grid thumbnail, if it's
+    /// been made, at most `px` across, as PNG. None rather than a decode:
+    /// a drag can't wait.
+    pub fn drag_icon(&self, src: &Path, px: u32) -> Option<Vec<u8>> {
+        let file = self.cached(src, ThumbSize::Grid, None)?;
+        let img = image::open(file).ok()?.thumbnail(px, px).to_rgb8();
+        let mut out = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(&img, img.width(), img.height(), image::ExtendedColorType::Rgb8)
+            .ok()?;
+        Some(out)
+    }
+
     /// `frame`'s encoded picture, kept nowhere: for the playback cache,
     /// which holds its own in RAM and would only churn the disk's. A copy
     /// already on disk, or thumbd's, still saves the decode.

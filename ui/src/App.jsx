@@ -328,7 +328,9 @@ export default function App() {
 
   // Dragging items onto a folder (in the view or the sidebar) moves them
   // there. Pointer events rather than HTML drag and drop: the webview's
-  // own file drop handling stays out of it.
+  // own file drop handling stays out of it. Past the window's edge the
+  // drag becomes the system's, carrying the items' files to whatever app
+  // is under it (a server share's too: dragging out only ever copies).
   const dragItems = useRef([]);
   dragItems.current = pickedItems();
   useEffect(() => {
@@ -338,7 +340,7 @@ export default function App() {
       if (!d) return;
       if (!d.active) {
         if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) return;
-        if (readOnly || !(e.buttons & 1)) {
+        if (!(e.buttons & 1)) {
           drag.current = null;
           return;
         }
@@ -346,7 +348,13 @@ export default function App() {
         d.items = dragItems.current;
         d.paths = new Set(d.items.map((i) => i.path));
       }
-      let over = target(e.clientX, e.clientY);
+      if (e.clientX < 0 || e.clientY < 0 || e.clientX >= window.innerWidth || e.clientY >= window.innerHeight) {
+        drag.current = null;
+        setDragView(null);
+        api.dragOut(d.items).catch((err) => toast(`Couldn't drag out: ${err}`, 7000));
+        return;
+      }
+      let over = readOnly ? null : target(e.clientX, e.clientY);
       // Not onto one of the items being dragged, nor where they already are.
       if (over != null && (d.paths.has(over) || over === cwd?.dir)) over = null;
       d.over = over;

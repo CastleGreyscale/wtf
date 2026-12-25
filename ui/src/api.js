@@ -142,6 +142,14 @@ export function targetOf(item) {
   return { path: item.path, seq: s ? { dir: s.dir, prefix: s.prefix, padding: s.padding, ext: item.ext } : null };
 }
 
+/**
+ * Hand `items` to the system as a drag of their files (a sequence: every
+ * frame), from where the pointer is now; the button must still be down.
+ * The first item's thumbnail rides under the cursor.
+ */
+export const dragOut = (items) =>
+  call('drag_out', { targets: items.map(targetOf), thumb: items.find((i) => i.thumb)?.thumb ?? null });
+
 export const rename = (item, newName) => call('rename', { target: targetOf(item), newName });
 export const moveItems = (items, dest) => call('move_items', { targets: items.map(targetOf), dest });
 export const trashItems = (items) => call('trash_items', { targets: items.map(targetOf) });
