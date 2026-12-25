@@ -1,6 +1,8 @@
 import { Copy } from 'lucide-react';
 import ItemIcon from './ItemIcon.jsx';
+import { ScrubLine } from './Grid.jsx';
 import { bytesText, dateText, kindText, thousands } from '../format.js';
+import { useScrub } from '../scrub.js';
 
 function Fact({ k, v, warn, copy, onCopy }) {
   return (
@@ -47,14 +49,16 @@ function Preview({ item, preview, thumb, onForce, onView }) {
       </>
     );
   } else note = <span className="wtf-spinner" aria-label="Loading preview" />;
+  const scrub = useScrub(item, 'preview', img?.url ?? null);
 
   return (
     // Dark gray, not black: true black in a frame must stay
     // distinguishable from the chrome.
-    <div className="wtf-preview">
+    <div className="wtf-preview" {...scrub.handlers}>
       {img
-        ? <img className="wtf-preview-img" src={img.url} alt="" draggable={false} title="Double-click or Space: view large" onDoubleClick={onView} />
+        ? <img className="wtf-preview-img" src={scrub.url ?? img.url} alt="" draggable={false} title="Double-click or Space: view large" onDoubleClick={onView} />
         : <ItemIcon item={item} size={52} className="wtf-thumb-icon" />}
+      <ScrubLine at={scrub.at} />
       {note}
     </div>
   );

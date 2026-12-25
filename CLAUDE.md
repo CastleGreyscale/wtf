@@ -77,6 +77,13 @@ Footage → Files to leave room for wider scope).
     `Thumbnailer.full`, a separate `Cache` at `<cache>/full`, `full_mb`);
     a video frame is keyed by its `at` (ms). `Core::view` returns a
     Receiver; `Core::close` stops it (the sqlite lock on Windows).
+  - Hover-scrub (M6) uses `view` too: a second `Viewer` (`Core::scrub`)
+    whose requests name their clip (`request_in`), so a request that
+    isn't `ahead` keeps the waiting `ahead` frames of the same clip (the
+    rest of its strip) and drops everyone else's. `view::sample(first,
+    last, k, n)` is the frame in the middle of the k-th of n shares
+    (never the last frame: a video's length estimate can overshoot).
+    `scrub_frame` answers from `Thumbnailer::cached` before queueing.
   - `play` (M6): playback, the large view's RAM cache. One clip open
     (`Player::open` → session id); frames fill outward from the head in
     the play direction, wrapping, until `[cache] ram_mb` (0 = a quarter of
@@ -103,8 +110,9 @@ Footage → Files to leave room for wider scope).
     `open_with_list`, `open_with`, `open_item` (double-click), and pulls:
     `project_for`, `project_at`, `pull_preview`, `pull`, `pull_jobs`,
     `pull_control`, `pulled`, `view_frame` (the large view: a
-    target, a sequence frame or a video `at`, large|full, `ahead`), and
-    playback: `play_open`, `play_steer`, `play_cached`, `play_why`,
+    target, a sequence frame or a video `at`, large|full, `ahead`),
+    `scrub_frame` (hover-scrub: sample k of n, grid|preview, `ahead`;
+    answers `{ file, frame }`), and playback: `play_open`, `play_steer`, `play_cached`, `play_why`,
     `play_close`, with frames served from RAM by the `wtfframe://`
     protocol (`dto::frame_response`; `http://wtfframe.localhost` on
     Windows). The UI loads frames as images, not `fetch`: wry registers
@@ -277,6 +285,11 @@ Footage → Files to leave room for wider scope).
   - Fit from Large (2.5K), Full only when zoomed past what Large holds.
   - Sequences and video: step + scrub bar with gaps marked, no playback.
   - An older thumbd answers 400 to large/full: WTF decodes locally.
+- M6 hover-scrub (Brad): 20 fixed samples per clip (not every frame),
+  at grid size in cells and preview size in the detail panel, made only
+  on hover (no background pre-making), on mouse move (no modifier key);
+  disk-cached. Not in list view. Only once the cell has a poster, so the
+  share size gate still holds. UI: `ui/src/scrub.js` (`useScrub`).
 - M6 playback (Brad, after trying the viewer): own RAM cache (not the
   webview's `<video>`: no ProRes/EXR, not frame-accurate), silent first,
   K/J/L (Space still closes), budget a quarter of RAM by default.

@@ -168,6 +168,8 @@ pub struct Core {
     next_req: AtomicU64,
     pool: Arc<Pool>,
     viewer: Viewer,
+    /// Hover-scrub's frames: a queue apart from the large view's.
+    scrubber: Viewer,
     player: Player,
     cache_dir: PathBuf,
 }
@@ -195,6 +197,7 @@ impl Core {
             .ok();
         let thumbnailer = Arc::new(thumbnailer);
         let viewer = Viewer::start(thumbnailer.clone());
+        let scrubber = Viewer::start(thumbnailer.clone());
         let player = Player::start(
             thumbnailer.clone(),
             settings.config.ram_cache_bytes(),
@@ -256,7 +259,10 @@ impl Core {
             .expect("spawn core thread");
         pool.threads.lock().unwrap_or_else(|e| e.into_inner()).push(core_thread);
 
-        (Core { commands: cmd_tx, next_req: AtomicU64::new(1), pool, viewer, player, cache_dir }, ev_rx)
+        (
+            Core { commands: cmd_tx, next_req: AtomicU64::new(1), pool, viewer, scrubber, player, cache_dir },
+            ev_rx,
+        )
     }
 
     /// List and group `dir`, superseding any listing in flight, and drop
@@ -298,6 +304,19 @@ impl Core {
         self.viewer.request(src, size, at, ahead)
     }
 
+    /// Hover-scrub's picture of `src`, a frame of clip `clip` (see
+    /// `view::Viewer::request_in`): answered on the returned channel.
+    pub fn scrub(
+        &self,
+        clip: String,
+        src: PathBuf,
+        size: ThumbSize,
+        at: Option<f64>,
+        ahead: bool,
+    ) -> std::sync::mpsc::Receiver<Result<PathBuf, String>> {
+        self.scrubber.request_in(Some(clip), src, size, at, ahead)
+    }
+
     /// Playback: the large view's frames of a video or sequence, in RAM.
     pub fn player(&self) -> &Player {
         &self.player
@@ -326,6 +345,7 @@ impl Core {
         // folder can't be deleted either.
         let _ = self.commands.send(Command::Stop);
         self.viewer.stop();
+        self.scrubber.stop();
         self.player.stop();
         self.pool.shutdown();
         let threads = std::mem::take(&mut *self.pool.threads.lock().unwrap_or_else(|e| e.into_inner()));

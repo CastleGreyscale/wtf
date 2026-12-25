@@ -95,6 +95,15 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     The budget is `ram_mb` (below), a quarter of the RAM by default; a
     clip longer than that plays through as a rolling window. Silent for
     now.
+  - Hover-scrub: move the mouse across a video's or sequence's thumbnail,
+    in the grid or the detail panel's preview, and it shows the clip at
+    that point (a line along the picture's foot shows where). Each clip
+    has 20 evenly spaced frames, made only when it's hovered: the one
+    under the cursor first, then the rest, nearest first. They're kept in
+    the thumbnail cache, so a clip scrubbed once is instant from then on
+    (a 4K H.264 clip's take ~0.3–0.6 s each to make; thumbd makes them
+    for files it serves). A file too big to preview over the share isn't
+    scrubbed until its preview is made.
   - Full frames are kept in a cache of their own (`full_mb`, below), so
     they never push out thumbnails. thumbd makes these too when it serves
     the file; an older thumbd leaves them to WTF.
