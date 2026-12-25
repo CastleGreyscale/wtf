@@ -19,6 +19,7 @@ pub mod pull;
 pub mod seq;
 pub mod service;
 pub mod storage;
+pub mod tasks;
 pub mod thumbs;
 pub mod tools;
 pub mod view;

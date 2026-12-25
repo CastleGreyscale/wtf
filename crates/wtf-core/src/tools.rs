@@ -12,13 +12,21 @@ use crate::paths::find_tool;
 pub struct Tools {
     pub ffmpeg: Option<PathBuf>,
     pub ffprobe: Option<PathBuf>,
+    /// OpenImageIO's oiiotool: optional, for the EXR tasks ffmpeg can't do
+    /// (DWAA compression, layers). Not needed for anything else.
+    pub oiiotool: Option<PathBuf>,
     /// Whether this ffmpeg has `zscale` (zimg), asked once.
     zscale: Arc<OnceLock<bool>>,
 }
 
 impl Tools {
     pub fn find() -> Tools {
-        Tools { ffmpeg: find_tool("ffmpeg"), ffprobe: find_tool("ffprobe"), zscale: Arc::default() }
+        Tools {
+            ffmpeg: find_tool("ffmpeg"),
+            ffprobe: find_tool("ffprobe"),
+            oiiotool: find_tool("oiiotool"),
+            zscale: Arc::default(),
+        }
     }
 
     /// ffmpeg's `zscale` filter is there: it scales and converts float

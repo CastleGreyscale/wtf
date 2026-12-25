@@ -13,8 +13,9 @@ import Detail from './components/Detail.jsx';
 import Footer from './components/Footer.jsx';
 import ContextMenu from './components/ContextMenu.jsx';
 import Toasts, { useToasts } from './components/Toasts.jsx';
-import Transfers, { usePulls } from './components/Transfers.jsx';
+import Transfers, { usePulls, useTasks } from './components/Transfers.jsx';
 import PullDialog from './components/PullDialog.jsx';
+import TaskDialog from './components/TaskDialog.jsx';
 import Viewer from './components/Viewer.jsx';
 
 const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
@@ -28,6 +29,9 @@ const pathOf = (item) => item.seq?.patterns[0]?.full ?? item.path;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** What Nuke's Read takes: a sequence, a picture or a video. */
 const forNuke = (item) => item.kind === 'seq' || item.media === 'image' || item.media === 'video';
+/** What the tasks take, for now: a video or an image sequence. */
+const forTask = (item) => item.kind === 'seq' || item.media === 'video';
+const LAST_TASK = 'wtf.task.last';
 /** `dir` is `root` or somewhere under it. */
 const within = (dir, root) => !!dir && !!root && dir.startsWith(root)
   && (dir.length === root.length || /[\\/]/.test(dir[root.length]) || /[\\/]$/.test(root));
@@ -136,6 +140,14 @@ export default function App() {
       }
     },
   });
+
+  // ── Tasks ───────────────────────────────────────────────────────────
+  const [presets, setPresets] = useState([]);
+  const [taskDialog, setTaskDialog] = useState(null); // { items, preset }
+  useEffect(() => {
+    api.taskPresets().then(setPresets, () => {});
+  }, []);
+  const { jobs: taskJobs, clear: clearTasks } = useTasks();
 
   useEffect(() => hold(renaming != null), [renaming, hold]);
 
@@ -304,6 +316,29 @@ export default function App() {
     const picked = pickedItems();
     if (!picked.length) return;
     copy(picked.map(pathOf).join('\n'), picked.length === 1 ? pathOf(picked[0]) : plural(picked.length, 'path'));
+  };
+
+  /** The task dialog for the selection, on `preset` (else the last one run). */
+  const openTasks = (preset = localStorage.getItem(LAST_TASK)) => {
+    const picked = pickedItems().filter(forTask);
+    if (!picked.length || !presets.length) {
+      if (pickedItems().length) toast('Tasks take videos and image sequences, for now');
+      return;
+    }
+    setTaskDialog({ items: picked, preset: presets.some((p) => p.id === preset) ? preset : presets[0].id });
+  };
+
+  const runTask = async (items, spec) => {
+    setTaskDialog(null);
+    localStorage.setItem(LAST_TASK, spec.preset);
+    try {
+      const [queued, errors] = await api.taskRun(items, spec);
+      const label = presets.find((p) => p.id === spec.preset)?.label ?? 'task';
+      if (queued) toast(`${label}: ${plural(queued, 'job')} queued`, 3000);
+      if (errors.length) toast(errors.length === 1 ? errors[0] : `${plural(errors.length, 'item')} couldn't run: ${errors[0]}`, 7000);
+    } catch (e) {
+      toast(String(e), 7000);
+    }
   };
 
   // Nuke takes no drops from a Wayland app: its Read nodes go on the
@@ -492,6 +527,13 @@ export default function App() {
         onClick: copyForNuke,
         ...(pickedItems().some(forNuke) ? {} : { disabled: true, title: "Nuke's Read takes sequences, pictures and videos" }),
       },
+      {
+        label: 'Tasks',
+        keys: 'Ctrl+T',
+        ...(pickedItems().some(forTask) && presets.length
+          ? { submenu: presets.map((p) => ({ label: p.label, onClick: () => openTasks(p.id) })) }
+          : { disabled: true, title: 'Tasks take videos and image sequences, for now' }),
+      },
       '-',
       ...pullEntries,
       '-',
@@ -529,6 +571,7 @@ export default function App() {
       else if (ctrl && key === 'v') paste();
       else if (ctrl && key === 'z') undo();
       else if (ctrl && key === 'p') pullItems(pickedItems());
+      else if (ctrl && key === 't') openTasks();
       else if (ctrl && key === 'a') setSel((s) => all(slots, s));
       else done = false;
       if (done) e.preventDefault();
@@ -713,12 +756,31 @@ export default function App() {
         )}
       </div>
       <Footer status={status} count={items.current.length} storage={cwd?.storage}>
-        <Transfers jobs={jobs} onClear={clearPulls} onOpenDest={go} />
+        <Transfers
+          jobs={jobs}
+          tasks={taskJobs}
+          onClear={() => {
+            clearPulls();
+            clearTasks();
+          }}
+          onOpenDest={go}
+        />
       </Footer>
       {dragView && (
         <div className="wtf-drag" style={{ left: dragView.x + 14, top: dragView.y + 10 }}>
           {dragView.over ? `Move ${dragView.label} to ${dragView.over.split(/[\\/]/).pop() || dragView.over}` : dragView.label}
         </div>
+      )}
+      {taskDialog && (
+        <TaskDialog
+          items={taskDialog.items}
+          presets={presets}
+          initial={taskDialog.preset}
+          project={project}
+          readOnly={readOnly}
+          onRun={(spec) => runTask(taskDialog.items, spec)}
+          onCancel={() => setTaskDialog(null)}
+        />
       )}
       {pullDialog && project && (
         <PullDialog

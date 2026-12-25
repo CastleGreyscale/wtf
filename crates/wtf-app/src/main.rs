@@ -18,11 +18,12 @@ use wtf_core::color;
 use wtf_core::launch::{self, Opening};
 use wtf_core::project::{self, Project};
 use wtf_core::pull::{Puller, Request};
+use wtf_core::tasks::{self, Tasker};
 use wtf_core::{Config, Core, Ops, RequestId, Target, ThumbSize, paths, places};
 
 use dto::{
-    ChoiceDto, JobDto, NukeDto, NukeItemDto, Opened, OutcomeDto, PlaceDto, PlayDto, ProjectDto, PullJobDto,
-    ScrubDto, TargetDto, UiEvent, path_str,
+    ChoiceDto, JobDto, NukeDto, NukeItemDto, Opened, OutcomeDto, PlaceDto, PlayDto, PresetDto, ProjectDto,
+    PullJobDto, ScrubDto, SpecDto, TargetDto, TaskJobDto, TaskPreviewDto, UiEvent, path_str,
 };
 
 /// The listing the UI is looking at. Events for any other request are from a
@@ -509,6 +510,99 @@ fn pull_control(action: String, id: Option<u64>, pulls: State<'_, Pulls>) -> Res
     Ok(())
 }
 
+// ── Tasks ───────────────────────────────────────────────────────────────
+
+/// The task queue (transcodes and the like). Its jobs report through the
+/// `task` app event, as pulls do.
+struct Tasks(Tasker);
+
+/// The built-in tasks, in the menu's order.
+#[tauri::command]
+fn task_presets() -> Vec<PresetDto> {
+    tasks::ffmpeg::PRESETS.iter().map(PresetDto::from).collect()
+}
+
+/// What running `spec` on `targets` would make: each one's output, or why
+/// it can't run. Names already taken (on disk, by queued jobs, or by an
+/// earlier item here) get their ` (2)`.
+#[tauri::command]
+async fn task_preview(
+    targets: Vec<TargetDto>,
+    spec: SpecDto,
+    app: State<'_, App>,
+    queue: State<'_, Tasks>,
+) -> Result<Vec<TaskPreviewDto>, String> {
+    let spec = spec.spec()?;
+    let thumbs = app.core.thumbnailer();
+    let mut taken = queue.0.reserved();
+    blocking(move || {
+        let config = config_now();
+        Ok(targets
+            .into_iter()
+            .map(|t| {
+                let target = Target::from(t);
+                let name = target.display_name();
+                match tasks::ffmpeg::plan(&target, &spec, &thumbs, &config) {
+                    Ok(job) => {
+                        let out = tasks::unique(&job.output, &taken);
+                        taken.push(out.clone());
+                        TaskPreviewDto { name, output: Some(path_str(&out)), error: None }
+                    }
+                    Err(e) => TaskPreviewDto { name, output: None, error: Some(e) },
+                }
+            })
+            .collect())
+    })
+    .await
+}
+
+/// Queue `spec` for each of `targets`; resolves to how many were queued
+/// and why the rest weren't.
+#[tauri::command]
+async fn task_run(
+    targets: Vec<TargetDto>,
+    spec: SpecDto,
+    app: State<'_, App>,
+    queue: State<'_, Tasks>,
+) -> Result<(usize, Vec<String>), String> {
+    let spec = spec.spec()?;
+    let thumbs = app.core.thumbnailer();
+    // Planning reads headers (over the network): off the IPC thread.
+    let planned = blocking(move || {
+        let config = config_now();
+        Ok(targets
+            .into_iter()
+            .map(|t| tasks::ffmpeg::plan(&Target::from(t), &spec, &thumbs, &config))
+            .collect::<Vec<_>>())
+    })
+    .await?;
+    let (mut queued, mut errors) = (0, Vec::new());
+    for job in planned {
+        match job.and_then(|j| queue.0.add(j)) {
+            Ok(_) => queued += 1,
+            Err(e) => errors.push(e),
+        }
+    }
+    Ok((queued, errors))
+}
+
+#[tauri::command]
+fn task_jobs(queue: State<'_, Tasks>) -> Vec<TaskJobDto> {
+    queue.0.jobs().iter().map(TaskJobDto::from).collect()
+}
+
+/// "cancel" | "retry" a job, or "clear" the finished ones.
+#[tauri::command]
+fn task_control(action: String, id: Option<u64>, queue: State<'_, Tasks>) -> Result<(), String> {
+    match (action.as_str(), id) {
+        ("cancel", Some(id)) => queue.0.cancel(id),
+        ("retry", Some(id)) => queue.0.retry(id),
+        ("clear", _) => queue.0.clear_finished(),
+        _ => return Err(format!("Unknown task action {action}")),
+    }
+    Ok(())
+}
+
 /// What `project`'s manifest says was pulled: sources, for the badges.
 #[tauri::command]
 async fn pulled(project: String) -> Result<Vec<String>, String> {
@@ -570,6 +664,11 @@ fn main() {
             app.manage(Pulls(Puller::start(move |job| {
                 let _ = handle.emit("pull", PullJobDto::from(job));
             })));
+            let handle = app.handle().clone();
+            let tools = app.state::<App>().core.thumbnailer().tools.clone();
+            app.manage(Tasks(Tasker::start(tools, config_now().tasks.jobs, move |job| {
+                let _ = handle.emit("task", TaskJobDto::from(job));
+            })));
             Ok(())
         })
         .manage(App {
@@ -615,6 +714,11 @@ fn main() {
             pull,
             pull_jobs,
             pull_control,
+            task_presets,
+            task_preview,
+            task_run,
+            task_jobs,
+            task_control,
             pulled
         ])
         .run(tauri::generate_context!())
