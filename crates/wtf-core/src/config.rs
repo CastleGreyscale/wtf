@@ -32,6 +32,9 @@
 //! sequence_folders = true      # a sequence lands in its own folder
 //! verify = "size"              # or "xxhash": read the copy back and compare
 //!
+//! [tasks]                      # transcodes and the like (see `tasks`)
+//! jobs = 2                     # run at once; each ffmpeg uses several cores itself
+//!
 //! [[open_with]]                # an app for the right-click menu (see `launch`)
 //! name = "Nuke"
 //! types = ["exr", "dpx", "sequence"]   # extensions, or sequence / folder / *
@@ -56,7 +59,24 @@ pub struct Config {
     pub project: ProjectConfig,
     pub pull: PullConfig,
     pub color: ColorConfig,
+    pub tasks: TasksConfig,
     pub open_with: Vec<OpenWith>,
+}
+
+/// The task queue (`tasks`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct TasksConfig {
+    /// Jobs run at once.
+    pub jobs: usize,
+}
+
+impl Default for TasksConfig {
+    fn default() -> Self {
+        // An encoder already uses several cores: two keeps the machine
+        // busy without a pile of half-done files.
+        TasksConfig { jobs: 2 }
+    }
 }
 
 /// The colour view for scene-linear previews (see `color`), by name.

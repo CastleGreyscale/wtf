@@ -57,6 +57,25 @@ Footage → Files to leave room for wider scope).
     on resume. A destination on a share is refused. `examples/pull.rs`
     runs one pull and prints its rate (≈ 70 MB/s from the NFS share: the
     1 GbE link, not the copy loop).
+  - `tasks` (transcodes and the like): `Tasker`, `[tasks] jobs` worker
+    threads (2), its jobs forwarded as the `task` app event. A `Job` is
+    one output and how to make it; `tasks::ffmpeg::plan` builds it from a
+    target and a `Spec` (preset, as shown / as stored, `Place`: beside in
+    a subfolder, the project's pull folder, or a folder). `Run::Direct` is
+    one ffmpeg (`-progress pipe:1` for frames); `Run::Piped` is decoder
+    ffmpeg (gbrpf32le raw) → `color::Transform::display` here
+    (`display_frame`, a band of rows per core) → encoder ffmpeg (rgb48le),
+    used for "as shown" on linear pictures, since the `.cube` only covers
+    0..1 code values. Encoded inputs with a forced space go through the
+    cube (`lut3d`, ffmpeg run in the cube's folder). RGB→YUV uses the
+    Rec.709 matrix, and the tags are set with `setparams` (ffmpeg 9 takes
+    them from the frames, not `-color_trc`): sRGB curve once through the
+    view. Output goes to `.<stem>.wtfpart.<ext>`, renamed when done,
+    removed on failure or cancel (kills the child). `unique` adds ` (2)`
+    against disk and queued outputs; `writable` refuses share paths.
+    NTSC rates go to ffmpeg as `24000/1001` (`rate_text`). Gappy
+    sequences are refused for now (image2 stops at a gap). `tools.oiiotool`
+    is found (optional) for the EXR tasks to come.
 
   - `service` (M5): the thumbd client (ureq, plain HTTP, no connection
     reuse: tiny_http doesn't set TCP_NODELAY, and a reused connection
@@ -114,7 +133,10 @@ Footage → Files to leave room for wider scope).
     `scrub_frame` (hover-scrub: sample k of n, grid|preview, `ahead`;
     answers `{ file, frame }`), `drag_out` (targets + a thumb source),
     `nuke_reads` (targets with a sequence's first/last; answers
-    `{ text, count, skipped }`),
+    `{ text, count, skipped }`), tasks: `task_presets`, `task_preview`
+    (targets + spec → `[{ name, output, error }]`), `task_run` (→
+    `[queued, errors]`), `task_jobs`, `task_control` (cancel / retry /
+    clear),
     `colour_spaces` and `colour_set` (target, space name or null; the UI
     then lists the folder again so every picture is remade), sound:
     `audio_play` (target, at seconds), `audio_stop`, `audio_clock`,
@@ -365,6 +387,16 @@ Footage → Files to leave room for wider scope).
   pixels come through. The `drag` crate's GTK side can't offer
   text/plain, so dragging the text instead would need our own GTK drag
   source.
+- Tasks (Brad, 2026-12-25): first release is transcode presets +
+  sequence ↔ movie, proxies (Resolve-style `Proxy/`), burn-ins +
+  watermark, baking the view as an option on all, and user `[[task]]`
+  ffmpeg templates; one PR each in that order, the core first (with
+  Review H.264 and ProRes 422 HQ). Default output is a subfolder beside
+  the source, the project or a named folder from a share. oiiotool is
+  optional (EXR re-compression, layers, colour conversion: second wave,
+  greyed out without it). QC and audio extras are second wave. Say
+  "ProRes (ffmpeg)": prores_ks isn't Apple-licensed. Fonts shipped for
+  burn-ins must be OFL.
 - M6 sound (Brad): waveforms for audio files (grid and large view, with
   a playhead), sound at 1x forward only, mute (M) + slider remembered,
   only in the large view.

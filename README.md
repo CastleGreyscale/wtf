@@ -118,6 +118,21 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     paste with Ctrl+V into Nuke's Node Graph. A sequence comes with its
     frame range, a video with 1 to its last frame, a deep EXR as a
     DeepRead; sound, folders and scenes are left out.
+  - Tasks (right-click → Tasks, or Ctrl+T): make files from the selection
+    with ffmpeg, a couple at a time in the background, shown in the
+    footer's Transfers panel with each one's progress, cancel and try
+    again. So far: **Review · H.264** (an mp4 to watch and send) and
+    **Editorial · ProRes 422 HQ** (a mov for the edit; ffmpeg's ProRes,
+    which Resolve and Nuke read, not Apple's), from a video or an image
+    sequence (one with missing frames is refused for now). "As shown"
+    puts EXR, and anything with its input colour set, through the view
+    the large view uses, so the file looks the same; "As stored" leaves
+    the pixels alone. Files go beside each source in `_transcodes/` by
+    default, or into the project where a pull would put them, or a folder
+    you name; the dialog lists every name before anything runs. Nothing
+    is overwritten (a taken name gets ` (2)`), a half-made file never
+    shows under its real name, and nothing is written on a server share:
+    from there, the project is the default.
   - Colour-managed previews (OCIO): EXR and HDR are shown as Resolve or Nuke
     set up for ACES shows them on an sRGB monitor, everywhere (grid, hover,
     detail panel, large view, playback). The view is "ACES 1.0 SDR" by
@@ -239,6 +254,9 @@ verify = "size"              # or "xxhash": read each copy back and compare
 # (files and sequences of that type), or sequence, folder or *. Tokens:
 # {path} (a file, or a sequence's first frame), {first}, {seq_hash}
 # (shot.####.exr), {seq_printf} (shot.%04d.exr), {start}, {end}, {dir}.
+[tasks]
+jobs = 2                     # tasks run at once (each ffmpeg uses several cores)
+
 [[open_with]]
 name = "Nuke"
 types = ["exr", "dpx", "sequence"]
@@ -274,6 +292,7 @@ Changes to `[[open_with]]` and `[pull]` apply on the next right-click, without a
 | Ctrl+Z | Undo the last rename, move or trash |
 | Ctrl+Shift+C | Copy the selection's paths (a sequence's as `####`) |
 | Ctrl+P | Pull the selection to the project |
+| Ctrl+T | Run a task on the selection (the last one used) |
 | Right-click | All of the above, plus "Paste into folder", "Pull to…" and "Set as project" |
 
 In the large view:

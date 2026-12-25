@@ -782,7 +782,7 @@ impl Thumbnailer {
 
     /// ffmpeg's EXR decoder reads the unprefixed R/G/B (or Y) channels. A
     /// file holding only layers (`beauty.R`...) needs one named.
-    fn exr_layer(&self, src: &Path) -> Option<String> {
+    pub(crate) fn exr_layer(&self, src: &Path) -> Option<String> {
         let Format::Exr(info) = self.meta(src).format else { return None };
         let names: Vec<&str> = info.parts.first()?.channels.iter().map(|c| c.name.as_str()).collect();
         if names.iter().any(|n| matches!(*n, "R" | "G" | "B" | "Y")) {

@@ -198,6 +198,26 @@ export const projectAt = (root) => call('project_at', { root });
 export const pullPreview = (items, project) => call('pull_preview', { targets: items.map(targetOf), project });
 /** Queue pulls; `into` overrides the routing (a folder). Resolves to job ids. */
 export const pull = (items, project, into = null) => call('pull', { targets: items.map(targetOf), project, into });
+// ── Tasks (transcodes and the like) ────────────────────────────────────
+
+/** The built-in tasks: [{ id, label, note, ext, shown, folder }]. */
+export const taskPresets = () => call('task_presets');
+/**
+ * What running `spec` ({ preset, shown, place: 'beside'|'project'|'folder',
+ * folder, project }) on `items` would make: [{ name, output, error }].
+ */
+export const taskPreview = (items, spec) => call('task_preview', { targets: items.map(targetOf), spec });
+/** Queue it: resolves to [queued, errors]. */
+export const taskRun = (items, spec) => call('task_run', { targets: items.map(targetOf), spec });
+export const taskJobs = () => call('task_jobs');
+/** 'cancel' | 'retry' a job, or 'clear' the finished ones. */
+export const taskControl = (action, id = null) => call('task_control', { action, id });
+/** `handler(job)` on every change to a task job. Resolves to an unlisten function. */
+export async function onTask(handler) {
+  if (mock) return (await mock).onTask(handler);
+  return listen('task', (e) => handler(e.payload));
+}
+
 export const pullJobs = () => call('pull_jobs');
 /** action: 'pause' | 'resume' | 'cancel' (with id), or 'clear' (finished ones). */
 export const pullControl = (action, id = null) => call('pull_control', { action, id });

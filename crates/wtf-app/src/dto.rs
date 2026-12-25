@@ -997,6 +997,98 @@ impl From<&wtf_core::pull::JobView> for PullJobDto {
     }
 }
 
+// ── Tasks ──────────────────────────────────────────────────────────────
+
+/// A built-in task, for the dialog.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetDto {
+    id: &'static str,
+    label: &'static str,
+    note: &'static str,
+    ext: &'static str,
+    /// "As shown" by default.
+    shown: bool,
+    /// The subfolder beside the source it goes in by default.
+    folder: &'static str,
+}
+
+impl From<&wtf_core::tasks::ffmpeg::Preset> for PresetDto {
+    fn from(p: &wtf_core::tasks::ffmpeg::Preset) -> Self {
+        PresetDto { id: p.id, label: p.label, note: p.note, ext: p.ext, shown: p.shown, folder: p.folder }
+    }
+}
+
+/// How the dialog says to run a task: `place` "beside" (in the subfolder
+/// `folder`), "project" (the project at `project`) or "folder" (`folder`).
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecDto {
+    preset: String,
+    shown: bool,
+    place: String,
+    folder: Option<String>,
+    project: Option<String>,
+}
+
+impl SpecDto {
+    pub fn spec(self) -> Result<wtf_core::tasks::ffmpeg::Spec, String> {
+        use wtf_core::tasks::ffmpeg::{Place, Spec};
+        let place = match (self.place.as_str(), self.folder, self.project) {
+            ("beside", sub, _) => Place::Beside(sub.unwrap_or_default().trim().to_owned()),
+            ("project", _, Some(root)) => Place::Project(PathBuf::from(root)),
+            ("project", _, None) => return Err("No project yet".into()),
+            ("folder", Some(dir), _) if !dir.trim().is_empty() => Place::Folder(PathBuf::from(dir.trim())),
+            ("folder", _, _) => return Err("Which folder?".into()),
+            (other, _, _) => return Err(format!("No place {other:?}")),
+        };
+        Ok(Spec { preset: self.preset, shown: self.shown, place })
+    }
+}
+
+/// One item's output in the dialog's summary, or why it can't run.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct TaskPreviewDto {
+    pub name: String,
+    pub output: Option<String>,
+    pub error: Option<String>,
+}
+
+/// A task job as the UI sees it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskJobDto {
+    id: u64,
+    name: String,
+    task: String,
+    source: String,
+    output: String,
+    /// The folder it lands in.
+    dest: String,
+    /// "queued" | "running" | "done" | "failed" | "cancelled"
+    status: &'static str,
+    frames: u64,
+    frames_done: u64,
+    error: Option<String>,
+}
+
+impl From<&wtf_core::tasks::JobView> for TaskJobDto {
+    fn from(v: &wtf_core::tasks::JobView) -> Self {
+        TaskJobDto {
+            id: v.id,
+            name: v.name.clone(),
+            task: v.task.clone(),
+            source: v.source.clone(),
+            output: path_str(&v.output),
+            dest: v.output.parent().map(path_str).unwrap_or_default(),
+            status: v.status.name(),
+            frames: v.frames,
+            frames_done: v.frames_done,
+            error: v.error.clone(),
+        }
+    }
+}
+
 /// Where a navigation landed: the folder plus what the header needs.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1507,5 +1599,51 @@ mod tests {
             assert_eq!(item(json!({ "path": skip, "seq": null })).read(|_| Meta::default()).unwrap(), None);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn task_specs_and_jobs() {
+        use wtf_core::tasks::ffmpeg::{Place, Spec};
+        let spec = |v: Value| serde_json::from_value::<SpecDto>(v).unwrap().spec();
+        assert_eq!(
+            spec(
+                json!({ "preset": "review-h264", "shown": true, "place": "beside", "folder": " _transcodes " })
+            ),
+            Ok(Spec {
+                preset: "review-h264".into(),
+                shown: true,
+                place: Place::Beside("_transcodes".into())
+            })
+        );
+        assert_eq!(
+            spec(json!({ "preset": "p", "shown": false, "place": "project", "project": "/x/demo" }))
+                .unwrap()
+                .place,
+            Place::Project("/x/demo".into())
+        );
+        assert!(spec(json!({ "preset": "p", "shown": false, "place": "project" })).is_err());
+        assert!(spec(json!({ "preset": "p", "shown": false, "place": "folder", "folder": "  " })).is_err());
+
+        let v = wtf_core::tasks::JobView {
+            id: 3,
+            name: "plate.####.exr".into(),
+            task: "Review · H.264".into(),
+            source: "/s/plate.####.exr".into(),
+            output: "/s/_transcodes/plate_review.mp4".into(),
+            status: wtf_core::tasks::Status::Running,
+            frames: 100,
+            frames_done: 40,
+            error: None,
+        };
+        assert_eq!(
+            serde_json::to_value(TaskJobDto::from(&v)).unwrap(),
+            json!({
+                "id": 3, "name": "plate.####.exr", "task": "Review · H.264", "source": "/s/plate.####.exr",
+                "output": "/s/_transcodes/plate_review.mp4", "dest": "/s/_transcodes", "status": "running",
+                "frames": 100, "framesDone": 40, "error": null,
+            })
+        );
+        let p = serde_json::to_value(PresetDto::from(&wtf_core::tasks::ffmpeg::PRESETS[0])).unwrap();
+        assert_eq!(p["id"], "review-h264");
+        assert_eq!(p["folder"], "_transcodes");
     }
 }

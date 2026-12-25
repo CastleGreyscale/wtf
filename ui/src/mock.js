@@ -129,6 +129,11 @@ export async function call(cmd, args) {
     case 'pull': return pullOp(args.targets, args.project, args.into);
     case 'pull_jobs': return jobs.map(view);
     case 'pull_control': return pullControl(args.action, args.id);
+    case 'task_presets': return TASK_PRESETS;
+    case 'task_preview': return taskPreview(args.targets, args.spec);
+    case 'task_run': return taskRun(args.targets, args.spec);
+    case 'task_jobs': return tasks.map(taskView);
+    case 'task_control': return taskControl(args.action, args.id);
     case 'pulled': return [...(manifests.get(args.project) ?? [])];
     case 'open_item': {
       const d = openWithList(args.target).find((a) => a.default);
@@ -768,4 +773,167 @@ function land(job) {
   if (!manifests.has(project)) manifests.set(project, new Set());
   manifests.get(project).add(job.source);
   projects.add(project);
+}
+
+// ── Tasks ──────────────────────────────────────────────────────────────
+// The real queue's shape (tasks.rs, tasks/ffmpeg.rs): presets, outputs
+// beside the source (or the project, or a folder), refusals said up front,
+// ` (2)` for a name that's taken, two jobs at once, frames counting up.
+
+const TASK_PRESETS = [
+  { id: 'review-h264', label: 'Review · H.264', note: 'An mp4 to watch and send: small, plays anywhere', ext: 'mp4', shown: true, folder: '_transcodes', tag: 'review' },
+  { id: 'editorial-prores-hq', label: 'Editorial · ProRes 422 HQ (ffmpeg)', note: 'A mov for the edit: 10-bit, light to decode', ext: 'mov', shown: true, folder: '_transcodes', tag: 'prores_hq' },
+];
+const tasks = [];
+const taskHandlers = new Set();
+let nextTask = 1;
+const TASK_WORKERS = 2;
+const running = new Map(); // id → timer
+
+export async function onTask(handler) {
+  taskHandlers.add(handler);
+  return () => taskHandlers.delete(handler);
+}
+
+const taskView = ({ item, ...j }) => j;
+const emitTask = (job) => taskHandlers.forEach((h) => h(taskView(job)));
+const exists = (path) => {
+  const dir = path.slice(0, path.lastIndexOf('/'));
+  return disk.has(dir) && folderItems(dir).some((i) => i.name === path.split('/').pop());
+};
+
+/** One item's planned output, or throws why it can't run. */
+function taskPlan(t, spec) {
+  const preset = TASK_PRESETS.find((p) => p.id === spec.preset);
+  if (!preset) throw new Error(`No task "${spec.preset}"`);
+  const { item, dir } = take(t);
+  if (item.kind !== 'seq' && item.media !== 'video') throw new Error(`${item.name}: only videos and image sequences, for now`);
+  if (item.seq?.missing) {
+    throw new Error(`${item.name}: ${item.seq.missing} frames missing between ${item.seq.first} and ${item.seq.last}`);
+  }
+  let out;
+  if (spec.place === 'beside') out = spec.folder?.trim() ? `${dir}/${spec.folder.trim()}` : dir;
+  else if (spec.place === 'project') {
+    if (!spec.project) throw new Error('No project yet');
+    out = route(t, spec.project);
+  } else {
+    if (!spec.folder?.trim()) throw new Error('Which folder?');
+    out = spec.folder.trim();
+  }
+  if (remote(out)) throw new Error(`${out} is on a server share: WTF never writes there`);
+  const base = item.seq ? item.seq.prefix.replace(/[._\- ]+$/, '') || 'sequence' : item.name.replace(/\.[^.]+$/, '');
+  const frames = item.seq ? item.seq.count : (META[item.ext]?.().video?.frames ?? 240);
+  return { preset, item, output: `${out}/${base}_${preset.tag}.${preset.ext}`, frames };
+}
+
+function uniqueOut(path, taken) {
+  const free = (p) => !taken.includes(p) && !exists(p);
+  if (free(path)) return path;
+  const dot = path.lastIndexOf('.');
+  for (let n = 2; ; n++) {
+    const p = `${path.slice(0, dot)} (${n})${path.slice(dot)}`;
+    if (free(p)) return p;
+  }
+}
+
+const reserved = () => tasks.filter((j) => !['done', 'failed', 'cancelled'].includes(j.status)).map((j) => j.output);
+
+function taskPreview(targets, spec) {
+  const taken = reserved();
+  return targets.map((t) => {
+    const name = nameOf(t);
+    try {
+      const out = uniqueOut(taskPlan(t, spec).output, taken);
+      taken.push(out);
+      return { name, output: out, error: null };
+    } catch (e) {
+      return { name, output: null, error: e.message };
+    }
+  });
+}
+
+function taskRun(targets, spec) {
+  let queued = 0;
+  const errors = [];
+  for (const t of targets) {
+    try {
+      const { preset, item, output, frames } = taskPlan(t, spec);
+      const out = uniqueOut(output, reserved());
+      const job = {
+        id: nextTask++, name: item.name, task: preset.label, source: item.seq ? item.seq.patterns[0].full : item.path,
+        output: out, dest: out.slice(0, out.lastIndexOf('/')), status: 'queued', frames, framesDone: 0, error: null, item,
+      };
+      tasks.push(job);
+      emitTask(job);
+      queued += 1;
+    } catch (e) {
+      errors.push(e.message);
+    }
+  }
+  pumpTasks();
+  return [queued, errors];
+}
+
+function pumpTasks() {
+  while (running.size < TASK_WORKERS) {
+    const job = tasks.find((j) => j.status === 'queued');
+    if (!job) return;
+    job.status = 'running';
+    emitTask(job);
+    const step = () => {
+      // About three seconds a job.
+      job.framesDone = Math.min(job.frames, job.framesDone + Math.ceil(job.frames / 12));
+      if (job.framesDone >= job.frames) {
+        job.status = 'done';
+        running.delete(job.id);
+        landTask(job);
+        emitTask(job);
+        pumpTasks();
+        return;
+      }
+      emitTask(job);
+      running.set(job.id, setTimeout(step, 250));
+    };
+    running.set(job.id, setTimeout(step, 250));
+  }
+}
+
+/** The output appears in its folder, made if need be. */
+function landTask(job) {
+  const dir = job.dest;
+  const parent = dir.slice(0, dir.lastIndexOf('/'));
+  const name = dir.split('/').pop();
+  if (disk.has(parent) && !folderItems(parent).some((i) => i.name === name)) {
+    folderItems(parent).push(folder(parent, name));
+    disk.set(dir, []);
+    touched(parent);
+  }
+  folderItems(dir).push(file(dir, job.output.split('/').pop()));
+  touched(dir);
+}
+
+function taskControl(action, id) {
+  if (action === 'clear') {
+    for (let i = tasks.length - 1; i >= 0; i--) {
+      if (['done', 'failed', 'cancelled'].includes(tasks[i].status)) tasks.splice(i, 1);
+    }
+    return null;
+  }
+  const job = tasks.find((j) => j.id === id);
+  if (!job) throw new Error(`No task ${id}`);
+  if (action === 'cancel' && ['queued', 'running'].includes(job.status)) {
+    clearTimeout(running.get(id));
+    running.delete(id);
+    job.status = 'cancelled';
+    emitTask(job);
+    pumpTasks();
+  } else if (action === 'retry' && ['failed', 'cancelled'].includes(job.status)) {
+    job.output = uniqueOut(job.output, reserved());
+    job.status = 'queued';
+    job.framesDone = 0;
+    job.error = null;
+    emitTask(job);
+    pumpTasks();
+  }
+  return null;
 }

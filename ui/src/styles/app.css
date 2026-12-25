@@ -593,6 +593,61 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-btn.primary { background: var(--color-accent-strong); border-color: var(--color-accent-strong); color: var(--color-gray-950); font-weight: 600; }
 .wtf-btn.primary:hover { background: var(--color-accent); }
 
+/* The task dialog: radio rows that read as choices, not form controls. */
+.wtf-modal-back:has(.wtf-task) { padding-top: 8vh; }
+.wtf-task-group { margin: 0 0 var(--spacing-md); padding: 0; border: 0; min-width: 0; }
+.wtf-task-group legend { padding: 0; }
+.wtf-task input[type=radio] { accent-color: var(--color-accent-strong); margin: 0; flex: none; }
+.wtf-task-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.wtf-task-choice input { margin-top: 3px; }
+.wtf-task-choice:hover { background: var(--color-surface-hover); }
+.wtf-task-choice.on { border-color: var(--color-border-light); background: rgba(255, 255, 255, 0.03); }
+.wtf-task-choice-label { display: block; font-size: var(--font-size-sm); }
+.wtf-task-choice-note { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.wtf-task-row { display: flex; gap: var(--spacing-xs); }
+.wtf-task-pill {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-2xs) var(--spacing-md);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+.wtf-task-pill.on { border-color: var(--color-accent-strong); color: var(--color-accent); }
+.wtf-task-place {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  min-height: 30px;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+.wtf-task-place > span { flex: none; }
+.wtf-task-place .wtf-modal-input { flex: 1; min-width: 0; }
+.wtf-task-place.off { color: var(--color-text-muted); cursor: default; }
+.wtf-task-preview {
+  max-height: 150px;
+  overflow: auto;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  background: var(--input-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+.wtf-task-out { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-xs); color: var(--color-text-secondary); }
+.wtf-task-err { font-size: var(--font-size-xs); color: var(--color-error-400); overflow-wrap: anywhere; }
+.wtf-btn.primary:disabled { opacity: 0.45; cursor: default; }
+.wtf-job-kind { flex: none; color: var(--color-text-muted); }
+
 /* ── Viewer (Space): one item large, over the body ──────────────────── */
 .wtf-body { position: relative; }
 .wtf-viewer {
