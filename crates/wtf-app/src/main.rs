@@ -18,8 +18,8 @@ use wtf_core::pull::{Puller, Request};
 use wtf_core::{Config, Core, Ops, RequestId, Target, ThumbSize, paths, places};
 
 use dto::{
-    ChoiceDto, JobDto, Opened, OutcomeDto, PlaceDto, PlayDto, ProjectDto, PullJobDto, TargetDto, UiEvent,
-    path_str,
+    ChoiceDto, JobDto, Opened, OutcomeDto, PlaceDto, PlayDto, ProjectDto, PullJobDto, ScrubDto, TargetDto,
+    UiEvent, path_str,
 };
 
 /// The listing the UI is looking at. Events for any other request are from a
@@ -107,6 +107,44 @@ async fn view_frame(
     let src = blocking(move || target.view_source(frame)).await?;
     let answer = app.core.view(src, size, at, ahead);
     blocking(move || answer.recv().map_err(|_| "stopped".to_owned())?.map(|f| path_str(&f))).await
+}
+
+/// Hover-scrub: sample `sample` of `samples` across `target` (a sequence
+/// over `first..=last`, a video by its metadata) at `size`, "grid" or
+/// "preview". One already in the disk cache answers at once; the rest
+/// queue as the large view's do, except that the waiting `ahead` samples
+/// of the same item survive the cursor moving on.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn scrub_frame(
+    target: TargetDto,
+    first: Option<u64>,
+    last: Option<u64>,
+    sample: u64,
+    samples: u64,
+    size: String,
+    ahead: bool,
+    app: State<'_, App>,
+) -> Result<ScrubDto, String> {
+    let size = match ThumbSize::from_name(&size) {
+        Some(s @ (ThumbSize::Grid | ThumbSize::Preview)) => s,
+        _ => return Err(format!("no scrub size {size:?}")),
+    };
+    let clip = target.key();
+    let thumbs = app.core.thumbnailer();
+    let (src, at, frame, hit) = blocking(move || {
+        let range = (first.unwrap_or(0), last.unwrap_or(0));
+        let (src, at, frame) = target.scrub_source(range, (sample, samples), |p| thumbs.meta(p))?;
+        let hit = thumbs.cached(&src, size, at);
+        Ok((src, at, frame, hit))
+    })
+    .await?;
+    if let Some(file) = hit {
+        return Ok(ScrubDto { file: path_str(&file), frame });
+    }
+    let answer = app.core.scrub(clip, src, size, at, ahead);
+    let file = blocking(move || answer.recv().map_err(|_| "stopped".to_owned())?).await?;
+    Ok(ScrubDto { file: path_str(&file), frame })
 }
 
 /// Open `target` for playback in the large view: a sequence over
@@ -451,6 +489,7 @@ fn main() {
             want_thumbs,
             inspect,
             view_frame,
+            scrub_frame,
             play_open,
             play_steer,
             play_cached,

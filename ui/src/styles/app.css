@@ -170,6 +170,17 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-thumb-btn { position: absolute; left: 50%; bottom: var(--spacing-xs-sm); transform: translateX(-50%); }
 .wtf-thumb-btn:hover, .wtf-btn:hover { background: var(--color-surface-hover); border-color: var(--color-accent-strong); }
 .wtf-thumb-icon { color: var(--color-gray-500); }
+/* Hover-scrub: how far across the clip the cursor is. */
+.wtf-hover-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgb(0 0 0 / 45%);
+  pointer-events: none;
+}
+.wtf-hover-line > span { display: block; height: 100%; background: var(--color-accent); }
 .wtf-cell.dir .wtf-thumb { background: var(--color-gray-850); border-color: var(--color-gray-800); }
 .dir .wtf-thumb-icon, .dir .wtf-row-icon { color: var(--color-accent); }
 .wtf-badge {
@@ -236,6 +247,7 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   user-select: text;
 }
 .wtf-preview {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;

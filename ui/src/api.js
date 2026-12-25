@@ -53,6 +53,21 @@ export async function viewFrame(item, { frame = null, size = 'large', at = null,
   return imageUrl(file);
 }
 
+/**
+ * Hover-scrub's sample `sample` of `samples` across `item` (a video, or a
+ * sequence over its range) at `size`, 'grid' or 'preview': resolves to
+ * { url, frame }. `ahead` (the rest of the strip) waits behind the one
+ * under the cursor and survives the cursor moving within the same item; a
+ * request for another item replaces them, and they reject 'superseded'.
+ */
+export async function scrubFrame(item, { sample, samples, size, ahead = false }) {
+  const s = item.seq;
+  const r = await call('scrub_frame', {
+    target: targetOf(item), first: s?.first ?? null, last: s?.last ?? null, sample, samples, size, ahead,
+  });
+  return { url: imageUrl(r.file), frame: r.frame };
+}
+
 // ── Playback (the large view's frames of a video or sequence, from RAM) ─
 
 // Opens and closes go one at a time, in order: an older open answering

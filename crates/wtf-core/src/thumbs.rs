@@ -426,6 +426,13 @@ impl Thumbnailer {
         self.cache_for(size)?.store(&key, src, &bytes)
     }
 
+    /// `frame`'s file if it's in the disk cache already: no decode, no
+    /// thumbd, so it can answer before a queue does.
+    pub fn cached(&self, src: &Path, size: ThumbSize, at: Option<f64>) -> Option<PathBuf> {
+        let (_, key) = self.key(src, size, at).ok()?;
+        self.cache_for(size).ok()?.lookup(&key, src)
+    }
+
     /// `frame`'s encoded picture, kept nowhere: for the playback cache,
     /// which holds its own in RAM and would only churn the disk's. A copy
     /// already on disk, or thumbd's, still saves the decode.

@@ -3,6 +3,7 @@ import { TriangleAlert, X } from 'lucide-react';
 import * as api from '../api.js';
 import ItemIcon from './ItemIcon.jsx';
 import { thousands } from '../format.js';
+import { playable } from '../scrub.js';
 
 // The large inspection view (Space): one item over the whole body of the
 // window, fitted, with zoom to every pixel. Fitted it shows the "large"
@@ -35,7 +36,6 @@ function thumbFrame(item) {
   return Number.isFinite(n) ? n : s.first;
 }
 
-const playable = (item) => !!item?.thumb && (!!item.seq || item.media === 'video');
 
 /**
  * What can be stepped: { first, last, gaps, start, fps }, or null for a

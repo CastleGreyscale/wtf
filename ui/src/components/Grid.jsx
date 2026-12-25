@@ -6,6 +6,7 @@ import RenameField from './RenameField.jsx';
 import * as api from '../api.js';
 import { current } from '../useListing.js';
 import { thousands, typeText } from '../format.js';
+import { SAMPLES, useScrub } from '../scrub.js';
 
 // Cell box (CSS .wtf-cell): a 176x99 well, 16:9 since most of what we browse
 // is plates, plus two text lines. Only visible rows are in the DOM, so a
@@ -43,13 +44,26 @@ function Sub({ item }) {
   );
 }
 
+/** Where the cursor is across a scrubbed picture: a thin line along its foot. */
+export function ScrubLine({ at }) {
+  if (at == null) return null;
+  return (
+    <div className="wtf-hover-line" aria-hidden="true">
+      <span style={{ width: `${((at + 0.5) / SAMPLES) * 100}%` }} />
+    </div>
+  );
+}
+
 function Thumb({ item, thumb, onForce, pulled }) {
   const tag = item.kind === 'seq' ? 'SEQ' : item.kind === 'file' ? typeText(item) : '';
+  const poster = thumb?.state === 'ok' ? thumb.url : null;
+  const scrub = useScrub(item, 'grid', poster);
   return (
-    <div className="wtf-thumb">
-      {thumb?.state === 'ok'
-        ? <img className="wtf-thumb-img" src={thumb.url} alt="" draggable={false} decoding="async" />
+    <div className="wtf-thumb" {...scrub.handlers}>
+      {poster
+        ? <img className="wtf-thumb-img" src={scrub.url ?? poster} alt="" draggable={false} decoding="async" />
         : <ItemIcon item={item} size={34} className="wtf-thumb-icon" />}
+      <ScrubLine at={scrub.at} />
       {tag && <span className="wtf-badge">{tag}</span>}
       {pulled && (
         <span className="wtf-pulled" title="Already pulled into the project">

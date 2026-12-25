@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use wtf_core::engine::ThumbJob;
 use wtf_core::meta::{DpxInfo, ExrInfo, ExrPart, ImageInfo, VideoInfo, box_size, primaries_name};
-use wtf_core::play::Clip;
+use wtf_core::play::{Clip, seek_time};
 use wtf_core::seq::format_gaps;
 use wtf_core::thumbs::route;
+use wtf_core::view::sample;
 use wtf_core::{
     Event, Format, Item, ItemKind, ListingStats, MediaClass, Meta, Outcome, PatternStyle, Place, Storage,
     Target, ThumbSize,
@@ -686,6 +687,58 @@ impl TargetDto {
     }
 }
 
+/// A hover-scrub picture (`scrub_frame`): its file in the cache, and the
+/// frame it shows.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct ScrubDto {
+    pub file: String,
+    pub frame: u64,
+}
+
+/// How far either side of a missing sample frame to look for one there.
+const SCRUB_REACH: u64 = 32;
+
+impl TargetDto {
+    /// What names this item's clip to the scrub queue.
+    pub fn key(&self) -> String {
+        self.path.clone()
+    }
+
+    /// Hover-scrub's sample `k` of `n` (`view::sample`): the file to show,
+    /// how far into it for a video, and the frame. A sequence spans
+    /// `first..=last` and steps off a gap to the nearest frame there; a
+    /// video's length and rate come from `meta` (asked for its path only
+    /// for a video).
+    pub fn scrub_source(
+        &self,
+        (first, last): (u64, u64),
+        (k, n): (u64, u64),
+        meta: impl FnOnce(&Path) -> Meta,
+    ) -> Result<(PathBuf, Option<f64>, u64), String> {
+        if self.seq.is_some() {
+            let last = last.max(first);
+            let f = sample(first, last, k, n);
+            let reach = ((last - first + 1) / (2 * n.max(1))).clamp(1, SCRUB_REACH);
+            for d in 0..=reach {
+                let near = [f.checked_sub(d).filter(|&g| g >= first), Some(f + d).filter(|&g| g <= last)];
+                for g in near.into_iter().flatten() {
+                    match self.view_source(Some(g)) {
+                        Ok(p) => return Ok((p, None, g)),
+                        Err(e) if !e.ends_with("is missing") => return Err(e),
+                        Err(_) => {}
+                    }
+                }
+            }
+            return Err(format!("Frame {f} is missing"));
+        }
+        let path = PathBuf::from(&self.path);
+        let (clip, fps) = self.clip(0, 0, &meta(&path))?;
+        let (a, b) = clip.range();
+        let f = sample(a, b, k, n);
+        Ok((path, Some(seek_time(f, fps)), f))
+    }
+}
+
 /// `wtfframe://localhost/<session>/<frame>[?ahead]`: a frame's JPEG from
 /// RAM, waiting for it to be made. 404 with the reason when it has no
 /// picture, 409 when another clip was opened since, 503 when it's still
@@ -1067,6 +1120,51 @@ mod tests {
             "the stream's count wins"
         );
         assert!(target.clip(0, 0, &video(None, Some(25.0), None)).is_err());
+    }
+
+    #[test]
+    fn scrub_samples_step_off_gaps_and_seek_videos() {
+        let dir = std::env::temp_dir().join(format!("wtf-scrub-dto-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Frames 1..=40 but 3..=6.
+        for f in (1..=40).filter(|f| !(3..=6).contains(f)) {
+            std::fs::write(dir.join(format!("sh.{f:04}.exr")), b"").unwrap();
+        }
+        let seq: TargetDto = serde_json::from_value(json!({
+            "path": dir.join("sh.####.exr"),
+            "seq": {"dir": dir, "prefix": "sh.", "padding": 4, "ext": "exr"},
+        }))
+        .unwrap();
+        let no_meta = |_: &Path| -> Meta { panic!("a sequence needs no metadata") };
+        // Sample 0 of 10 is frame 2 (present); sample 1 is frame 6, a gap:
+        // frame 7 is nearest.
+        let (p, at, f) = seq.scrub_source((1, 40), (0, 10), no_meta).unwrap();
+        assert_eq!((p.file_name().unwrap().to_str().unwrap(), at, f), ("sh.0002.exr", None, 2));
+        let (_, _, f) = seq.scrub_source((1, 40), (1, 10), no_meta).unwrap();
+        assert_eq!(f, 7);
+        // A share that's nothing but gap.
+        let err = seq.scrub_source((100, 200), (0, 10), no_meta).unwrap_err();
+        assert!(err.ends_with("is missing"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        use wtf_core::meta::VideoStream;
+        let video: TargetDto = serde_json::from_value(json!({"path": "/v/a.mov", "seq": null})).unwrap();
+        let meta = |p: &Path| {
+            assert_eq!(p, Path::new("/v/a.mov"));
+            Meta {
+                format: Format::Video(VideoInfo {
+                    duration: Some(10.0),
+                    video: Some(VideoStream { fps: Some(25.0), ..VideoStream::default() }),
+                    ..VideoInfo::default()
+                }),
+                ..Meta::default()
+            }
+        };
+        // 250 frames in 20 shares: the last sample is frame 243.
+        let (p, at, f) = video.scrub_source((0, 0), (19, 20), meta).unwrap();
+        assert_eq!((p, f), (PathBuf::from("/v/a.mov"), 243));
+        assert_eq!(at, Some(seek_time(243, 25.0)));
     }
 
     fn facts(f: &[FactDto]) -> Vec<(&str, &str)> {

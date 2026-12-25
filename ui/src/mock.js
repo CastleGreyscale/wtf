@@ -98,6 +98,7 @@ export async function call(cmd, args) {
     case 'want_thumbs': return wantThumbs(args.req, args.visible, args.prefetch);
     case 'inspect': return inspect(args.req, args.slot, args.path, args.preview);
     case 'view_frame': return viewFrame(args);
+    case 'scrub_frame': return scrubFrame(args);
     case 'play_open': return playOpen(args);
     case 'play_steer': return undefined;
     case 'play_cached': return playCached(args.session);
@@ -302,6 +303,52 @@ function viewFrame({ target, frame, size, at, ahead }) {
     waiting.reject = (e) => { clearTimeout(t); reject(e); };
     viewWaiting.push(waiting);
   });
+}
+
+// ── Hover-scrub ─────────────────────────────────────────────────────────
+// One queue, 60 ms a sample; made ones answer at once. As in Rust, one for
+// the cursor drops everything waiting but its own clip's ahead samples.
+
+const scrubMade = new Set();
+let scrubQueue = [];
+let scrubBusy = false;
+
+function scrubFrame({ target, first, last, sample: k, samples: n, size, ahead }) {
+  const s = target.seq;
+  let frame;
+  let source = target.path;
+  let label = null;
+  if (s) {
+    const len = last - first + 1;
+    frame = first + Math.min(len - 1, Math.floor(((2 * k + 1) * len) / (2 * n)));
+    const gaps = findGaps(s) ?? [];
+    while (gaps.some(([a, b]) => frame >= a && frame <= b) && frame < last) frame += 1;
+    source = `${s.dir}/${s.prefix}${String(frame).padStart(s.padding, '0')}.${s.ext}`;
+  } else {
+    const v = META[target.path.split('.').pop()]?.().video ?? { frames: 240 };
+    frame = Math.floor(((2 * k + 1) * v.frames) / (2 * n));
+    label = `${frame}`;
+  }
+  const [w, h] = size === 'grid' ? [352, 198] : [768, 432];
+  const answer = () => ({ file: picture(source, w, h, label), frame });
+  const key = `${size} ${source} ${label}`;
+  if (scrubMade.has(key)) return Promise.resolve(answer());
+  return new Promise((resolve, reject) => {
+    const job = { group: target.path, ahead, reject, run: () => { scrubMade.add(key); resolve(answer()); } };
+    if (ahead) scrubQueue.push(job);
+    else {
+      const keep = scrubQueue.filter((j) => j.ahead && j.group === job.group);
+      scrubQueue.filter((j) => !keep.includes(j)).forEach((j) => j.reject(new Error('superseded')));
+      scrubQueue = [job, ...keep];
+    }
+    if (!scrubBusy) scrubNext();
+  });
+}
+
+function scrubNext() {
+  const job = scrubQueue.shift();
+  scrubBusy = !!job;
+  if (job) setTimeout(() => { job.run(); scrubNext(); }, 60);
 }
 
 // ── Playback ────────────────────────────────────────────────────────────
