@@ -1013,6 +1013,10 @@ pub struct PresetDto {
     /// It takes pictures too, not only videos and sequences.
     stills: bool,
     codecs: Vec<CodecDto>,
+    /// The size it starts on ("original", "half"...).
+    size: &'static str,
+    /// Outputs keep the source's name: fresh ones skipped, old ones replaced.
+    keep_name: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -1050,6 +1054,8 @@ impl From<&wtf_core::tasks::ffmpeg::Preset> for PresetDto {
             folder: p.folder,
             stills: p.stills,
             codecs,
+            size: p.size,
+            keep_name: p.keep_name,
         }
     }
 }
@@ -1093,6 +1099,10 @@ pub struct TaskPreviewDto {
     pub name: String,
     pub output: Option<String>,
     pub error: Option<String>,
+    /// Its output is there already, newer than it: left alone (a proxy).
+    pub skip: bool,
+    /// It makes again an output that's older than it, under the same name.
+    pub replaces: bool,
 }
 
 /// A task job as the UI sees it.
@@ -1695,5 +1705,11 @@ mod tests {
             json!({ "id": "h264", "label": "H.264", "ext": "mp4", "kind": "movie", "display": true })
         );
         assert_eq!(p["folder"], "_transcodes");
+        let proxy = wtf_core::tasks::ffmpeg::preset("proxy").unwrap();
+        let p = serde_json::to_value(PresetDto::from(proxy)).unwrap();
+        assert_eq!(
+            (&p["size"], &p["keepName"], &p["folder"]),
+            (&json!("half"), &json!(true), &json!("Proxy"))
+        );
     }
 }

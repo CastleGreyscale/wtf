@@ -537,18 +537,37 @@ async fn task_preview(
     let mut taken = queue.0.reserved();
     blocking(move || {
         let config = config_now();
+        let preset = tasks::ffmpeg::preset(&spec.preset);
+        let targets = tasks::ffmpeg::expand(targets.into_iter().map(Target::from).collect(), preset)?;
         Ok(targets
             .into_iter()
-            .map(|t| {
-                let target = Target::from(t);
+            .map(|target| {
                 let name = target.display_name();
+                let row = |output: Option<&Path>, error: Option<String>, skip, replaces| TaskPreviewDto {
+                    name: name.clone(),
+                    output: output.map(path_str),
+                    error,
+                    skip,
+                    replaces,
+                };
                 match tasks::ffmpeg::plan(&target, &spec, &thumbs, &config) {
+                    // A proxy: its own name or nothing.
+                    Ok(job) if job.replace => {
+                        if taken.contains(&job.output) {
+                            row(None, Some(format!("{}: already queued", job.output.display())), false, false)
+                        } else if tasks::ffmpeg::up_to_date(&target, &job) {
+                            row(Some(&job.output), None, true, false)
+                        } else {
+                            taken.push(job.output.clone());
+                            row(Some(&job.output), None, false, job.output.exists())
+                        }
+                    }
                     Ok(job) => {
                         let out = tasks::unique(&job.output, &taken);
                         taken.push(out.clone());
-                        TaskPreviewDto { name, output: Some(path_str(&out)), error: None }
+                        row(Some(&out), None, false, false)
                     }
-                    Err(e) => TaskPreviewDto { name, output: None, error: Some(e) },
+                    Err(e) => row(None, Some(e), false, false),
                 }
             })
             .collect())
@@ -556,34 +575,42 @@ async fn task_preview(
     .await
 }
 
-/// Queue `spec` for each of `targets`; resolves to how many were queued
-/// and why the rest weren't.
+/// Queue `spec` for each of `targets` (a folder: what's in it, all the way
+/// down); resolves to how many were queued, why the rest weren't, and how
+/// many were left alone as up to date.
 #[tauri::command]
 async fn task_run(
     targets: Vec<TargetDto>,
     spec: SpecDto,
     app: State<'_, App>,
     queue: State<'_, Tasks>,
-) -> Result<(usize, Vec<String>), String> {
+) -> Result<(usize, Vec<String>, usize), String> {
     let spec = spec.spec()?;
     let thumbs = app.core.thumbnailer();
     // Planning reads headers (over the network): off the IPC thread.
     let planned = blocking(move || {
         let config = config_now();
+        let preset = tasks::ffmpeg::preset(&spec.preset);
+        let targets = tasks::ffmpeg::expand(targets.into_iter().map(Target::from).collect(), preset)?;
         Ok(targets
             .into_iter()
-            .map(|t| tasks::ffmpeg::plan(&Target::from(t), &spec, &thumbs, &config))
-            .collect::<Vec<_>>())
+            .map(|t| {
+                let job = tasks::ffmpeg::plan(&t, &spec, &thumbs, &config)?;
+                // None: up to date, left alone.
+                Ok((!(job.replace && tasks::ffmpeg::up_to_date(&t, &job))).then_some(job))
+            })
+            .collect::<Vec<Result<Option<_>, String>>>())
     })
     .await?;
-    let (mut queued, mut errors) = (0, Vec::new());
+    let (mut queued, mut errors, mut skipped) = (0, Vec::new(), 0);
     for job in planned {
-        match job.and_then(|j| queue.0.add(j)) {
-            Ok(_) => queued += 1,
+        match job.and_then(|j| j.map(|j| queue.0.add(j)).transpose()) {
+            Ok(Some(_)) => queued += 1,
+            Ok(None) => skipped += 1,
             Err(e) => errors.push(e),
         }
     }
-    Ok((queued, errors))
+    Ok((queued, errors, skipped))
 }
 
 #[tauri::command]

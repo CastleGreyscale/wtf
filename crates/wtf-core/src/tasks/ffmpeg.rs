@@ -357,6 +357,12 @@ pub struct Preset {
     /// It takes single pictures too (not only videos and sequences).
     pub stills: bool,
     pub codecs: &'static [&'static str],
+    /// The size the dialog starts on (`Size::from_name`).
+    pub size: &'static str,
+    /// Outputs keep the source's name (`Proxy/plate.mov`, as Resolve looks
+    /// for them): one that's newer than its source is skipped, an older
+    /// one replaced.
+    pub keep_name: bool,
 }
 
 pub const PRESETS: &[Preset] = &[
@@ -368,6 +374,19 @@ pub const PRESETS: &[Preset] = &[
         folder: "_transcodes",
         stills: false,
         codecs: &["h264", "h265", "av1"],
+        size: "original",
+        keep_name: false,
+    },
+    Preset {
+        id: "proxy",
+        label: "Proxies",
+        note: "Small stand-ins to cut with, in Proxy/ under the same name: Resolve finds them",
+        shown: true,
+        folder: "Proxy",
+        stills: false,
+        codecs: &["prores_proxy", "h264", "dnxhr_lb"],
+        size: "half",
+        keep_name: true,
     },
     Preset {
         id: "editorial",
@@ -377,6 +396,8 @@ pub const PRESETS: &[Preset] = &[
         folder: "_transcodes",
         stills: false,
         codecs: &["prores_hq", "prores_422", "prores_lt", "prores_proxy", "dnxhr_hq", "dnxhr_sq", "dnxhr_lb"],
+        size: "original",
+        keep_name: false,
     },
     Preset {
         id: "master",
@@ -386,6 +407,8 @@ pub const PRESETS: &[Preset] = &[
         folder: "_transcodes",
         stills: false,
         codecs: &["prores_4444", "prores_4444xq", "dnxhr_444", "dnxhr_hqx"],
+        size: "original",
+        keep_name: false,
     },
     Preset {
         id: "archive",
@@ -395,6 +418,8 @@ pub const PRESETS: &[Preset] = &[
         folder: "_transcodes",
         stills: false,
         codecs: &["ffv1"],
+        size: "original",
+        keep_name: false,
     },
     Preset {
         id: "realtime",
@@ -404,6 +429,8 @@ pub const PRESETS: &[Preset] = &[
         folder: "_transcodes",
         stills: false,
         codecs: &["hap_q"],
+        size: "original",
+        keep_name: false,
     },
     Preset {
         id: "frames",
@@ -413,6 +440,8 @@ pub const PRESETS: &[Preset] = &[
         folder: "_converted",
         stills: true,
         codecs: &["exr_half", "exr_float", "dpx10", "tiff16", "png16", "png8", "jpeg"],
+        size: "original",
+        keep_name: false,
     },
 ];
 
@@ -542,6 +571,8 @@ pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config)
         let kind =
             Output::Frames { prefix: src.prefix.clone(), pad, ext: codec.ext.into(), renumber: Vec::new() };
         (dir.join(format!("{}_{}", src.base, codec.tag)), kind)
+    } else if preset.keep_name {
+        (dir.join(format!("{}.{}", src.base, codec.ext)), Output::File)
     } else {
         (dir.join(format!("{}_{}.{}", src.base, codec.tag, codec.ext)), Output::File)
     };
@@ -709,7 +740,99 @@ pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config)
         kind,
         frames,
         run,
+        replace: preset.keep_name,
     })
+}
+
+/// `job`'s output is there already and newer than everything it's made
+/// from (each frame of a sequence): a run with `keep_name` skips it.
+pub fn up_to_date(target: &Target, job: &Job) -> bool {
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(made) = modified(&job.output) else { return false };
+    let newest = match target {
+        Target::Path(p) => modified(p),
+        Target::Sequence { dir, .. } => {
+            target.frames().ok().and_then(|f| f.iter().filter_map(|(_, n)| modified(&dir.join(n))).max())
+        }
+    };
+    newest.is_some_and(|n| made >= n)
+}
+
+/// The most items a run on folders takes.
+pub const MOST: usize = 2000;
+
+/// Folders the expansion never goes into: what the tasks make.
+fn made_here(name: &str) -> bool {
+    PRESETS.iter().any(|p| p.folder == name)
+}
+
+/// `targets` with each folder swapped for what's in it, all the way down,
+/// that `preset` takes: sequences and videos, and pictures for one that
+/// takes stills, in name order. Hidden folders, links and the tasks' own
+/// output folders (`Proxy`, `_transcodes`...) are left out.
+pub fn expand(targets: Vec<Target>, preset: Option<&Preset>) -> Result<Vec<Target>, String> {
+    let stills = preset.is_some_and(|p| p.stills);
+    let mut out = Vec::new();
+    for t in targets {
+        match &t {
+            Target::Path(p) if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) => {
+                walk(p, stills, &mut out)?
+            }
+            _ => out.push(t),
+        }
+        if out.len() > MOST {
+            return Err(format!("More than {MOST} items: pick fewer folders, or ones further down"));
+        }
+    }
+    Ok(out)
+}
+
+fn walk(dir: &Path, stills: bool, out: &mut Vec<Target>) -> Result<(), String> {
+    use crate::group::{EntryFlags, Grouper};
+    use crate::item::ItemKind;
+    let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut g = Grouper::new(dir);
+    for entry in rd {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let (name, lossy) = match entry.file_name().into_string() {
+            Ok(n) => (n, false),
+            Err(n) => (n.to_string_lossy().into_owned(), true),
+        };
+        // Not followed: a link to a folder above would never end.
+        let Ok(kind) = entry.file_type() else { continue };
+        let flags = EntryFlags { lossy, os_hidden: false };
+        if kind.is_dir() {
+            g.push_dir(name, entry.path(), flags);
+        } else if kind.is_file() {
+            g.push_file(name, entry.path(), flags);
+        }
+    }
+    let mut items = g.items();
+    items.sort_by(|a, b| a.name.cmp(&b.name));
+    for item in items {
+        if item.hidden {
+            continue;
+        }
+        match item.kind {
+            ItemKind::Dir if !made_here(&item.name) => walk(&item.path, stills, out)?,
+            ItemKind::Dir => {}
+            ItemKind::Sequence(s) => {
+                out.push(Target::Sequence { dir: s.dir, prefix: s.prefix, padding: s.padding, ext: s.ext })
+            }
+            ItemKind::File => {
+                let ext =
+                    item.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let class = media_class(&ext);
+                if class == MediaClass::Video || (stills && class == MediaClass::Image) {
+                    out.push(Target::Path(item.path));
+                }
+            }
+        }
+        if out.len() > MOST {
+            return Err(format!("More than {MOST} items: pick fewer folders, or ones further down"));
+        }
+    }
+    Ok(())
 }
 
 /// An item as ffmpeg reads it.
@@ -1387,6 +1510,120 @@ mod tests {
         assert!(e.contains("has no codec"), "{e}");
         // Windows won't delete the cache while it's open.
         drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_proxy_keeps_the_name_is_skipped_when_fresh_and_replaced_when_stale() {
+        let dir = temp("proxy");
+        let t = thumbnailer(&dir);
+        if t.tools.ffmpeg.is_none() {
+            return;
+        }
+        let src = dir.join("ref.mp4");
+        make(&t, &["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24", "-t", "1", "-c:v", "mjpeg"], &src);
+        let proxy = Spec {
+            preset: "proxy".into(),
+            codec: None,
+            shown: true,
+            size: Size::from_name(preset("proxy").unwrap().size, None).unwrap(),
+            place: Place::Beside("Proxy".into()),
+        };
+        let target = Target::Path(src.clone());
+        let job = plan(&target, &proxy, &t, &Config::default()).unwrap();
+        assert!(job.replace && !up_to_date(&target, &job));
+        assert_eq!(run(job, &t), dir.join("Proxy/ref.mov"));
+        assert_eq!(
+            probe(&t, &dir.join("Proxy/ref.mov"), "stream=codec_name,profile,width"),
+            "prores,Proxy,160"
+        );
+
+        // Made since the source: skipped.
+        let job = plan(&target, &proxy, &t, &Config::default()).unwrap();
+        assert!(up_to_date(&target, &job));
+        // Older than the source: made again under the same name.
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        std::fs::File::options().write(true).open(&job.output).unwrap().set_modified(old).unwrap();
+        assert!(!up_to_date(&target, &job));
+        assert_eq!(run(job, &t), dir.join("Proxy/ref.mov"));
+        assert_eq!(names(&dir.join("Proxy")), ["ref.mov"]);
+        let made = std::fs::metadata(dir.join("Proxy/ref.mov")).unwrap().modified().unwrap();
+        assert!(made > old);
+
+        // A sequence's: newer than its newest frame.
+        let seq_dir = dir.join("plates");
+        std::fs::create_dir(&seq_dir).unwrap();
+        make(
+            &t,
+            &["-f", "lavfi", "-i", "testsrc2=size=64x36:rate=24", "-frames:v", "3", "-start_number", "1001"],
+            &seq_dir.join("bg.%04d.png"),
+        );
+        let seq =
+            Target::Sequence { dir: seq_dir.clone(), prefix: "bg.".into(), padding: 4, ext: "png".into() };
+        let job = plan(&seq, &proxy, &t, &Config::default()).unwrap();
+        assert_eq!(job.output, seq_dir.join("Proxy/bg.mov"));
+        let out = run(job, &t);
+        let job = plan(&seq, &proxy, &t, &Config::default()).unwrap();
+        assert!(up_to_date(&seq, &job));
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(seq_dir.join("bg.1002.png"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert!(!up_to_date(&seq, &job), "{} is older than a frame", out.display());
+        drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folders_expand_to_what_the_task_takes() {
+        let dir = temp("expand");
+        let touch = |p: &str| {
+            let p = dir.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        };
+        for f in [
+            "shot/plate.1001.exr",
+            "shot/plate.1002.exr",
+            "shot/ref.mov",
+            "shot/still.jpg",
+            "shot/notes.txt",
+            "shot/comp/v2/out.0001.dpx",
+            "shot/comp/v2/out.0002.dpx",
+            "shot/Proxy/ref.mov",
+            "shot/_transcodes/ref_review.mp4",
+            "shot/.cache/x.mov",
+            "a.mp4",
+        ] {
+            touch(f);
+        }
+        let shown = |ts: Vec<Target>| {
+            ts.iter()
+                .map(|t| {
+                    let at = match t {
+                        Target::Path(p) => p.parent().unwrap().to_path_buf(),
+                        Target::Sequence { dir, .. } => dir.clone(),
+                    };
+                    format!(
+                        "{}/{}",
+                        at.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/"),
+                        t.display_name()
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let picked = vec![Target::Path(dir.join("shot")), Target::Path(dir.join("a.mp4"))];
+        assert_eq!(
+            shown(expand(picked.clone(), preset("proxy")).unwrap()),
+            ["shot/comp/v2/out.####.dpx", "shot/plate.####.exr", "shot/ref.mov", "/a.mp4"]
+        );
+        assert_eq!(
+            shown(expand(picked, preset("frames")).unwrap()),
+            ["shot/comp/v2/out.####.dpx", "shot/plate.####.exr", "shot/ref.mov", "shot/still.jpg", "/a.mp4"]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
