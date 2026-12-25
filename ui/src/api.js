@@ -53,6 +53,66 @@ export async function viewFrame(item, { frame = null, size = 'large', at = null,
   return imageUrl(file);
 }
 
+// ── Playback (the large view's frames of a video or sequence, from RAM) ─
+
+// Opens and closes go one at a time, in order: an older open answering
+// late would otherwise take the clip back from a newer one.
+let playChain = Promise.resolve();
+function playInOrder(fn) {
+  const p = playChain.then(fn, fn);
+  playChain = p.catch(() => {});
+  return p;
+}
+
+/**
+ * Open `item` for playback; its frames start filling RAM from `head`. A
+ * sequence gives its `first` and `last` frames; a video's come from its
+ * metadata. Resolves to { session, first, last, fps }.
+ */
+export const playOpen = (item, { first = null, last = null, head = null } = {}) =>
+  playInOrder(() => call('play_open', { target: targetOf(item), first, last, head }));
+/** Stop making frames; `forget` lets the RAM go (the large view closed). */
+export const playClose = (forget = false) => playInOrder(() => call('play_close', { forget }));
+/** The direction of play (1 or -1), and where the head is now. */
+export const playSteer = (session, dir, head = null) => call('play_steer', { session, dir, head });
+/** The frames held in RAM, as [[first, last], ...]. */
+export const playCached = (session) => call('play_cached', { session });
+
+const onWindows = typeof navigator !== 'undefined' && /Windows/.test(navigator.userAgent);
+const FRAMES = onWindows ? 'http://wtfframe.localhost' : 'wtfframe://localhost';
+
+/** One load of a frame URL as an image (no fetch: a custom scheme isn't CORS-enabled everywhere). */
+const loadImage = (url) => new Promise((resolve, reject) => {
+  const img = new Image();
+  img.onload = () => resolve(img);
+  img.onerror = () => reject();
+  img.src = url;
+});
+
+/**
+ * Frame `f` of playback `session`, from RAM: resolves to { url, release }
+ * once it's loaded (release is for the mock's sake; a frame URL holds
+ * nothing). Waits while the frame is being made, unless `ahead` (a guess
+ * at what's next), which gives up with 'not yet'. Rejects with the reason
+ * a frame has no picture, or 'closed' once another clip is open.
+ */
+export async function playFrame(session, f, ahead = false) {
+  if (mock) return (await mock).playFrame(session, f, ahead);
+  const url = `${FRAMES}/${session}/${f}${ahead ? '?ahead' : ''}`;
+  for (;;) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await loadImage(url);
+      return { url, release() {} };
+    } catch {
+      // An image load can't read the error: ask why.
+      // eslint-disable-next-line no-await-in-loop
+      const why = await call('play_why', { session, frame: f });
+      if (why != null || ahead) throw new Error(why ?? 'not yet');
+    }
+  }
+}
+
 /** A thumbnail file (in the cache) as an <img> URL. The mock hands out data: URLs already. */
 export const imageUrl = (file) => (inTauri ? convertFileSrc(file) : file);
 

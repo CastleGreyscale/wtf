@@ -98,6 +98,10 @@ export async function call(cmd, args) {
     case 'want_thumbs': return wantThumbs(args.req, args.visible, args.prefetch);
     case 'inspect': return inspect(args.req, args.slot, args.path, args.preview);
     case 'view_frame': return viewFrame(args);
+    case 'play_open': return playOpen(args);
+    case 'play_steer': return undefined;
+    case 'play_cached': return playCached(args.session);
+    case 'play_close': playing = null; return undefined;
     case 'rename': return renameOp(args.target, args.newName);
     case 'move_items': return moveOp(args.targets, args.dest);
     case 'trash_items': return trashOp(args.targets);
@@ -298,6 +302,53 @@ function viewFrame({ target, frame, size, at, ahead }) {
     waiting.reject = (e) => { clearTimeout(t); reject(e); };
     viewWaiting.push(waiting);
   });
+}
+
+// ── Playback ────────────────────────────────────────────────────────────
+// A session fills "RAM" from its head at ~120 frames a second; a frame not
+// in yet takes 80 ms, one in takes 8.
+
+let sessions = 0;
+let playing = null; // { session, target, first, last, fps, head, opened, frameOf }
+
+function playOpen({ target, first, last, head }) {
+  sessions += 1;
+  const s = target.seq;
+  if (s) {
+    const gaps = findGaps(s);
+    const name = (f) => `${s.dir}/${s.prefix}${String(f).padStart(s.padding, '0')}.${s.ext}`;
+    playing = { session: sessions, first, last, fps: 24, head: head ?? first, gaps, name, video: false };
+  } else {
+    const v = META[target.path.split('.').pop()]?.().video ?? { fps: 24, frames: 240 };
+    playing = { session: sessions, first: 0, last: v.frames - 1, fps: v.fps, head: head ?? Math.floor((v.frames - 1) / 10), gaps: [], name: () => target.path, video: true };
+  }
+  playing.opened = performance.now();
+  const { session, first: a, last: b, fps } = playing;
+  return { session, first: a, last: b, fps };
+}
+
+/** How many frames from the head are "in" by now. */
+const filled = (p) => Math.floor(((performance.now() - p.opened) / 1000) * 120);
+
+function playCached(session) {
+  const p = playing;
+  if (!p || p.session !== session) return [];
+  const end = Math.min(p.last, p.head + filled(p));
+  return [[p.head, end]];
+}
+
+export function playFrame(session, f, ahead) {
+  const p = playing;
+  if (!p || p.session !== session) return Promise.reject(new Error('closed'));
+  if (p.gaps.some(([a, b]) => f >= a && f <= b)) return Promise.reject(new Error(`Frame ${f} is missing`));
+  if (!ahead) p.head = f;
+  const inRam = f >= p.head && f <= p.head + filled(p);
+  const label = p.video ? `${f}` : null;
+  return new Promise((resolve) => setTimeout(() => {
+    const [w, h] = META[p.name(f).split('.').pop()]?.().dims ?? [1600, 900];
+    const k = Math.min(1, 2560 / Math.max(w, h));
+    resolve({ url: picture(p.name(f), Math.round(w * k), Math.round(h * k), label), release() {} });
+  }, inRam ? 8 : 80));
 }
 
 // The mock's sequences carry their gaps in the listing; find them there.

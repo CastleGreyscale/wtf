@@ -20,6 +20,7 @@ use crate::group::{EntryFlags, Flush, Grouper, ListingStats};
 use crate::item::Item;
 use crate::meta::Meta;
 use crate::paths;
+use crate::play::Player;
 use crate::service::Service;
 use crate::storage::{self, Storage};
 use crate::thumbs::{self, Cache, ThumbSize, Thumbnailer};
@@ -167,6 +168,7 @@ pub struct Core {
     next_req: AtomicU64,
     pool: Arc<Pool>,
     viewer: Viewer,
+    player: Player,
     cache_dir: PathBuf,
 }
 
@@ -193,6 +195,11 @@ impl Core {
             .ok();
         let thumbnailer = Arc::new(thumbnailer);
         let viewer = Viewer::start(thumbnailer.clone());
+        let player = Player::start(
+            thumbnailer.clone(),
+            settings.config.ram_cache_bytes(),
+            settings.config.local_jobs(),
+        );
         let pool = Pool::start(thumbnailer, &settings.config, ev_tx.clone());
         let poll = settings.config.poll_interval();
 
@@ -249,7 +256,7 @@ impl Core {
             .expect("spawn core thread");
         pool.threads.lock().unwrap_or_else(|e| e.into_inner()).push(core_thread);
 
-        (Core { commands: cmd_tx, next_req: AtomicU64::new(1), pool, viewer, cache_dir }, ev_rx)
+        (Core { commands: cmd_tx, next_req: AtomicU64::new(1), pool, viewer, player, cache_dir }, ev_rx)
     }
 
     /// List and group `dir`, superseding any listing in flight, and drop
@@ -291,6 +298,16 @@ impl Core {
         self.viewer.request(src, size, at, ahead)
     }
 
+    /// Playback: the large view's frames of a video or sequence, in RAM.
+    pub fn player(&self) -> &Player {
+        &self.player
+    }
+
+    /// The thumbnailer, for metadata off the UI's thread (`play_open`).
+    pub fn thumbnailer(&self) -> Arc<Thumbnailer> {
+        self.pool.thumbs.clone()
+    }
+
     /// Where thumbnails are written: the only folder the UI may load
     /// images from.
     pub fn cache_dir(&self) -> &Path {
@@ -309,6 +326,7 @@ impl Core {
         // folder can't be deleted either.
         let _ = self.commands.send(Command::Stop);
         self.viewer.stop();
+        self.player.stop();
         self.pool.shutdown();
         let threads = std::mem::take(&mut *self.pool.threads.lock().unwrap_or_else(|e| e.into_inner()));
         for t in threads {

@@ -662,6 +662,9 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   background: var(--color-gray-700);
   border-radius: 2px;
 }
+/* Frames in RAM: under the gaps, as a compositor's cache line. */
+.wtf-scrub-cached { position: absolute; top: 0; height: 4px; background: var(--color-success-500); opacity: 0.75; }
+.wtf-viewer-play { color: var(--color-accent); }
 .wtf-scrub-gap { position: absolute; top: -2px; height: 8px; background: var(--color-error-500); border-radius: 1px; }
 .wtf-scrub-head {
   position: absolute;

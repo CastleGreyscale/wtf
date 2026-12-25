@@ -18,7 +18,8 @@ use wtf_core::pull::{Puller, Request};
 use wtf_core::{Config, Core, Ops, RequestId, Target, ThumbSize, paths, places};
 
 use dto::{
-    ChoiceDto, JobDto, Opened, OutcomeDto, PlaceDto, ProjectDto, PullJobDto, TargetDto, UiEvent, path_str,
+    ChoiceDto, JobDto, Opened, OutcomeDto, PlaceDto, PlayDto, ProjectDto, PullJobDto, TargetDto, UiEvent,
+    path_str,
 };
 
 /// The listing the UI is looking at. Events for any other request are from a
@@ -106,6 +107,62 @@ async fn view_frame(
     let src = blocking(move || target.view_source(frame)).await?;
     let answer = app.core.view(src, size, at, ahead);
     blocking(move || answer.recv().map_err(|_| "stopped".to_owned())?.map(|f| path_str(&f))).await
+}
+
+/// Open `target` for playback in the large view: a sequence over
+/// `first..=last`, or a video (its length from its metadata). Its frames
+/// start filling RAM from `head` at once; they're fetched from
+/// `wtfframe://localhost/<session>/<frame>` (see `dto::frame_response`).
+#[tauri::command]
+async fn play_open(
+    target: TargetDto,
+    first: Option<u64>,
+    last: Option<u64>,
+    head: Option<u64>,
+    app: State<'_, App>,
+) -> Result<PlayDto, String> {
+    let meta_path = target.view_source(first)?;
+    let thumbs = app.core.thumbnailer();
+    let ((clip, fps), shared) = blocking(move || {
+        let meta = thumbs.meta(&meta_path);
+        let clip = target.clip(first.unwrap_or(0), last.unwrap_or(0), &meta)?;
+        // Fewer frames made at once on a share thumbd isn't making them for.
+        let dir = meta_path.parent().unwrap_or(Path::new("."));
+        let shared = wtf_core::storage::classify(dir).is_remote() && !thumbs.served(&meta_path);
+        Ok((clip, shared))
+    })
+    .await?;
+    let (a, b) = clip.range();
+    // A video starts 10% in, as its thumbnail does; a sequence where asked.
+    let head = head.unwrap_or(a + (b - a) / 10);
+    let limit = if shared { config_now().remote_jobs() } else { usize::MAX };
+    let o = app.core.player().open(clip, head, limit);
+    Ok(PlayDto { session: o.session, first: o.first, last: o.last, fps })
+}
+
+/// The direction of play (1 or -1) and, optionally, where the head is.
+#[tauri::command]
+fn play_steer(session: u64, dir: i64, head: Option<u64>, app: State<'_, App>) {
+    app.core.player().steer(session, dir, head);
+}
+
+/// The open clip's frames held in RAM, as inclusive ranges.
+#[tauri::command]
+fn play_cached(session: u64, app: State<'_, App>) -> Vec<[u64; 2]> {
+    app.core.player().cached(session).into_iter().map(|(a, b)| [a, b]).collect()
+}
+
+/// Why a frame the webview couldn't load has no picture (it can't read
+/// the protocol's error responses): None while it's still being made.
+#[tauri::command]
+fn play_why(session: u64, frame: u64, app: State<'_, App>) -> Option<String> {
+    app.core.player().reason(session, frame)
+}
+
+/// Stop making frames; `forget` (the large view closed) lets them all go.
+#[tauri::command]
+fn play_close(forget: bool, app: State<'_, App>) {
+    app.core.player().close(forget);
 }
 
 /// The folder a typed path means: itself, or a file's parent folder.
@@ -366,6 +423,16 @@ fn main() {
     let cache_dir = core.cache_dir().to_path_buf();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        // Playback frames, from RAM (see `dto::frame_response`). Each waits on
+        // its own thread: a frame being made can take a while.
+        .register_asynchronous_uri_scheme_protocol("wtfframe", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let uri = request.uri().clone();
+            std::thread::spawn(move || {
+                let state = app.state::<App>();
+                responder.respond(dto::frame_response(&state.core, &uri));
+            });
+        })
         .setup(move |app| {
             // The webview may load images from the thumbnail cache and
             // nowhere else on disk.
@@ -384,6 +451,11 @@ fn main() {
             want_thumbs,
             inspect,
             view_frame,
+            play_open,
+            play_steer,
+            play_cached,
+            play_why,
+            play_close,
             resolve_path,
             rename,
             move_items,

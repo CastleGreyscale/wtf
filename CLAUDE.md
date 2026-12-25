@@ -77,6 +77,19 @@ Footage → Files to leave room for wider scope).
     `Thumbnailer.full`, a separate `Cache` at `<cache>/full`, `full_mb`);
     a video frame is keyed by its `at` (ms). `Core::view` returns a
     Receiver; `Core::close` stops it (the sqlite lock on Windows).
+  - `play` (M6): playback, the large view's RAM cache. One clip open
+    (`Player::open` → session id); frames fill outward from the head in
+    the play direction, wrapping, until `[cache] ram_mb` (0 = a quarter of
+    RAM); past that, frames farthest ahead make room (a rolling window).
+    Other clips' frames stay until their room is needed. A video: one
+    ffmpeg streaming MJPEG (`image2pipe`, split by `read_jpeg`, BT.601
+    full range, yuvj444p) from `seek_time(n)` = a quarter frame before
+    frame n (ffmpeg keeps the first frame at or after the seek: a
+    mid-frame seek gave n+1, which the M6 viewer did until this); a jump
+    > 2 s ahead restarts it, backwards reads 2 s chunks. A sequence:
+    workers through `Thumbnailer::frame_bytes` (disk cache or thumbd,
+    nothing stored). `Player::frame` waits for a frame (non-ahead moves
+    the head and makes it urgent).
   - `engine`: `Core`. Commands in, `Event` out. It owns the listing
     runtime thread plus the inspection pool (worker threads behind a
     priority queue: inspect > visible > prefetch), and the open folder's
@@ -89,8 +102,14 @@ Footage → Files to leave room for wider scope).
     `move_items`, `trash_items`, `undo`, `undo_label`, and open with:
     `open_with_list`, `open_with`, `open_item` (double-click), and pulls:
     `project_for`, `project_at`, `pull_preview`, `pull`, `pull_jobs`,
-    `pull_control`, `pulled`, and `view_frame` (the large view: a
-    target, a sequence frame or a video `at`, large|full, `ahead`). The
+    `pull_control`, `pulled`, `view_frame` (the large view: a
+    target, a sequence frame or a video `at`, large|full, `ahead`), and
+    playback: `play_open`, `play_steer`, `play_cached`, `play_why`,
+    `play_close`, with frames served from RAM by the `wtfframe://`
+    protocol (`dto::frame_response`; `http://wtfframe.localhost` on
+    Windows). The UI loads frames as images, not `fetch`: wry registers
+    custom schemes as secure but not CORS-enabled on WebKitGTK; a failed
+    load asks `play_why`. The
     blocking ones run with `spawn_blocking`; open with re-reads
     config.toml each call. It forwards
     core events to the current listing's Channel, and scopes the asset
@@ -258,3 +277,6 @@ Footage → Files to leave room for wider scope).
   - Fit from Large (2.5K), Full only when zoomed past what Large holds.
   - Sequences and video: step + scrub bar with gaps marked, no playback.
   - An older thumbd answers 400 to large/full: WTF decodes locally.
+- M6 playback (Brad, after trying the viewer): own RAM cache (not the
+  webview's `<video>`: no ProRes/EXR, not frame-accurate), silent first,
+  K/J/L (Space still closes), budget a quarter of RAM by default.
