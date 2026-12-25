@@ -613,6 +613,9 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-task-choice-label { display: block; font-size: var(--font-size-sm); }
 .wtf-task-choice-note { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
 .wtf-task-row { display: flex; gap: var(--spacing-xs); }
+.wtf-task-row select.wtf-modal-input { flex: 1; min-width: 0; width: auto; }
+.wtf-task-row .wtf-task-width { flex: none; width: 84px; }
+.wtf-task-group:disabled .wtf-task-pill { opacity: 0.55; cursor: default; }
 .wtf-task-pill {
   display: flex;
   align-items: center;

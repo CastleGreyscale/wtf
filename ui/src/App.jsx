@@ -29,8 +29,9 @@ const pathOf = (item) => item.seq?.patterns[0]?.full ?? item.path;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** What Nuke's Read takes: a sequence, a picture or a video. */
 const forNuke = (item) => item.kind === 'seq' || item.media === 'image' || item.media === 'video';
-/** What the tasks take, for now: a video or an image sequence. */
-const forTask = (item) => item.kind === 'seq' || item.media === 'video';
+/** What the tasks take: a video or an image sequence, and a picture for those that take stills. */
+const forTask = (item) => item.kind === 'seq' || item.media === 'video' || item.media === 'image';
+const NO_TASK = 'Tasks take videos, image sequences and pictures';
 const LAST_TASK = 'wtf.task.last';
 /** `dir` is `root` or somewhere under it. */
 const within = (dir, root) => !!dir && !!root && dir.startsWith(root)
@@ -319,13 +320,19 @@ export default function App() {
   };
 
   /** The task dialog for the selection, on `preset` (else the last one run). */
-  const openTasks = (preset = localStorage.getItem(LAST_TASK)) => {
+  const openTasks = (asked) => {
+    const preset = asked ?? localStorage.getItem(LAST_TASK);
     const picked = pickedItems().filter(forTask);
     if (!picked.length || !presets.length) {
-      if (pickedItems().length) toast('Tasks take videos and image sequences, for now');
+      if (pickedItems().length) toast(NO_TASK);
       return;
     }
-    setTaskDialog({ items: picked, preset: presets.some((p) => p.id === preset) ? preset : presets[0].id });
+    // Only pictures: a task that takes them (Frames), not one that'd refuse them all.
+    const stills = picked.every((i) => i.kind !== 'seq' && i.media === 'image');
+    const fits = (p) => p && (asked || !stills || p.stills);
+    const chosen = presets.find((p) => p.id === preset);
+    const id = fits(chosen) ? chosen.id : (presets.find(fits) ?? presets[0]).id;
+    setTaskDialog({ items: picked, preset: id });
   };
 
   const runTask = async (items, spec) => {
@@ -532,7 +539,7 @@ export default function App() {
         keys: 'Ctrl+T',
         ...(pickedItems().some(forTask) && presets.length
           ? { submenu: presets.map((p) => ({ label: p.label, onClick: () => openTasks(p.id) })) }
-          : { disabled: true, title: 'Tasks take videos and image sequences, for now' }),
+          : { disabled: true, title: NO_TASK }),
       },
       '-',
       ...pullEntries,

@@ -9,8 +9,11 @@
 //!   `Transform` makes display values here, and a second ffmpeg encodes,
 //!   so the file looks as the large view does, highlights and all.
 //! - **No half files.** ffmpeg writes `.<name>.wtfpart.<ext>` beside the
-//!   output, renamed once it's finished; a failed or cancelled job's part
-//!   is removed.
+//!   output (a folder of frames: `.<name>.wtfpart/`), renamed once it's
+//!   finished; a failed or cancelled job's part is removed.
+//! - **Gaps.** A sequence with missing frames is read a run of frames at a
+//!   time (`Segment`s, or one `Step` each); a movie holds the last frame
+//!   over a gap, frames out keep the source's numbers.
 //! - **Never overwrite.** An output name that's taken, on disk or by a job
 //!   still to finish, gets ` (2)`, ` (3)`... (`unique`). Nothing is written
 //!   on a server share.
@@ -20,7 +23,7 @@ pub mod ffmpeg;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -72,21 +75,91 @@ pub struct Job {
     pub task: String,
     /// The file or `####` path it reads.
     pub source: String,
-    /// The file it makes.
+    /// The file it makes, or the folder its frames go in.
     pub output: PathBuf,
+    pub kind: Output,
     /// Frames it will write, for progress; 0 when unknown.
     pub frames: u64,
     pub run: Run,
 }
 
+/// What a job makes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Output {
+    /// One file (a movie, a still).
+    File,
+    /// A folder of frames, `prefix` + the number at `pad` digits + `.ext`;
+    /// `OUT` stands for that pattern (`%04d`) in the folder. When the
+    /// frames were written one after another but came from a gappy
+    /// sequence, `renumber` holds each one's real number, in order.
+    Frames { prefix: String, pad: usize, ext: String, renumber: Vec<u64> },
+}
+
+impl Output {
+    /// The frame pattern for ffmpeg (`plate.%04d.dpx`).
+    pub fn pattern(&self) -> Option<String> {
+        match self {
+            Output::File => None,
+            Output::Frames { prefix, pad, ext, .. } => Some(format!("{prefix}%0{pad}d.{ext}")),
+        }
+    }
+}
+
+/// One ffmpeg run; `cwd` is where it runs (a `.cube` it names).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Step {
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+}
+
+impl Step {
+    pub fn new(args: Vec<String>) -> Step {
+        Step { args, cwd: None }
+    }
+}
+
+/// A decoder of a piped job, then its last frame `hold` more times (a
+/// gap in a sequence, in a movie).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Segment {
+    pub step: Step,
+    pub hold: u64,
+}
+
+/// What a piped job's decoders write and what reaches the encoder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pix {
+    /// Planar float (gbrpf32le, gbrapf32le with `alpha`) through `space`
+    /// and `view` to 16-bit display RGB (rgb48le, rgba64le), alpha as is.
+    Display { space: Space, view: View, alpha: bool },
+    /// 16-bit RGB (rgb48le, rgba64le with `alpha`), passed on as it is.
+    Rgb16 { alpha: bool },
+}
+
+impl Pix {
+    pub fn alpha(self) -> bool {
+        match self {
+            Pix::Display { alpha, .. } | Pix::Rgb16 { alpha } => alpha,
+        }
+    }
+
+    /// Bytes per pixel in, and out.
+    fn sizes(self) -> (usize, usize) {
+        let c = if self.alpha() { 4 } else { 3 };
+        match self {
+            Pix::Display { .. } => (c * 4, c * 2),
+            Pix::Rgb16 { .. } => (c * 2, c * 2),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Run {
-    /// One ffmpeg; `cwd` is where it runs (a `.cube` it names).
-    Direct { args: Vec<String>, cwd: Option<PathBuf> },
-    /// `decode` writes `w`×`h` planar float RGB (gbrpf32le) to stdout;
-    /// each frame goes from `space` through `view` to 16-bit display RGB
-    /// (rgb48le) on `encode`'s stdin.
-    Piped { decode: Vec<String>, encode: Vec<String>, w: u32, h: u32, space: Space, view: View },
+    /// ffmpeg runs, one after another.
+    Direct(Vec<Step>),
+    /// The `decode` segments in turn write `w`×`h` frames to stdout, as
+    /// `pix` says; they reach `encode`'s stdin one after another.
+    Piped { decode: Vec<Segment>, encode: Step, w: u32, h: u32, pix: Pix },
 }
 
 /// A job as the UI sees it.
@@ -294,11 +367,25 @@ pub fn unique(path: &Path, taken: &[PathBuf]) -> PathBuf {
 }
 
 /// Where a job writes until it's finished: hidden, beside the output, with
-/// its extension (ffmpeg picks the format by it).
-pub fn part_path(output: &Path) -> PathBuf {
+/// its extension (ffmpeg picks the format by it); a folder of frames, a
+/// hidden folder.
+pub fn part_path(output: &Path, kind: &Output) -> PathBuf {
+    let name = output.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Output::Frames { .. } = kind {
+        return output.with_file_name(format!(".{name}.wtfpart"));
+    }
     let stem = output.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = output.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     output.with_file_name(format!(".{stem}.wtfpart{ext}"))
+}
+
+/// Remove a part file or folder.
+fn remove(part: &Path) {
+    if part.is_dir() {
+        let _ = std::fs::remove_dir_all(part);
+    } else {
+        let _ = std::fs::remove_file(part);
+    }
 }
 
 /// Why a job stopped early.
@@ -335,11 +422,11 @@ impl Inner {
                 }
             };
             self.emit(id);
-            let part = part_path(&job.output);
+            let part = part_path(&job.output, &job.kind);
             let result = self.run(id, &job, &part);
-            let result = result.and_then(|()| finish(&part, &job.output).map_err(Halt::Error));
+            let result = result.and_then(|()| finish(&part, &job.output, &job.kind).map_err(Halt::Error));
             if result.is_err() {
-                let _ = std::fs::remove_file(&part);
+                remove(&part);
             }
             let mut st = self.lock();
             if let Some(e) = st.jobs.iter_mut().find(|e| e.view.id == id) {
@@ -408,50 +495,68 @@ impl Inner {
         if let Some(dir) = job.output.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        match &job.run {
-            Run::Direct { args, cwd } => self.direct(id, args, cwd.as_deref(), part),
-            Run::Piped { decode, encode, w, h, space, view } => {
-                self.piped(id, decode, encode, (*w, *h), Transform::new(*space, *view), part)
+        // What OUT stands for: the part file, or the frame pattern in the
+        // part folder.
+        let out = match job.kind.pattern() {
+            Some(pattern) => {
+                remove(part);
+                std::fs::create_dir_all(part).map_err(|e| format!("{}: {e}", part.display()))?;
+                part.join(pattern)
             }
+            None => part.to_path_buf(),
+        };
+        match &job.run {
+            Run::Direct(steps) => {
+                let mut done = 0;
+                for step in steps {
+                    done = self.direct(id, step, &out, done)?;
+                }
+                Ok(())
+            }
+            Run::Piped { decode, encode, w, h, pix } => self.piped(id, decode, encode, (*w, *h), *pix, &out),
         }
     }
 
-    /// ffmpeg with `args`, writing to `part`; `progress` puts its report on
-    /// stdout (first: options after the output name belong to nothing).
-    fn command(&self, args: &[String], part: &Path, progress: bool) -> Result<Command, Halt> {
+    /// ffmpeg running `step`, writing to `out`; `progress` puts its report
+    /// on stdout (first: options after the output name belong to nothing).
+    fn command(&self, step: &Step, out: &Path, progress: bool) -> Result<Command, Halt> {
         let mut cmd = self.tools.ffmpeg()?;
         cmd.arg("-nostdin").arg("-y");
         if progress {
             cmd.args(["-progress", "pipe:1", "-nostats"]);
         }
-        for a in args {
+        for a in &step.args {
             if a == OUT {
-                cmd.arg(part)
+                cmd.arg(out)
             } else {
                 cmd.arg(a)
             };
         }
+        if let Some(d) = &step.cwd {
+            cmd.current_dir(d);
+        }
         Ok(cmd)
     }
 
-    fn direct(&self, id: JobId, args: &[String], cwd: Option<&Path>, part: &Path) -> Result<(), Halt> {
-        let mut cmd = self.command(args, part, true)?;
-        if let Some(d) = cwd {
-            cmd.current_dir(d);
-        }
+    /// Run one step, its frames counted on from `done`: the count after.
+    fn direct(&self, id: JobId, step: &Step, out: &Path, done: u64) -> Result<u64, Halt> {
+        let mut cmd = self.command(step, out, true)?;
         cmd.stdin(Stdio::null()).stdout(Stdio::piped());
         let (child, log) = self.spawn(id, cmd)?;
-        let out = lock(&child).stdout.take();
+        let stdout = lock(&child).stdout.take();
         let mut last = Instant::now();
-        if let Some(out) = out {
-            for line in BufReader::new(out).lines() {
+        let mut frames = 0;
+        if let Some(stdout) = stdout {
+            for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
-                if let Some(n) = line.strip_prefix("frame=").and_then(|n| n.trim().parse().ok()) {
-                    self.advance(id, n, &mut last);
+                if let Some(n) = line.strip_prefix("frame=").and_then(|n| n.trim().parse::<u64>().ok()) {
+                    frames = n;
+                    self.advance(id, done + n, &mut last);
                 }
             }
         }
-        self.wait(id, &child, &log)
+        self.wait(id, &child, &log)?;
+        Ok(done + frames)
     }
 
     /// Wait for `child` to end: Ok if it ended well, Cancelled if it was
@@ -477,73 +582,101 @@ impl Inner {
     fn piped(
         &self,
         id: JobId,
-        decode: &[String],
-        encode: &[String],
+        decode: &[Segment],
+        encode: &Step,
         (w, h): (u32, u32),
-        transform: Transform,
-        part: &Path,
+        pix: Pix,
+        out: &Path,
     ) -> Result<(), Halt> {
-        let mut dec = self.command(decode, part, false)?;
-        dec.stdin(Stdio::null()).stdout(Stdio::piped());
-        let mut enc = self.command(encode, part, false)?;
+        let mut enc = self.command(encode, out, false)?;
         enc.stdin(Stdio::piped()).stdout(Stdio::null());
         let (encoder, enc_log) = self.spawn(id, enc)?;
-        let (decoder, dec_log) = match self.spawn(id, dec) {
-            Ok(d) => d,
-            Err(e) => {
-                let _ = lock(&encoder).kill();
-                return Err(e);
-            }
+        let Some(input) = lock(&encoder).stdin.take() else {
+            let _ = lock(&encoder).kill();
+            return Err(Halt::Error("ffmpeg: no pipe".into()));
         };
-        let input = lock(&decoder).stdout.take();
-        let output = lock(&encoder).stdin.take();
-        let fed = match (input, output) {
-            (Some(i), Some(o)) => self.feed(id, i, o, (w as usize, h as usize), &transform),
-            _ => Err(Halt::Error("ffmpeg: no pipe".into())),
-        };
+        let fed = self.feed(id, decode, input, (w as usize, h as usize), pix, out);
         // The encoder's stdin is closed (dropped in feed): it finishes.
-        let decoded = self.wait(id, &decoder, &dec_log);
-        if fed.is_err() || decoded.is_err() {
+        if fed.is_err() {
             let _ = lock(&encoder).kill();
         }
         let encoded = self.wait(id, &encoder, &enc_log);
         if self.cancelled(id) {
             return Err(Halt::Cancelled);
         }
-        // The first to fail says why; a broken pipe is the other's doing.
-        decoded.and(encoded).and(fed)
+        // An encoder that stopped by itself says why; one killed for a
+        // decoder's failure doesn't.
+        match fed {
+            Err(Halt::Error(e)) if e == STOPPED => encoded.and(Err(Halt::Error(e))),
+            Err(e) => Err(e),
+            Ok(()) => encoded,
+        }
     }
 
-    /// Frames from `input` through `transform` to `output`, until the
-    /// decoder ends.
+    /// Each segment's frames, then its held ones, through `pix` into the
+    /// encoder.
     fn feed(
         &self,
         id: JobId,
-        mut input: ChildStdout,
-        mut output: std::process::ChildStdin,
+        decode: &[Segment],
+        mut input: std::process::ChildStdin,
         (w, h): (usize, usize),
-        transform: &Transform,
+        pix: Pix,
+        out: &Path,
     ) -> Result<(), Halt> {
-        let mut frame = vec![0u8; w * h * 12];
-        let mut out = vec![0u8; w * h * 6];
-        let mut n = 0u64;
-        let mut last = Instant::now();
-        loop {
-            match read_frame(&mut input, &mut frame) {
-                Ok(true) => {}
-                Ok(false) => return Ok(()),
-                Err(e) => return Err(Halt::Error(format!("reading frames: {e}"))),
+        let transform = match pix {
+            Pix::Display { space, view, .. } => Some(Transform::new(space, view)),
+            Pix::Rgb16 { .. } => None,
+        };
+        let (size_in, size_out) = pix.sizes();
+        let mut frame = vec![0u8; w * h * size_in];
+        let mut shown = vec![0u8; if transform.is_some() { w * h * size_out } else { 0 }];
+        let (mut n, mut last, mut have) = (0u64, Instant::now(), false);
+        let mut write = |bytes: &[u8], n: &mut u64, last: &mut Instant| -> Result<(), Halt> {
+            input.write_all(bytes).map_err(|_| Halt::Error(STOPPED.into()))?;
+            *n += 1;
+            self.advance(id, *n, last);
+            Ok(())
+        };
+        for seg in decode {
+            let mut dec = self.command(&seg.step, out, false)?;
+            dec.stdin(Stdio::null()).stdout(Stdio::piped());
+            let (decoder, log) = self.spawn(id, dec)?;
+            let stdout = lock(&decoder).stdout.take();
+            let read = (|| {
+                let mut stdout = stdout.ok_or_else(|| Halt::Error("ffmpeg: no pipe".into()))?;
+                while read_frame(&mut stdout, &mut frame).map_err(|e| format!("reading frames: {e}"))? {
+                    have = true;
+                    let bytes = match &transform {
+                        Some(t) => {
+                            display_frame(&frame, &mut shown, w, h, t, pix.alpha());
+                            &shown
+                        }
+                        None => &frame,
+                    };
+                    write(bytes, &mut n, &mut last)?;
+                }
+                Ok(())
+            })();
+            if read.is_err() {
+                let _ = lock(&decoder).kill();
             }
-            display_frame(&frame, &mut out, w, h, transform);
-            if output.write_all(&out).is_err() {
-                // The encoder stopped: its own error says why.
-                return Err(Halt::Error("the encoder stopped".into()));
+            // The decoder's own error first: a broken pipe is the
+            // encoder's doing.
+            self.wait(id, &decoder, &log).and(read)?;
+            // A gap: the last frame again, as many times as it's missing.
+            if have {
+                for _ in 0..seg.hold {
+                    write(if transform.is_some() { &shown } else { &frame }, &mut n, &mut last)?;
+                }
             }
-            n += 1;
-            self.advance(id, n, &mut last);
         }
+        Ok(())
     }
 }
+
+/// Why feeding the encoder stopped, when it stopped taking frames.
+const STOPPED: &str = "the encoder stopped";
 
 /// Fill `buf` with the next frame: false at the end of the stream.
 fn read_frame(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<bool> {
@@ -560,25 +693,31 @@ fn read_frame(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// Planar float G, B, R (`frame`) to interleaved 16-bit display RGB
-/// (`out`), a band of rows per core.
-pub fn display_frame(frame: &[u8], out: &mut [u8], w: usize, h: usize, transform: &Transform) {
+/// Planar float G, B, R(, A) (`frame`) to interleaved 16-bit display
+/// RGB(A) (`out`), a band of rows per core; alpha is kept as it is.
+pub fn display_frame(frame: &[u8], out: &mut [u8], w: usize, h: usize, transform: &Transform, alpha: bool) {
     let n = w * h;
+    let c = if alpha { 4 } else { 3 };
     let plane = |p: usize, i: usize| {
         let at = (p * n + i) * 4;
         f32::from_le_bytes([frame[at], frame[at + 1], frame[at + 2], frame[at + 3]])
     };
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(h.max(1));
     let band = h.div_ceil(threads).max(1);
+    let q = |v: f32| ((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_le_bytes();
     std::thread::scope(|s| {
-        for (b, rows) in out.chunks_mut(band * w * 6).enumerate() {
+        for (b, rows) in out.chunks_mut(band * w * c * 2).enumerate() {
             s.spawn(move || {
-                for (k, px) in rows.as_chunks_mut::<6>().0.iter_mut().enumerate() {
+                for (k, px) in rows.chunks_exact_mut(c * 2).enumerate() {
                     let i = b * band * w + k;
-                    let [r, g, bl] = transform.display([plane(2, i), plane(0, i), plane(1, i)]);
-                    let q = |v: f32| ((v * 65535.0 + 0.5) as u16).to_le_bytes();
-                    let (r, g, bl) = (q(r), q(g), q(bl));
-                    *px = [r[0], r[1], g[0], g[1], bl[0], bl[1]];
+                    let rgb = transform.display([plane(2, i), plane(0, i), plane(1, i)]);
+                    for (ch, v) in rgb.into_iter().enumerate() {
+                        px[ch * 2..ch * 2 + 2].copy_from_slice(&q(v));
+                    }
+                    if alpha {
+                        let a = plane(3, i);
+                        px[6..8].copy_from_slice(&q(if a.is_finite() { a } else { 0.0 }));
+                    }
                 }
             });
         }
@@ -586,8 +725,22 @@ pub fn display_frame(frame: &[u8], out: &mut [u8], w: usize, h: usize, transform
 }
 
 /// Rename the finished part to the output; if that name has been taken
-/// meanwhile (by hand), the next free one.
-fn finish(part: &Path, output: &Path) -> Result<(), String> {
+/// meanwhile (by hand), the next free one. Frames written one after
+/// another for a gappy sequence get their real numbers first.
+fn finish(part: &Path, output: &Path, kind: &Output) -> Result<(), String> {
+    if let Output::Frames { prefix, pad, ext, renumber } = kind
+        && let Some(&first) = renumber.first()
+    {
+        let name = |f: u64| part.join(format!("{prefix}{f:0pad$}.{ext}"));
+        // Written as first, first + 1...; each real number is at least its
+        // written one, so last to first never lands on one still to move.
+        for (i, &to) in renumber.iter().enumerate().rev() {
+            let at = first + i as u64;
+            if to != at {
+                std::fs::rename(name(at), name(to)).map_err(|e| format!("{}: {e}", name(at).display()))?;
+            }
+        }
+    }
     let to = unique(output, &[]);
     std::fs::rename(part, &to).map_err(|e| format!("{}: {e}", to.display()))
 }
@@ -656,7 +809,7 @@ mod tests {
     #[test]
     fn part_files_are_hidden_and_keep_the_extension() {
         assert_eq!(
-            part_path(Path::new("/a/_transcodes/x_review.mp4")),
+            part_path(Path::new("/a/_transcodes/x_review.mp4"), &Output::File),
             Path::new("/a/_transcodes/.x_review.wtfpart.mp4")
         );
     }
@@ -674,7 +827,7 @@ mod tests {
         }
         let t = Transform::new(Space::LinRec709, View::default());
         let mut out = vec![0u8; w * h * 6];
-        display_frame(&frame, &mut out, w, h, &t);
+        display_frame(&frame, &mut out, w, h, &t, false);
         for (i, c) in px.iter().enumerate() {
             let want = t.display(*c).map(|v| (v * 65535.0 + 0.5) as u16);
             let got: [u16; 3] =
@@ -724,13 +877,14 @@ mod tests {
             source: "lavfi".into(),
             output: output.clone(),
             frames: 48,
-            run: Run::Direct { args, cwd: None },
+            kind: Output::File,
+            run: Run::Direct(vec![Step::new(args)]),
         };
         let id = t.add(job).unwrap();
         let v = wait_for(&t, id);
         assert_eq!((v.status, v.frames_done, v.error), (Status::Done, 48, None));
         assert!(output.is_file());
-        assert!(!part_path(&output).exists());
+        assert!(!part_path(&output, &Output::File).exists());
         assert!(lock(&seen).iter().any(|v| v.status == Status::Running));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -750,7 +904,8 @@ mod tests {
             source: "x".into(),
             output: output.clone(),
             frames: 0,
-            run: Run::Direct { args, cwd: None },
+            kind: Output::File,
+            run: Run::Direct(vec![Step::new(args)]),
         };
         let v = wait_for(&t, t.add(job).unwrap());
         assert_eq!(v.status, Status::Failed);
@@ -777,7 +932,8 @@ mod tests {
             source: "x".into(),
             output: output.clone(),
             frames: 240,
-            run: Run::Direct { args, cwd: None },
+            kind: Output::File,
+            run: Run::Direct(vec![Step::new(args)]),
         };
         let id = t.add(job).unwrap();
         let started = Instant::now();
@@ -790,7 +946,8 @@ mod tests {
         assert_eq!(v.status, Status::Cancelled);
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "the part file is gone");
         t.retry(id);
-        assert_eq!(t.jobs()[0].status, Status::Queued);
+        // A free worker may take it at once.
+        assert!(matches!(t.jobs()[0].status, Status::Queued | Status::Running));
         t.cancel(id);
         assert_eq!(wait_for(&t, id).status, Status::Cancelled);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -835,18 +992,19 @@ mod tests {
             task: "test".into(),
             source: "x".into(),
             output: output.clone(),
-            frames: 5,
+            kind: Output::File,
+            frames: 7,
             run: Run::Piped {
-                decode,
-                encode,
+                decode: vec![Segment { step: Step::new(decode), hold: 2 }],
+                encode: Step::new(encode),
                 w: 64,
                 h: 32,
-                space: Space::SrgbEncoded,
-                view: View::default(),
+                pix: Pix::Display { space: Space::SrgbEncoded, view: View::default(), alpha: false },
             },
         };
         let v = wait_for(&t, t.add(job).unwrap());
-        assert_eq!((v.status, v.frames_done, v.error), (Status::Done, 5, None));
+        // Five decoded, two held.
+        assert_eq!((v.status, v.frames_done, v.error), (Status::Done, 7, None));
         let img = image::open(&output).unwrap().to_rgb16();
         assert_eq!((img.width(), img.height()), (64, 32));
         let [r, g, b] = img.get_pixel(10, 10).0;
@@ -854,6 +1012,39 @@ mod tests {
         assert!(r > 40000 && g < 20000 && b < 20000, "{r} {g} {b}");
         // lavfi's red passes through YUV on its way to float: near 1.0, not exactly.
         assert!((f32::from(r) / 65535.0 - want[0]).abs() < 0.01, "{r} vs {want:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn frames_land_in_a_folder_and_get_their_numbers_back() {
+        let (t, _) = tasker();
+        if t.inner.tools.ffmpeg.is_none() {
+            return;
+        }
+        let dir = temp("frames");
+        let mut args = lavfi(3, "32x18");
+        args.extend(["-start_number", "7", "-f", "image2", OUT].map(String::from));
+        let output = dir.join("shot_png");
+        let kind =
+            Output::Frames { prefix: "shot.".into(), pad: 4, ext: "png".into(), renumber: vec![7, 9, 12] };
+        let job = Job {
+            name: "t".into(),
+            task: "test".into(),
+            source: "x".into(),
+            output: output.clone(),
+            kind: kind.clone(),
+            frames: 3,
+            run: Run::Direct(vec![Step::new(args)]),
+        };
+        assert_eq!(part_path(&output, &kind), dir.join(".shot_png.wtfpart"));
+        let v = wait_for(&t, t.add(job).unwrap());
+        assert_eq!((v.status, v.error), (Status::Done, None));
+        let mut names: Vec<String> = std::fs::read_dir(&output)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["shot.0007.png", "shot.0009.png", "shot.0012.png"]);
+        assert!(!dir.join(".shot_png.wtfpart").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

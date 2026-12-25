@@ -780,10 +780,52 @@ function land(job) {
 // beside the source (or the project, or a folder), refusals said up front,
 // ` (2)` for a name that's taken, two jobs at once, frames counting up.
 
-const TASK_PRESETS = [
-  { id: 'review-h264', label: 'Review · H.264', note: 'An mp4 to watch and send: small, plays anywhere', ext: 'mp4', shown: true, folder: '_transcodes', tag: 'review' },
-  { id: 'editorial-prores-hq', label: 'Editorial · ProRes 422 HQ (ffmpeg)', note: 'A mov for the edit: 10-bit, light to decode', ext: 'mov', shown: true, folder: '_transcodes', tag: 'prores_hq' },
+// [id, label, tag, ext, kind, display]: as stored only, for EXR out.
+const CODEC = (id, label, tag, ext, kind = 'movie', display = true) => ({ id, label, tag, ext, kind, display });
+const TASK_CODECS = [
+  CODEC('h264', 'H.264', 'review', 'mp4'),
+  CODEC('h265', 'H.265 (10-bit)', 'review_h265', 'mp4'),
+  CODEC('av1', 'AV1 (10-bit)', 'review_av1', 'mp4'),
+  CODEC('prores_hq', 'ProRes 422 HQ (ffmpeg)', 'prores_hq', 'mov'),
+  CODEC('prores_422', 'ProRes 422 (ffmpeg)', 'prores', 'mov'),
+  CODEC('prores_lt', 'ProRes 422 LT (ffmpeg)', 'prores_lt', 'mov'),
+  CODEC('prores_proxy', 'ProRes 422 Proxy (ffmpeg)', 'prores_proxy', 'mov'),
+  CODEC('prores_4444', 'ProRes 4444 (ffmpeg)', 'prores_4444', 'mov'),
+  CODEC('prores_4444xq', 'ProRes 4444 XQ (ffmpeg)', 'prores_4444xq', 'mov'),
+  CODEC('dnxhr_hq', 'DNxHR HQ', 'dnxhr_hq', 'mov'),
+  CODEC('dnxhr_sq', 'DNxHR SQ', 'dnxhr_sq', 'mov'),
+  CODEC('dnxhr_lb', 'DNxHR LB', 'dnxhr_lb', 'mov'),
+  CODEC('dnxhr_hqx', 'DNxHR HQX (10-bit)', 'dnxhr_hqx', 'mov'),
+  CODEC('dnxhr_444', 'DNxHR 444 (10-bit)', 'dnxhr_444', 'mov'),
+  CODEC('ffv1', 'FFV1 (lossless)', 'ffv1', 'mkv'),
+  CODEC('hap_q', 'HAP Q', 'hap', 'mov'),
+  CODEC('exr_half', 'EXR half (ZIP)', 'exr', 'exr', 'frames', false),
+  CODEC('exr_float', 'EXR float (ZIP)', 'exr32', 'exr', 'frames', false),
+  CODEC('dpx10', 'DPX 10-bit', 'dpx', 'dpx', 'frames'),
+  CODEC('tiff16', 'TIFF 16-bit', 'tif', 'tif', 'frames'),
+  CODEC('png16', 'PNG 16-bit', 'png', 'png', 'frames'),
+  CODEC('png8', 'PNG 8-bit', 'png8', 'png', 'frames'),
+  CODEC('jpeg', 'JPEG', 'jpg', 'jpg', 'frames'),
 ];
+const PRESET = (id, label, note, shown, folder, stills, ids) => ({
+  id, label, note, shown, folder, stills,
+  codecs: ids.map((c) => {
+    const { tag, ...dto } = TASK_CODECS.find((k) => k.id === c);
+    return dto;
+  }),
+});
+const TASK_PRESETS = [
+  PRESET('review', 'Review', 'A movie to watch and send: small, plays anywhere', true, '_transcodes', false, ['h264', 'h265', 'av1']),
+  PRESET('editorial', 'Editorial', 'For the edit: 10-bit, light to decode, sound as PCM', true, '_transcodes', false,
+    ['prores_hq', 'prores_422', 'prores_lt', 'prores_proxy', 'dnxhr_hq', 'dnxhr_sq', 'dnxhr_lb']),
+  PRESET('master', 'Master', 'The most a movie holds: 4:4:4, alpha kept where there is one', true, '_transcodes', false,
+    ['prores_4444', 'prores_4444xq', 'dnxhr_444', 'dnxhr_hqx']),
+  PRESET('archive', 'Archive', 'Lossless: every bit kept, in a fraction of the space', false, '_transcodes', false, ['ffv1']),
+  PRESET('realtime', 'Realtime playback', 'HAP: decoded by the graphics card, for media servers and live shows', true, '_transcodes', false, ['hap_q']),
+  PRESET('frames', 'Frames', 'A file per frame in another format, from a movie, a sequence or a still', true, '_converted', true,
+    ['exr_half', 'exr_float', 'dpx10', 'tiff16', 'png16', 'png8', 'jpeg']),
+];
+const SIZE_NAMES = ['original', 'half', 'quarter', 'width', 'hd', 'uhd'];
 const tasks = [];
 const taskHandlers = new Set();
 let nextTask = 1;
@@ -795,7 +837,7 @@ export async function onTask(handler) {
   return () => taskHandlers.delete(handler);
 }
 
-const taskView = ({ item, ...j }) => j;
+const taskView = ({ item, sequence, ...j }) => j;
 const emitTask = (job) => taskHandlers.forEach((h) => h(taskView(job)));
 const exists = (path) => {
   const dir = path.slice(0, path.lastIndexOf('/'));
@@ -806,10 +848,15 @@ const exists = (path) => {
 function taskPlan(t, spec) {
   const preset = TASK_PRESETS.find((p) => p.id === spec.preset);
   if (!preset) throw new Error(`No task "${spec.preset}"`);
+  const codec = TASK_CODECS.find((c) => c.id === (spec.codec ?? preset.codecs[0].id));
+  if (!codec || !preset.codecs.some((c) => c.id === codec.id)) throw new Error(`${preset.label} has no codec "${spec.codec}"`);
+  const size = spec.size || 'original';
+  if (!SIZE_NAMES.includes(size)) throw new Error(`No size "${size}"`);
+  if (size === 'width' && !(spec.width >= 16 && spec.width <= 16384)) throw new Error('A width from 16 to 16384');
   const { item, dir } = take(t);
-  if (item.kind !== 'seq' && item.media !== 'video') throw new Error(`${item.name}: only videos and image sequences, for now`);
-  if (item.seq?.missing) {
-    throw new Error(`${item.name}: ${item.seq.missing} frames missing between ${item.seq.first} and ${item.seq.last}`);
+  const still = item.kind === 'file' && item.media === 'image';
+  if (item.kind !== 'seq' && item.media !== 'video' && !(still && preset.stills)) {
+    throw new Error(`${item.name}: this task takes ${preset.stills ? 'videos, image sequences and pictures' : 'videos and image sequences'}`);
   }
   let out;
   if (spec.place === 'beside') out = spec.folder?.trim() ? `${dir}/${spec.folder.trim()}` : dir;
@@ -822,14 +869,20 @@ function taskPlan(t, spec) {
   }
   if (remote(out)) throw new Error(`${out} is on a server share: WTF never writes there`);
   const base = item.seq ? item.seq.prefix.replace(/[._\- ]+$/, '') || 'sequence' : item.name.replace(/\.[^.]+$/, '');
-  const frames = item.seq ? item.seq.count : (META[item.ext]?.().video?.frames ?? 240);
-  return { preset, item, output: `${out}/${base}_${preset.tag}.${preset.ext}`, frames };
+  const frames = still ? 1 : item.seq ? item.seq.count : (META[item.ext]?.().video?.frames ?? 240);
+  // Frames from a movie or a sequence: a folder of them, numbered as the
+  // sequence was (gaps kept), or from 1001 for a movie.
+  if (codec.kind === 'frames' && !still) {
+    const prefix = item.seq ? item.seq.prefix : `${base}.`;
+    return { preset, codec, item, output: `${out}/${base}_${codec.tag}`, frames, sequence: { prefix, ext: codec.ext } };
+  }
+  return { preset, codec, item, output: `${out}/${base}_${codec.tag}.${codec.ext}`, frames };
 }
 
 function uniqueOut(path, taken) {
   const free = (p) => !taken.includes(p) && !exists(p);
   if (free(path)) return path;
-  const dot = path.lastIndexOf('.');
+  const dot = path.lastIndexOf('.') > path.lastIndexOf('/') ? path.lastIndexOf('.') : path.length;
   for (let n = 2; ; n++) {
     const p = `${path.slice(0, dot)} (${n})${path.slice(dot)}`;
     if (free(p)) return p;
@@ -857,11 +910,11 @@ function taskRun(targets, spec) {
   const errors = [];
   for (const t of targets) {
     try {
-      const { preset, item, output, frames } = taskPlan(t, spec);
+      const { preset, codec, item, output, frames, sequence } = taskPlan(t, spec);
       const out = uniqueOut(output, reserved());
       const job = {
-        id: nextTask++, name: item.name, task: preset.label, source: item.seq ? item.seq.patterns[0].full : item.path,
-        output: out, dest: out.slice(0, out.lastIndexOf('/')), status: 'queued', frames, framesDone: 0, error: null, item,
+        id: nextTask++, name: item.name, task: `${preset.label} · ${codec.label}`, source: item.seq ? item.seq.patterns[0].full : item.path,
+        output: out, dest: out.slice(0, out.lastIndexOf('/')), status: 'queued', frames, framesDone: 0, error: null, item, sequence,
       };
       tasks.push(job);
       emitTask(job);
@@ -908,7 +961,15 @@ function landTask(job) {
     disk.set(dir, []);
     touched(parent);
   }
-  folderItems(dir).push(file(dir, job.output.split('/').pop()));
+  const name2 = job.output.split('/').pop();
+  if (job.sequence) {
+    // A folder of frames, numbered as the source was.
+    folderItems(dir).push(folder(dir, name2));
+    const s = job.item.seq;
+    const first = s ? s.first : 1001;
+    const last = s ? s.last : 1001 + job.frames - 1;
+    disk.set(job.output, [seq(job.output, job.sequence.prefix, job.sequence.ext, first, last, s ? s.gapList : [])]);
+  } else folderItems(dir).push(file(dir, name2));
   touched(dir);
 }
 
