@@ -121,18 +121,36 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
   - Tasks (right-click → Tasks, or Ctrl+T): make files from the selection
     with ffmpeg, a couple at a time in the background, shown in the
     footer's Transfers panel with each one's progress, cancel and try
-    again. So far: **Review · H.264** (an mp4 to watch and send) and
-    **Editorial · ProRes 422 HQ** (a mov for the edit; ffmpeg's ProRes,
-    which Resolve and Nuke read, not Apple's), from a video or an image
-    sequence (one with missing frames is refused for now). "As shown"
-    puts EXR, and anything with its input colour set, through the view
-    the large view uses, so the file looks the same; "As stored" leaves
-    the pixels alone. Files go beside each source in `_transcodes/` by
-    default, or into the project where a pull would put them, or a folder
-    you name; the dialog lists every name before anything runs. Nothing
-    is overwritten (a taken name gets ` (2)`), a half-made file never
-    shows under its real name, and nothing is written on a server share:
-    from there, the project is the default.
+    again. Pick a task, then its codec and a size:
+    - **Review**: H.264 (mp4, plays anywhere), H.265 10-bit or AV1 10-bit.
+    - **Editorial**: ProRes 422 HQ, 422, LT or Proxy, DNxHR HQ, SQ or LB,
+      with sound as 24-bit PCM.
+    - **Master**: ProRes 4444 or 4444 XQ, DNxHR 444 or HQX, alpha kept
+      where the source has one and the codec holds it.
+    - **Archive**: FFV1 in mkv, lossless.
+    - **Realtime playback**: HAP Q, for media servers.
+    - **Frames**: a file per frame (EXR half or float, DPX 10-bit, TIFF
+      16-bit, PNG 16- or 8-bit, JPEG), from a movie, a sequence or a
+      single picture. A sequence keeps its names and frame numbers, gaps
+      included; a movie's frames are numbered from 1001
+      (`[tasks] start_frame`). They go in a folder of their own.
+
+    ProRes here is ffmpeg's: Resolve and Nuke read it, but it isn't
+    Apple's. Sizes: original, half, quarter, a width, or fitted inside HD
+    or UHD (padded black to the full frame); the shape is always kept. A
+    movie made from a sequence plays at its frame rate, starts at the
+    timecode of its first frame, and holds the last frame over any gap,
+    so it stays in sync; one made from a video keeps its sound and
+    timecode. "As shown" puts EXR, and anything with its input colour
+    set, through the view the large view uses, so the file looks the
+    same; "As stored" leaves the pixels alone (EXR out is always as
+    stored). Files go beside each source in `_transcodes/` (`_converted/`
+    for frames) by default, or into the project where a pull would put
+    them, or a folder you name; the dialog lists every name before
+    anything runs and remembers each task's choices. Nothing is
+    overwritten (a taken name gets ` (2)`), a half-made file never shows
+    under its real name, and nothing is written on a server share: from
+    there, the project is the default.
   - Colour-managed previews (OCIO): EXR and HDR are shown as Resolve or Nuke
     set up for ACES shows them on an sRGB monitor, everywhere (grid, hover,
     detail panel, large view, playback). The view is "ACES 1.0 SDR" by
@@ -256,6 +274,7 @@ verify = "size"              # or "xxhash": read each copy back and compare
 # (shot.####.exr), {seq_printf} (shot.%04d.exr), {start}, {end}, {dir}.
 [tasks]
 jobs = 2                     # tasks run at once (each ffmpeg uses several cores)
+start_frame = 1001           # the first frame number when a movie becomes frames
 
 [[open_with]]
 name = "Nuke"

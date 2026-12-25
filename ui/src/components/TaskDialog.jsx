@@ -2,9 +2,17 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as api from '../api.js';
 
 const SHOWN_ROWS = 6;
+const SIZES = [
+  ['original', 'Original size'],
+  ['half', 'Half'],
+  ['quarter', 'Quarter'],
+  ['width', 'To a width…'],
+  ['hd', 'Fit HD (1920 × 1080)'],
+  ['uhd', 'Fit UHD (3840 × 2160)'],
+];
 const memoryKey = (id) => `wtf.task.${id}`;
 
-/** How this task last ran (colour and place), remembered per task. */
+/** How this task last ran (codec, size, colour, place), remembered per task. */
 function remembered(preset) {
   try {
     return JSON.parse(localStorage.getItem(memoryKey(preset.id))) ?? {};
@@ -30,7 +38,16 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
     const m = remembered(p);
     let place = m.place ?? (readOnly ? (project ? 'project' : 'folder') : 'beside');
     if (place === 'project' && !project) place = readOnly ? 'folder' : 'beside';
-    return { shown: m.shown ?? p.shown, place, sub: m.sub ?? p.folder, dir: m.dir ?? '' };
+    const codec = p.codecs.some((c) => c.id === m.codec) ? m.codec : p.codecs[0]?.id;
+    return {
+      codec,
+      size: SIZES.some(([s]) => s === m.size) ? m.size : 'original',
+      width: m.width ?? '1920',
+      shown: m.shown ?? p.shown,
+      place,
+      sub: m.sub ?? p.folder,
+      dir: m.dir ?? '',
+    };
   }
 
   const pick = (id) => {
@@ -38,9 +55,15 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
     setOpts(settingsFor(presets.find((p) => p.id === id)));
   };
 
+  const codec = preset.codecs.find((c) => c.id === opts.codec) ?? preset.codecs[0];
+  // EXR out keeps the scene's light: there's no "as shown" for it.
+  const shown = codec.display && opts.shown;
   const spec = {
     preset: preset.id,
-    shown: opts.shown,
+    codec: codec.id,
+    size: opts.size,
+    width: opts.size === 'width' ? Number(opts.width) || null : null,
+    shown,
     place: opts.place,
     folder: opts.place === 'beside' ? opts.sub : opts.place === 'folder' ? opts.dir : null,
     project: project?.root ?? null,
@@ -98,28 +121,59 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
               <input type="radio" name="preset" checked={p.id === preset.id} onChange={() => pick(p.id)} />
               <span>
                 <span className="wtf-task-choice-label">{p.label}</span>
-                <span className="wtf-task-choice-note">{p.note} · .{p.ext}</span>
+                <span className="wtf-task-choice-note">{p.note}</span>
               </span>
             </label>
           ))}
         </fieldset>
 
         <fieldset className="wtf-task-group">
+          <legend className="wtf-modal-label">Format</legend>
+          <div className="wtf-task-row">
+            <select className="wtf-modal-input" value={codec.id} onChange={set('codec')} aria-label="Codec" disabled={preset.codecs.length < 2}>
+              {preset.codecs.map((c) => (
+                <option key={c.id} value={c.id}>{c.label} · {c.kind === 'frames' ? `.${c.ext} frames` : `.${c.ext}`}</option>
+              ))}
+            </select>
+            <select className="wtf-modal-input" value={opts.size} onChange={set('size')} aria-label="Size">
+              {SIZES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+            {opts.size === 'width' && (
+              <input
+                className="wtf-modal-input mono wtf-task-width"
+                type="number"
+                min={16}
+                max={16384}
+                step={2}
+                value={opts.width}
+                onChange={set('width')}
+                aria-label="Width"
+              />
+            )}
+          </div>
+          {(opts.size === 'hd' || opts.size === 'uhd') && (
+            <div className="wtf-modal-note">Fitted inside the frame, the shape kept, the rest padded black.</div>
+          )}
+        </fieldset>
+
+        <fieldset className="wtf-task-group" disabled={!codec.display}>
           <legend className="wtf-modal-label">Colour</legend>
           <div className="wtf-task-row">
-            <label className={`wtf-task-pill${opts.shown ? ' on' : ''}`}>
-              <input type="radio" name="shown" checked={opts.shown} onChange={() => setOpts((o) => ({ ...o, shown: true }))} />
+            <label className={`wtf-task-pill${shown ? ' on' : ''}`}>
+              <input type="radio" name="shown" checked={shown} onChange={() => setOpts((o) => ({ ...o, shown: true }))} />
               As shown
             </label>
-            <label className={`wtf-task-pill${!opts.shown ? ' on' : ''}`}>
-              <input type="radio" name="shown" checked={!opts.shown} onChange={() => setOpts((o) => ({ ...o, shown: false }))} />
+            <label className={`wtf-task-pill${!shown ? ' on' : ''}`}>
+              <input type="radio" name="shown" checked={!shown} onChange={() => setOpts((o) => ({ ...o, shown: false }))} />
               As stored
             </label>
           </div>
           <div className="wtf-modal-note">
-            {opts.shown
-              ? 'Through the view, as the large view shows it: EXR, and anything with its input colour set.'
-              : 'The pixels as they are, no view applied.'}
+            {!codec.display
+              ? 'EXR keeps the light as it is: written as stored, no view.'
+              : shown
+                ? 'Through the view, as the large view shows it: EXR, and anything with its input colour set.'
+                : 'The pixels as they are, no view applied.'}
           </div>
         </fieldset>
 

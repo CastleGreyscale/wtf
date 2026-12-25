@@ -34,6 +34,7 @@
 //!
 //! [tasks]                      # transcodes and the like (see `tasks`)
 //! jobs = 2                     # run at once; each ffmpeg uses several cores itself
+//! start_frame = 1001           # a movie made into frames is numbered from here
 //!
 //! [[open_with]]                # an app for the right-click menu (see `launch`)
 //! name = "Nuke"
@@ -69,13 +70,15 @@ pub struct Config {
 pub struct TasksConfig {
     /// Jobs run at once.
     pub jobs: usize,
+    /// A movie made into frames starts at this number.
+    pub start_frame: u64,
 }
 
 impl Default for TasksConfig {
     fn default() -> Self {
         // An encoder already uses several cores: two keeps the machine
         // busy without a pile of half-done files.
-        TasksConfig { jobs: 2 }
+        TasksConfig { jobs: 2, start_frame: 1001 }
     }
 }
 

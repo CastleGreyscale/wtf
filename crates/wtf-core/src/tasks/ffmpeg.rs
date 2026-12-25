@@ -1,6 +1,6 @@
-//! A task for an item, as a `Job`: its preset, its input (a video, or an
-//! image sequence read by ffmpeg's image2), its colour, and where its file
-//! goes.
+//! A task for an item, as a `Job`: its preset and codec, its input (a
+//! video, an image sequence read by ffmpeg's image2 a run of frames at a
+//! time, or a still), its size, its colour, and where its files go.
 //!
 //! Colour follows the large view. "As shown" puts a linear picture (EXR)
 //! through the view in process (`Run::Piped`), and an encoded one that has
@@ -9,9 +9,15 @@
 //! YUV is converted with the Rec.709 matrix and tagged so (ffmpeg would
 //! use Rec.601), and "as shown" output is tagged with the sRGB curve: it's
 //! what an sRGB monitor shows.
+//!
+//! A movie from a sequence with missing frames holds the frame before
+//! each gap (piped, so the held frames are copied here); frames out of
+//! one keep their numbers, gaps and all. A movie from a sequence starts at
+//! the timecode of its first frame; one from a video keeps the video's.
 
 use std::path::{Path, PathBuf};
 
+use crate::color::{Space, View};
 use crate::config::Config;
 use crate::item::{MediaClass, media_class};
 use crate::meta::{Format, Meta};
@@ -19,59 +25,394 @@ use crate::ops::Target;
 use crate::project::{self, Project};
 use crate::thumbs::{Route, Thumbnailer, route};
 
-use super::{Job, OUT, Run, writable};
+use super::{Job, OUT, Output, Pix, Run, Segment, Step, writable};
 
-/// A built-in task: what it's called, the file it makes and how.
+/// What a codec makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// One movie file.
+    Movie,
+    /// A file per frame (or one, for a still).
+    Frames,
+}
+
+/// One way to encode: the codec's options and what it needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Codec {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Added to the output's name: `plate_prores_hq.mov`.
+    pub tag: &'static str,
+    pub ext: &'static str,
+    pub kind: Kind,
+    /// Whether "as shown" means anything for it (not for EXR out).
+    pub display: bool,
+    args: &'static [&'static str],
+    /// Its pixel format, and the one that keeps alpha; None = ffmpeg picks.
+    pix: Option<&'static str>,
+    alpha_pix: Option<&'static str>,
+    /// YUV out: RGB in is converted with the Rec.709 matrix.
+    yuv: bool,
+    /// Width and height are made a multiple of this.
+    align: u32,
+    /// Its sound, for a video's; empty = none.
+    audio: &'static [&'static str],
+}
+
+const AAC: &[&str] = &["-c:a", "aac", "-b:a", "192k"];
+const PCM: &[&str] = &["-c:a", "pcm_s24le"];
+
+#[allow(clippy::too_many_arguments)]
+const fn movie(
+    id: &'static str,
+    label: &'static str,
+    tag: &'static str,
+    ext: &'static str,
+    args: &'static [&'static str],
+    pix: &'static str,
+    alpha_pix: Option<&'static str>,
+    audio: &'static [&'static str],
+) -> Codec {
+    Codec {
+        id,
+        label,
+        tag,
+        ext,
+        kind: Kind::Movie,
+        display: true,
+        args,
+        pix: Some(pix),
+        alpha_pix,
+        yuv: true,
+        align: 2,
+        audio,
+    }
+}
+
+const fn frames(
+    id: &'static str,
+    label: &'static str,
+    tag: &'static str,
+    ext: &'static str,
+    args: &'static [&'static str],
+    pix: &'static str,
+    alpha_pix: &'static str,
+) -> Codec {
+    Codec {
+        id,
+        label,
+        tag,
+        ext,
+        kind: Kind::Frames,
+        display: true,
+        args,
+        pix: Some(pix),
+        alpha_pix: Some(alpha_pix),
+        yuv: false,
+        align: 1,
+        audio: &[],
+    }
+}
+
+const PRORES_422: &str = "yuv422p10le";
+const PRORES_444: &str = "yuv444p10le";
+
+pub const CODECS: &[Codec] = &[
+    movie(
+        "h264",
+        "H.264",
+        "review",
+        "mp4",
+        &["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-movflags", "+faststart"],
+        "yuv420p",
+        None,
+        AAC,
+    ),
+    movie(
+        "h265",
+        "H.265 (10-bit)",
+        "review_h265",
+        "mp4",
+        &[
+            "-c:v",
+            "libx265",
+            "-crf",
+            "20",
+            "-preset",
+            "medium",
+            "-tag:v",
+            "hvc1",
+            "-x265-params",
+            "log-level=error",
+            "-movflags",
+            "+faststart",
+        ],
+        "yuv420p10le",
+        None,
+        AAC,
+    ),
+    movie(
+        "av1",
+        "AV1 (10-bit)",
+        "review_av1",
+        "mp4",
+        &["-c:v", "libsvtav1", "-crf", "30", "-preset", "6", "-movflags", "+faststart"],
+        "yuv420p10le",
+        None,
+        AAC,
+    ),
+    movie(
+        "prores_hq",
+        "ProRes 422 HQ (ffmpeg)",
+        "prores_hq",
+        "mov",
+        &["-c:v", "prores_ks", "-profile:v", "3", "-vendor", "apl0"],
+        PRORES_422,
+        None,
+        PCM,
+    ),
+    movie(
+        "prores_422",
+        "ProRes 422 (ffmpeg)",
+        "prores",
+        "mov",
+        &["-c:v", "prores_ks", "-profile:v", "2", "-vendor", "apl0"],
+        PRORES_422,
+        None,
+        PCM,
+    ),
+    movie(
+        "prores_lt",
+        "ProRes 422 LT (ffmpeg)",
+        "prores_lt",
+        "mov",
+        &["-c:v", "prores_ks", "-profile:v", "1", "-vendor", "apl0"],
+        PRORES_422,
+        None,
+        PCM,
+    ),
+    movie(
+        "prores_proxy",
+        "ProRes 422 Proxy (ffmpeg)",
+        "prores_proxy",
+        "mov",
+        &["-c:v", "prores_ks", "-profile:v", "0", "-vendor", "apl0"],
+        PRORES_422,
+        None,
+        PCM,
+    ),
+    movie(
+        "prores_4444",
+        "ProRes 4444 (ffmpeg)",
+        "prores_4444",
+        "mov",
+        &["-c:v", "prores_ks", "-profile:v", "4", "-vendor", "apl0", "-alpha_bits", "16"],
+        PRORES_444,
+        Some("yuva444p10le"),
+        PCM,
+    ),
+    movie(
+        "prores_4444xq",
+        "ProRes 4444 XQ (ffmpeg)",
+        "prores_4444xq",
+        "mov",
+        &["-c:v", "prores_ks", "-profile:v", "5", "-vendor", "apl0", "-alpha_bits", "16"],
+        PRORES_444,
+        Some("yuva444p10le"),
+        PCM,
+    ),
+    movie(
+        "dnxhr_hq",
+        "DNxHR HQ",
+        "dnxhr_hq",
+        "mov",
+        &["-c:v", "dnxhd", "-profile:v", "dnxhr_hq"],
+        "yuv422p",
+        None,
+        PCM,
+    ),
+    movie(
+        "dnxhr_sq",
+        "DNxHR SQ",
+        "dnxhr_sq",
+        "mov",
+        &["-c:v", "dnxhd", "-profile:v", "dnxhr_sq"],
+        "yuv422p",
+        None,
+        PCM,
+    ),
+    movie(
+        "dnxhr_lb",
+        "DNxHR LB",
+        "dnxhr_lb",
+        "mov",
+        &["-c:v", "dnxhd", "-profile:v", "dnxhr_lb"],
+        "yuv422p",
+        None,
+        PCM,
+    ),
+    movie(
+        "dnxhr_hqx",
+        "DNxHR HQX (10-bit)",
+        "dnxhr_hqx",
+        "mov",
+        &["-c:v", "dnxhd", "-profile:v", "dnxhr_hqx"],
+        "yuv422p10le",
+        None,
+        PCM,
+    ),
+    movie(
+        "dnxhr_444",
+        "DNxHR 444 (10-bit)",
+        "dnxhr_444",
+        "mov",
+        &["-c:v", "dnxhd", "-profile:v", "dnxhr_444"],
+        "yuv444p10le",
+        None,
+        PCM,
+    ),
+    Codec {
+        id: "ffv1",
+        label: "FFV1 (lossless)",
+        tag: "ffv1",
+        ext: "mkv",
+        kind: Kind::Movie,
+        display: true,
+        args: &["-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "16", "-slicecrc", "1"],
+        pix: None,
+        alpha_pix: None,
+        yuv: false,
+        align: 1,
+        audio: &["-c:a", "flac"],
+    },
+    Codec {
+        id: "hap_q",
+        label: "HAP Q",
+        tag: "hap",
+        ext: "mov",
+        kind: Kind::Movie,
+        display: true,
+        args: &["-c:v", "hap", "-format", "hap_q"],
+        pix: None,
+        alpha_pix: None,
+        yuv: false,
+        align: 4,
+        audio: &[],
+    },
+    Codec {
+        display: false,
+        ..frames(
+            "exr_half",
+            "EXR half (ZIP)",
+            "exr",
+            "exr",
+            &["-c:v", "exr", "-format", "half", "-compression", "zip16"],
+            "gbrpf32le",
+            "gbrapf32le",
+        )
+    },
+    Codec {
+        display: false,
+        ..frames(
+            "exr_float",
+            "EXR float (ZIP)",
+            "exr32",
+            "exr",
+            &["-c:v", "exr", "-format", "float", "-compression", "zip16"],
+            "gbrpf32le",
+            "gbrapf32le",
+        )
+    },
+    frames("dpx10", "DPX 10-bit", "dpx", "dpx", &["-c:v", "dpx"], "gbrp10le", "rgba64le"),
+    frames(
+        "tiff16",
+        "TIFF 16-bit",
+        "tif",
+        "tif",
+        &["-c:v", "tiff", "-compression_algo", "deflate"],
+        "rgb48le",
+        "rgba64le",
+    ),
+    frames("png16", "PNG 16-bit", "png", "png", &["-c:v", "png"], "rgb48be", "rgba64be"),
+    frames("png8", "PNG 8-bit", "png8", "png", &["-c:v", "png"], "rgb24", "rgba"),
+    frames("jpeg", "JPEG", "jpg", "jpg", &["-c:v", "mjpeg", "-q:v", "2"], "yuvj444p", "yuvj444p"),
+];
+
+pub fn codec(id: &str) -> Option<&'static Codec> {
+    CODECS.iter().find(|c| c.id == id)
+}
+
+/// A built-in task: what it's for, and the codecs it offers (the first by
+/// default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Preset {
     pub id: &'static str,
     pub label: &'static str,
     /// What it's for, a line in the dialog.
     pub note: &'static str,
-    /// Added to the output's name: `plate_review.mp4`.
-    pub tag: &'static str,
-    pub ext: &'static str,
     /// "As shown" unless said otherwise.
     pub shown: bool,
     /// The subfolder beside the source it goes in by default.
     pub folder: &'static str,
-    video: &'static [&'static str],
-    audio: &'static [&'static str],
+    /// It takes single pictures too (not only videos and sequences).
+    pub stills: bool,
+    pub codecs: &'static [&'static str],
 }
 
 pub const PRESETS: &[Preset] = &[
     Preset {
-        id: "review-h264",
-        label: "Review · H.264",
-        note: "An mp4 to watch and send: small, plays anywhere",
-        tag: "review",
-        ext: "mp4",
+        id: "review",
+        label: "Review",
+        note: "A movie to watch and send: small, plays anywhere",
         shown: true,
         folder: "_transcodes",
-        video: &[
-            "-c:v",
-            "libx264",
-            "-crf",
-            "18",
-            "-preset",
-            "medium",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-        ],
-        audio: &["-c:a", "aac", "-b:a", "192k"],
+        stills: false,
+        codecs: &["h264", "h265", "av1"],
     },
     Preset {
-        id: "editorial-prores-hq",
-        label: "Editorial · ProRes 422 HQ (ffmpeg)",
-        note: "A mov for the edit: 10-bit, light to decode",
-        tag: "prores_hq",
-        ext: "mov",
+        id: "editorial",
+        label: "Editorial",
+        note: "For the edit: 10-bit, light to decode, sound as PCM",
         shown: true,
         folder: "_transcodes",
-        video: &["-c:v", "prores_ks", "-profile:v", "3", "-vendor", "apl0", "-pix_fmt", "yuv422p10le"],
-        audio: &["-c:a", "pcm_s24le"],
+        stills: false,
+        codecs: &["prores_hq", "prores_422", "prores_lt", "prores_proxy", "dnxhr_hq", "dnxhr_sq", "dnxhr_lb"],
+    },
+    Preset {
+        id: "master",
+        label: "Master",
+        note: "The most a movie holds: 4:4:4, alpha kept where there is one",
+        shown: true,
+        folder: "_transcodes",
+        stills: false,
+        codecs: &["prores_4444", "prores_4444xq", "dnxhr_444", "dnxhr_hqx"],
+    },
+    Preset {
+        id: "archive",
+        label: "Archive",
+        note: "Lossless: every bit kept, in a fraction of the space",
+        shown: false,
+        folder: "_transcodes",
+        stills: false,
+        codecs: &["ffv1"],
+    },
+    Preset {
+        id: "realtime",
+        label: "Realtime playback",
+        note: "HAP: decoded by the graphics card, for media servers and live shows",
+        shown: true,
+        folder: "_transcodes",
+        stills: false,
+        codecs: &["hap_q"],
+    },
+    Preset {
+        id: "frames",
+        label: "Frames",
+        note: "A file per frame in another format, from a movie, a sequence or a still",
+        shown: true,
+        folder: "_converted",
+        stills: true,
+        codecs: &["exr_half", "exr_float", "dpx10", "tiff16", "png16", "png8", "jpeg"],
     },
 ];
 
@@ -79,12 +420,65 @@ pub fn preset(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.id == id)
 }
 
+/// The output's size; the picture's shape is always kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Size {
+    #[default]
+    Original,
+    Half,
+    Quarter,
+    /// This wide.
+    Width(u32),
+    /// Fitted inside 1920×1080, the rest black.
+    Hd,
+    /// Fitted inside 3840×2160, the rest black.
+    Uhd,
+}
+
+impl Size {
+    /// "original", "half", "quarter", "hd", "uhd"; "width" with `width`.
+    pub fn from_name(name: &str, width: Option<u32>) -> Result<Size, String> {
+        Ok(match (name, width) {
+            ("original" | "", _) => Size::Original,
+            ("half", _) => Size::Half,
+            ("quarter", _) => Size::Quarter,
+            ("hd", _) => Size::Hd,
+            ("uhd", _) => Size::Uhd,
+            ("width", Some(w)) if (16..=16384).contains(&w) => Size::Width(w),
+            ("width", _) => return Err("A width from 16 to 16384".into()),
+            _ => return Err(format!("No size {name:?}")),
+        })
+    }
+
+    /// The picture's size for a `w`×`h` source, and the frame it sits in
+    /// (bigger only for HD and UHD), in multiples of `align`.
+    pub fn fit(self, w: u32, h: u32, align: u32) -> ((u32, u32), (u32, u32)) {
+        let a = |v: f64| ((v.round() as u32) / align * align).max(align);
+        let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+        let by = |s: f64| (a(w * s), a(h * s));
+        let pic = match self {
+            Size::Original => by(1.0),
+            Size::Half => by(0.5),
+            Size::Quarter => by(0.25),
+            Size::Width(n) => by(f64::from(n) / w),
+            Size::Hd | Size::Uhd => {
+                let (bw, bh) = if self == Size::Hd { (1920, 1080) } else { (3840, 2160) };
+                return (by((f64::from(bw) / w).min(f64::from(bh) / h)), (bw, bh));
+            }
+        };
+        (pic, pic)
+    }
+}
+
 /// How a task is to run, as the dialog sets it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spec {
     pub preset: String,
+    /// One of the preset's codecs; None = its first.
+    pub codec: Option<String>,
     /// Through the view, as the large view shows it; else as stored.
     pub shown: bool,
+    pub size: Size,
     pub place: Place,
 }
 
@@ -114,135 +508,306 @@ pub fn out_dir(target: &Target, place: &Place, config: &Config) -> PathBuf {
     }
 }
 
+/// The colour a job's pictures go through.
+enum Colour {
+    Stored,
+    /// The view's `.cube`, in `lut3d` (ffmpeg runs in its folder).
+    Cube(PathBuf),
+    /// The view, here (`Pix::Display`).
+    Linear(Space, View),
+}
+
 /// The job for running `spec` on `target`. Its output name may still be
 /// made unique when it's queued (`Tasker::add`).
 pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config) -> Result<Job, String> {
     let preset = preset(&spec.preset).ok_or_else(|| format!("No task {:?}", spec.preset))?;
-    let src = Source::of(target, thumbs)?;
-    let output =
-        out_dir(target, &spec.place, config).join(format!("{}_{}.{}", src.base, preset.tag, preset.ext));
-    writable(&output)?;
-    let look = thumbs.look_for(&src.first);
-    let (w, h) = (src.w & !1, src.h & !1);
-    if w == 0 || h == 0 {
-        return Err(format!("{}: too small to encode", target.display_name()));
+    let codec_id = spec.codec.as_deref().unwrap_or(preset.codecs[0]);
+    if !preset.codecs.contains(&codec_id) {
+        return Err(format!("{} has no codec {codec_id:?}", preset.label));
     }
-    let rate = rate_text(src.fps);
-    // ffmpeg 9 takes colour tags from the frames, not -color_trc and the
-    // like: set them on the frames, after the matrix.
-    let yuv = |trc: &str| {
-        format!(
-            "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,\
-             setparams=colorspace=bt709:color_primaries=bt709:color_trc={trc}:range=tv"
-        )
+    let codec = codec(codec_id).ok_or_else(|| format!("No codec {codec_id:?}"))?;
+    let src = Source::of(target, thumbs, preset.stills)?;
+    let name = target.display_name();
+    if src.w == 0 || src.h == 0 {
+        return Err(format!("{name}: can't tell its size"));
+    }
+    let ((w, h), (fw, fh)) = spec.size.fit(src.w, src.h, codec.align);
+    let gaps = src.runs.as_ref().is_some_and(|r| r.len() > 1);
+
+    // Where it goes: a movie or a still is a file; frames, a folder of
+    // them (a sequence's keep its own names and padding).
+    let dir = out_dir(target, &spec.place, config);
+    let (output, kind) = if codec.kind == Kind::Frames && !src.still {
+        let pad = if src.runs.is_some() { src.pad } else { 4 };
+        let kind =
+            Output::Frames { prefix: src.prefix.clone(), pad, ext: codec.ext.into(), renumber: Vec::new() };
+        (dir.join(format!("{}_{}", src.base, codec.tag)), kind)
+    } else {
+        (dir.join(format!("{}_{}.{}", src.base, codec.tag, codec.ext)), Output::File)
     };
-    let run = if spec.shown && src.linear {
-        let scale = if thumbs.tools.has_zscale() {
+    writable(&output)?;
+
+    // Its colour.
+    let look = thumbs.look_for(&src.first);
+    let shown = spec.shown && codec.display;
+    let colour = match look.forced {
+        _ if shown && src.linear => Colour::Linear(thumbs.input_space(&src.first, look), look.view),
+        Some(space) if shown => Colour::Cube(thumbs.cube(look.view, space)?),
+        _ => Colour::Stored,
+    };
+    let cube = matches!(colour, Colour::Cube(_));
+    let alpha = src.alpha && codec.alpha_pix.is_some();
+    let piped = matches!(colour, Colour::Linear(..)) || (codec.kind == Kind::Movie && gaps);
+
+    // The picture: scaled, through the cube, framed.
+    let mut picture = Vec::new();
+    if (w, h) != (src.w, src.h) || cube {
+        picture.push(if src.linear && thumbs.tools.has_zscale() {
             format!("zscale=w={w}:h={h}:filter=bilinear")
         } else {
-            format!("scale={w}:{h}")
+            format!("scale={w}:{h}{}", if cube { ":flags=accurate_rnd" } else { "" })
+        });
+    }
+    let mut cwd = None;
+    if let Colour::Cube(c) = &colour {
+        let file = c.file_name().and_then(|n| n.to_str()).ok_or("a cube needs a plain name")?;
+        picture.push(format!("format=rgb48le,lut3d=file={file}:interp=tetrahedral"));
+        cwd = c.parent().map(Path::to_path_buf);
+    }
+    if (fw, fh) != (w, h) {
+        picture.push(format!("pad={fw}:{fh}:(ow-iw)/2:(oh-ih)/2"));
+    }
+
+    // Into the codec. RGB going to YUV: the Rec.709 matrix; ffmpeg 9 takes
+    // colour tags from the frames, not -color_trc and the like, so they're
+    // set on the frames, after the matrix.
+    let rgb_in = piped || src.runs.is_some() || src.still || cube;
+    let mut encode = Vec::new();
+    if codec.yuv && rgb_in {
+        let trc = if matches!(colour, Colour::Stored) { "unknown" } else { "iec61966-2-1" };
+        encode.push(format!(
+            "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,\
+             setparams=colorspace=bt709:color_primaries=bt709:color_trc={trc}:range=tv"
+        ));
+    }
+    let mut codec_args: Vec<String> = codec.args.iter().map(|s| s.to_string()).collect();
+    if let Some(pix) = if alpha { codec.alpha_pix } else { codec.pix } {
+        codec_args.extend(["-pix_fmt".into(), pix.into()]);
+    }
+    let mut out_opts: Vec<String> = Vec::new();
+    match (&kind, codec.kind) {
+        (Output::File, Kind::Movie) => {
+            if let Some(tc) = &src.timecode {
+                out_opts.extend(["-timecode".into(), tc.clone()]);
+            }
+        }
+        (Output::File, Kind::Frames) => {
+            out_opts.extend(["-frames:v", "1", "-update", "1", "-f", "image2"].map(String::from));
+        }
+        (Output::Frames { .. }, _) => out_opts.extend(["-f".into(), "image2".into()]),
+    }
+    let sound = codec.kind == Kind::Movie && src.audio && !codec.audio.is_empty();
+    let frames_out = matches!(kind, Output::Frames { .. });
+
+    let (run, frames) = if piped {
+        let pix = match colour {
+            Colour::Linear(space, view) => Pix::Display { space, view, alpha },
+            _ => Pix::Rgb16 { alpha },
         };
-        let mut decode = src.input.clone();
-        decode.extend(
-            ["-map", "0:v:0", "-vf", &format!("{scale},format=gbrpf32le"), "-f", "rawvideo", "-"]
-                .map(String::from),
-        );
-        let mut encode: Vec<String> = [
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb48le",
-            "-s",
-            &format!("{w}x{h}"),
-            "-framerate",
-            &rate,
-            "-i",
-            "-",
-        ]
-        .map(String::from)
-        .to_vec();
-        encode.extend(["-map".into(), "0:v".into(), "-an".into(), "-vf".into(), yuv("iec61966-2-1")]);
-        encode.extend(preset.video.iter().map(|s| s.to_string()));
-        encode.push(OUT.into());
-        Run::Piped { decode, encode, w, h, space: thumbs.input_space(&src.first, look), view: look.view }
-    } else {
-        let mut args = src.input.clone();
-        args.extend(["-map", "0:v:0"].map(String::from));
-        if src.audio {
-            args.extend(["-map", "0:a?"].map(String::from));
-            args.extend(preset.audio.iter().map(|s| s.to_string()));
-        } else {
-            args.push("-an".into());
-        }
-        let mut cwd = None;
-        let cube = match look.forced {
-            Some(space) if spec.shown && !src.linear => Some(thumbs.cube(look.view, space)?),
-            _ => None,
+        let raw = match (pix, alpha) {
+            (Pix::Display { .. }, false) => "gbrpf32le",
+            (Pix::Display { .. }, true) => "gbrapf32le",
+            (Pix::Rgb16 { .. }, false) => "rgb48le",
+            (Pix::Rgb16 { .. }, true) => "rgba64le",
         };
-        let mut vf = Vec::new();
-        if let Some(c) = &cube {
-            let name = c.file_name().and_then(|n| n.to_str()).ok_or("a cube needs a plain name")?;
-            vf.push(format!(
-                "scale={w}:{h}:flags=accurate_rnd,format=rgb48le,lut3d=file={name}:interp=tetrahedral"
-            ));
-            cwd = c.parent().map(Path::to_path_buf);
-        } else if (w, h) != (src.w, src.h) {
-            vf.push(format!("scale={w}:{h}"));
+        let chain = picture.iter().cloned().chain([format!("format={raw}")]).collect::<Vec<_>>().join(",");
+        let runs: Vec<Option<(u64, u64)>> = match &src.runs {
+            Some(r) => r.iter().map(|&r| Some(r)).collect(),
+            None => vec![None],
+        };
+        let decode = runs
+            .iter()
+            .enumerate()
+            .map(|(i, run)| {
+                let mut args = src.input(*run);
+                args.extend(["-map", "0:v:0", "-vf", &chain, "-f", "rawvideo", "-"].map(String::from));
+                // A movie holds the frame before a gap until the next run.
+                let hold = match (run, runs.get(i + 1)) {
+                    (Some((_, b)), Some(Some((next, _)))) if !frames_out => next - b - 1,
+                    _ => 0,
+                };
+                Segment { step: Step { args, cwd: cwd.clone() }, hold }
+            })
+            .collect();
+        let raw_out = if alpha { "rgba64le" } else { "rgb48le" };
+        let mut args: Vec<String> =
+            ["-f", "rawvideo", "-pix_fmt", raw_out, "-s", &format!("{fw}x{fh}")].map(String::from).to_vec();
+        args.extend(["-framerate".into(), rate_text(src.fps), "-i".into(), "-".into()]);
+        args.extend(["-map", "0:v", "-an"].map(String::from));
+        if !encode.is_empty() {
+            args.extend(["-vf".into(), encode.join(",")]);
         }
-        // RGB in (a sequence, or the cube's output): Rec.709 YUV out. A
-        // video as stored keeps what it was.
-        // The curve: sRGB once through the view; as stored, unsaid.
-        if cube.is_some() {
-            vf.push(yuv("iec61966-2-1"));
-        } else if src.frames_in.is_some() {
-            vf.push(yuv("unknown"));
+        args.extend(codec_args);
+        args.extend(out_opts);
+        let first = src.numbers.first().copied();
+        if frames_out {
+            args.extend(["-start_number".into(), first.unwrap_or(config.tasks.start_frame).to_string()]);
         }
-        if !vf.is_empty() {
-            args.extend(["-vf".to_owned(), vf.join(",")]);
-        }
-        args.extend(preset.video.iter().map(|s| s.to_string()));
         args.push(OUT.into());
-        Run::Direct { args, cwd }
+        // Held frames count too.
+        let frames = match (first, src.numbers.last()) {
+            (Some(a), Some(b)) if !frames_out => b - a + 1,
+            _ => src.frames,
+        };
+        (Run::Piped { decode, encode: Step::new(args), w: fw, h: fh, pix }, frames)
+    } else {
+        // One step; frames out of a gappy sequence, one per run.
+        let runs: Vec<Option<(u64, u64)>> = match &src.runs {
+            Some(r) => r.iter().map(|&r| Some(r)).collect(),
+            None => vec![None],
+        };
+        let chain = picture.iter().chain(&encode).cloned().collect::<Vec<_>>().join(",");
+        let steps = runs
+            .into_iter()
+            .map(|run| {
+                let mut args = src.input(run);
+                args.extend(["-map".into(), "0:v:0".into()]);
+                if sound {
+                    args.extend(["-map".into(), "0:a?".into()]);
+                    args.extend(codec.audio.iter().map(|s| s.to_string()));
+                } else {
+                    args.push("-an".into());
+                }
+                if !chain.is_empty() {
+                    args.extend(["-vf".into(), chain.clone()]);
+                }
+                args.extend(codec_args.iter().cloned());
+                args.extend(out_opts.iter().cloned());
+                if frames_out {
+                    let start = run.map_or(config.tasks.start_frame, |r| r.0);
+                    args.extend(["-start_number".into(), start.to_string()]);
+                }
+                args.push(OUT.into());
+                Step { args, cwd: cwd.clone() }
+            })
+            .collect();
+        (Run::Direct(steps), src.frames)
+    };
+    // Frames piped out of a gappy sequence come out one after another:
+    // they get their own numbers back at the end.
+    let kind = match kind {
+        Output::Frames { prefix, pad, ext, .. } if piped && gaps => {
+            Output::Frames { prefix, pad, ext, renumber: src.numbers.clone() }
+        }
+        k => k,
     };
     Ok(Job {
-        name: target.display_name(),
-        task: preset.label.into(),
+        name,
+        task: format!("{} · {}", preset.label, codec.label),
         source: src.text,
         output,
-        frames: src.frames,
+        kind,
+        frames,
         run,
     })
 }
 
 /// An item as ffmpeg reads it.
 struct Source {
-    /// ffmpeg's input options, through `-i`.
+    /// A video's or a still's input options, through `-i`; a sequence's
+    /// are made per run of frames (`input`).
     input: Vec<String>,
+    /// A sequence: its rate, folder pattern and layer, for `input`.
+    seq: Option<(String, String, Option<String>)>,
+    /// A sequence's runs of frames without a gap, first to last.
+    runs: Option<Vec<(u64, u64)>>,
+    /// A sequence's frame numbers.
+    numbers: Vec<u64>,
     /// The file its metadata and colour come from (a sequence's first frame).
     first: PathBuf,
     /// How the UI and job list name it.
     text: String,
     /// The output name's start: `plate` for `plate.####.exr`.
     base: String,
+    /// Frames out are named with this: a sequence's own prefix (`plate.`).
+    prefix: String,
+    pad: usize,
     fps: f64,
     frames: u64,
     w: u32,
     h: u32,
     /// Scene-linear float pictures (EXR, HDR).
     linear: bool,
+    alpha: bool,
     audio: bool,
-    /// A sequence's first and last frame.
-    frames_in: Option<(u64, u64)>,
+    still: bool,
+    timecode: Option<String>,
 }
 
 impl Source {
-    fn of(target: &Target, thumbs: &Thumbnailer) -> Result<Source, String> {
+    /// ffmpeg's input options for the run `a..=b` of a sequence (and how
+    /// many frames to take); a video's or still's own.
+    fn input(&self, run: Option<(u64, u64)>) -> Vec<String> {
+        match (&self.seq, run) {
+            (Some((rate, pattern, layer)), Some((a, b))) => {
+                let mut args = vec!["-framerate".into(), rate.clone(), "-start_number".into(), a.to_string()];
+                if let Some(l) = layer {
+                    args.extend(["-layer".into(), l.clone()]);
+                }
+                args.extend(["-f".into(), "image2".into(), "-i".into(), pattern.clone()]);
+                args.extend(["-frames:v".into(), (b - a + 1).to_string()]);
+                args
+            }
+            _ => self.input.clone(),
+        }
+    }
+
+    fn of(target: &Target, thumbs: &Thumbnailer, stills: bool) -> Result<Source, String> {
         let name = target.display_name();
         match target {
             Target::Path(p) => {
                 let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-                if media_class(ext) != MediaClass::Video {
-                    return Err(format!("{name}: only videos and image sequences, for now"));
+                let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(name.clone());
+                let class = media_class(ext);
+                if class == MediaClass::Image && stills {
+                    let meta = thumbs.meta(p);
+                    let (w, h) = meta.dimensions().ok_or_else(|| {
+                        meta.error.clone().unwrap_or_else(|| format!("{name}: can't read its size"))
+                    })?;
+                    let layer = thumbs.exr_layer(p);
+                    let mut input = Vec::new();
+                    if let Some(l) = &layer {
+                        input.extend(["-layer".into(), l.clone()]);
+                    }
+                    input.extend(["-i".into(), p.to_string_lossy().into_owned()]);
+                    return Ok(Source {
+                        input,
+                        seq: None,
+                        runs: None,
+                        numbers: Vec::new(),
+                        first: p.clone(),
+                        text: p.to_string_lossy().into_owned(),
+                        base: stem.clone(),
+                        prefix: format!("{stem}."),
+                        pad: 4,
+                        fps: 24.0,
+                        frames: 1,
+                        w,
+                        h,
+                        linear: route(ext) == Some(Route::Linear),
+                        alpha: has_alpha(&meta, layer.as_deref()),
+                        audio: false,
+                        still: true,
+                        timecode: None,
+                    });
+                }
+                if class != MediaClass::Video {
+                    let what = if stills {
+                        "videos, image sequences and pictures"
+                    } else {
+                        "videos and image sequences"
+                    };
+                    return Err(format!("{name}: this task takes {what}"));
                 }
                 let meta = thumbs.meta(p);
                 let Format::Video(v) = &meta.format else {
@@ -252,70 +817,107 @@ impl Source {
                 let fps = stream.fps.filter(|f| f.is_finite() && *f > 0.0).unwrap_or(24.0);
                 let frames =
                     stream.frames.or_else(|| v.duration.map(|d| (d * fps).round() as u64)).unwrap_or(0);
-                let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(name.clone());
                 Ok(Source {
                     input: vec!["-i".into(), p.to_string_lossy().into_owned()],
+                    seq: None,
+                    runs: None,
+                    numbers: Vec::new(),
                     first: p.clone(),
                     text: p.to_string_lossy().into_owned(),
-                    base: stem,
+                    base: stem.clone(),
+                    prefix: format!("{stem}."),
+                    pad: 4,
                     fps,
                     frames,
                     w: stream.width,
                     h: stream.height,
                     linear: false,
+                    alpha: stream.pix_fmt.as_deref().is_some_and(pix_has_alpha),
                     audio: !v.audio.is_empty(),
-                    frames_in: None,
+                    still: false,
+                    timecode: v.timecode.clone().filter(|t| !t.is_empty()),
                 })
             }
             Target::Sequence { dir, prefix, padding, ext } => {
                 let frames = target.frames()?;
-                let (Some(a), Some(b)) = (frames.first(), frames.last()) else {
+                let numbers: Vec<u64> = frames.iter().map(|f| f.0).collect();
+                let runs = runs_of(&numbers);
+                let Some(a) = frames.first() else {
                     return Err(format!("{name}: no frames left"));
                 };
-                let (first, last) = (a.0, b.0);
-                let missing = (last - first + 1) - frames.len() as u64;
-                if missing > 0 {
-                    return Err(format!("{name}: {missing} frames missing between {first} and {last}"));
-                }
                 let first_file = dir.join(&a.1);
                 let meta = thumbs.meta(&first_file);
                 let (w, h) = meta.dimensions().ok_or_else(|| {
                     meta.error.clone().unwrap_or_else(|| format!("{name}: can't read its size"))
                 })?;
-                let mut input = vec![
-                    "-framerate".into(),
-                    rate_text(sequence_fps(&meta)),
-                    "-start_number".into(),
-                    first.to_string(),
-                ];
-                if let Some(layer) = thumbs.exr_layer(&first_file) {
-                    input.extend(["-layer".into(), layer]);
-                }
+                let fps = sequence_fps(&meta);
+                let layer = thumbs.exr_layer(&first_file);
                 let digits = if *padding > 1 { format!("%0{padding}d") } else { "%d".into() };
                 let pattern =
                     dir.join(format!("{}{digits}.{}", prefix.replace('%', "%%"), ext.replace('%', "%%")));
-                input.extend([
-                    "-f".into(),
-                    "image2".into(),
-                    "-i".into(),
-                    pattern.to_string_lossy().into_owned(),
-                ]);
                 let base = prefix.trim_end_matches(['.', '_', '-', ' ']);
                 Ok(Source {
-                    input,
+                    input: Vec::new(),
+                    alpha: has_alpha(&meta, layer.as_deref()),
+                    seq: Some((rate_text(fps), pattern.to_string_lossy().into_owned(), layer)),
+                    timecode: Some(timecode(a.0, fps)),
+                    runs: Some(runs),
+                    numbers,
                     first: first_file,
                     text: dir.join(&name).to_string_lossy().into_owned(),
                     base: if base.is_empty() { "sequence".into() } else { base.into() },
-                    fps: sequence_fps(&meta),
+                    prefix: prefix.clone(),
+                    pad: (*padding).max(1),
+                    fps,
                     frames: frames.len() as u64,
                     w,
                     h,
                     linear: route(ext) == Some(Route::Linear),
                     audio: false,
-                    frames_in: Some((first, last)),
+                    still: false,
                 })
             }
         }
+    }
+}
+
+/// Runs of consecutive numbers: `[1, 2, 3, 5, 6]` → `[(1, 3), (5, 6)]`.
+pub fn runs_of(numbers: &[u64]) -> Vec<(u64, u64)> {
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for &n in numbers {
+        match runs.last_mut() {
+            Some(r) if n == r.1 + 1 => r.1 = n,
+            _ => runs.push((n, n)),
+        }
+    }
+    runs
+}
+
+/// Frame `frame` as timecode, counting at `fps` rounded (non-drop: 23.976
+/// counts as 24, as editors do).
+pub fn timecode(frame: u64, fps: f64) -> String {
+    let base = (fps.round() as u64).max(1);
+    let (ff, secs) = (frame % base, frame / base);
+    format!("{:02}:{:02}:{:02}:{ff:02}", (secs / 3600) % 24, (secs / 60) % 60, secs % 60)
+}
+
+/// An ffmpeg pixel format with an alpha plane.
+fn pix_has_alpha(pix: &str) -> bool {
+    let p = pix.to_ascii_lowercase();
+    ["yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya"].iter().any(|a| p.starts_with(a))
+}
+
+/// The picture has an alpha channel (in `layer`, for an EXR of layers).
+fn has_alpha(meta: &Meta, layer: Option<&str>) -> bool {
+    match &meta.format {
+        Format::Exr(e) => {
+            let want = layer.map_or_else(|| "A".to_owned(), |l| format!("{l}.A"));
+            e.parts.first().is_some_and(|p| p.channels.iter().any(|c| c.name == want))
+        }
+        Format::Dpx(d) => d.elements.iter().any(|e| e.descriptor.contains("RGBA")),
+        Format::Image(i) => i.color.contains("RGBA") || i.color.contains("alpha") || pix_has_alpha(&i.color),
+        Format::Video(v) => v.video.as_ref().and_then(|s| s.pix_fmt.as_deref()).is_some_and(pix_has_alpha),
+        Format::Unknown => false,
     }
 }
 
@@ -367,7 +969,9 @@ mod tests {
 
     fn probe(t: &Thumbnailer, file: &Path, entries: &str) -> String {
         let mut cmd = t.tools.ffprobe().unwrap();
-        cmd.args(["-count_frames", "-show_entries", entries, "-of", "csv=p=0"]).arg(file);
+        // The picture's stream: a movie with timecode has a data one too.
+        let select = if entries.starts_with("stream") { ["-select_streams", "v:0"] } else { ["-v", "error"] };
+        cmd.args(select).args(["-count_frames", "-show_entries", entries, "-of", "csv=p=0"]).arg(file);
         String::from_utf8(tools::run(cmd, Duration::from_secs(60)).unwrap()).unwrap().trim().to_owned()
     }
 
@@ -386,16 +990,65 @@ mod tests {
         }
     }
 
-    fn spec(preset: &str, shown: bool) -> Spec {
-        Spec { preset: preset.into(), shown, place: Place::Beside("_transcodes".into()) }
+    fn spec(preset: &str, codec: Option<&str>, shown: bool) -> Spec {
+        Spec {
+            preset: preset.into(),
+            codec: codec.map(String::from),
+            shown,
+            size: Size::Original,
+            place: Place::Beside("_transcodes".into()),
+        }
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut n: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        n.sort();
+        n
     }
 
     #[test]
-    fn ntsc_rates_are_exact() {
+    fn every_codec_is_in_a_preset_and_every_preset_codec_exists() {
+        for p in PRESETS {
+            for c in p.codecs {
+                assert!(codec(c).is_some(), "{} names {c}", p.id);
+            }
+        }
+        for c in CODECS {
+            assert!(PRESETS.iter().any(|p| p.codecs.contains(&c.id)), "{} is in no preset", c.id);
+            assert!(!c.label.contains("ProRes") || c.label.ends_with("(ffmpeg)"), "say it's ffmpeg's ProRes");
+        }
+    }
+
+    #[test]
+    fn sizes_keep_the_shape() {
+        assert_eq!(Size::Original.fit(4096, 2160, 2), ((4096, 2160), (4096, 2160)));
+        assert_eq!(Size::Original.fit(161, 91, 2), ((160, 90), (160, 90)));
+        assert_eq!(Size::Half.fit(4096, 2160, 2), ((2048, 1080), (2048, 1080)));
+        assert_eq!(Size::Quarter.fit(4096, 2160, 1), ((1024, 540), (1024, 540)));
+        assert_eq!(Size::Width(1280).fit(4096, 2160, 2), ((1280, 674), (1280, 674)));
+        // Wider than 16:9: full width, bars above and below.
+        assert_eq!(Size::Hd.fit(4096, 1716, 2), ((1920, 804), (1920, 1080)));
+        // Narrower: full height, bars at the sides; small ones go up.
+        assert_eq!(Size::Uhd.fit(1440, 1080, 4), ((2880, 2160), (3840, 2160)));
+        assert_eq!(Size::from_name("width", Some(8)), Err("A width from 16 to 16384".into()));
+        assert_eq!(Size::from_name("hd", None), Ok(Size::Hd));
+    }
+
+    #[test]
+    fn rates_runs_and_timecodes() {
         assert_eq!(rate_text(23.976023), "24000/1001");
         assert_eq!(rate_text(29.97), "30000/1001");
         assert_eq!(rate_text(25.0), "25");
         assert_eq!(rate_text(12.5), "12.500000");
+        assert_eq!(
+            runs_of(&[1001, 1002, 1003, 1005, 1009, 1010]),
+            vec![(1001, 1003), (1005, 1005), (1009, 1010)]
+        );
+        assert_eq!(timecode(1001, 24.0), "00:00:41:17");
+        assert_eq!(timecode(86400, 23.976), "01:00:00:00");
     }
 
     #[test]
@@ -448,9 +1101,10 @@ mod tests {
         );
         let seq =
             Target::Sequence { dir: shot.clone(), prefix: "plate.".into(), padding: 4, ext: "exr".into() };
-        let job = plan(&seq, &spec("review-h264", true), &t, &Config::default()).unwrap();
+        let job = plan(&seq, &spec("review", None, true), &t, &Config::default()).unwrap();
         assert!(matches!(job.run, Run::Piped { w: 160, h: 90, .. }), "{:?}", job.run);
         assert_eq!((job.frames, job.output.clone()), (6, shot.join("_transcodes/plate_review.mp4")));
+        assert_eq!(job.task, "Review · H.264");
         let out = run(job, &t);
         assert_eq!(
             probe(
@@ -460,18 +1114,88 @@ mod tests {
             ),
             "h264,160,90,bt709,iec61966-2-1,bt709,6"
         );
+        // Its first frame's timecode: 1001 at 24.
+        assert_eq!(probe(&t, &out, "stream_tags=timecode"), "00:00:41:17");
 
         // As stored goes straight through ffmpeg; a second run gets its own name.
-        let job = plan(&seq, &spec("review-h264", false), &t, &Config::default()).unwrap();
-        assert!(matches!(job.run, Run::Direct { .. }));
+        let job = plan(&seq, &spec("review", None, false), &t, &Config::default()).unwrap();
+        assert!(matches!(job.run, Run::Direct(_)));
         assert_eq!(run(job, &t), shot.join("_transcodes/plate_review (2).mp4"));
-        // Windows won't delete the cache while it's open.
         drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn a_video_becomes_prores_with_its_sound() {
+    fn a_gappy_sequence_holds_frames_in_a_movie_and_keeps_its_numbers_as_frames() {
+        let dir = temp("gaps");
+        let t = thumbnailer(&dir);
+        if t.tools.ffmpeg.is_none() {
+            return;
+        }
+        make(
+            &t,
+            &["-f", "lavfi", "-i", "testsrc2=size=64x36:rate=24", "-frames:v", "8", "-start_number", "1001"],
+            &dir.join("p.%04d.png"),
+        );
+        for f in [1003, 1004, 1007] {
+            std::fs::remove_file(dir.join(format!("p.{f}.png"))).unwrap();
+        }
+        let seq = Target::Sequence { dir: dir.clone(), prefix: "p.".into(), padding: 4, ext: "png".into() };
+        // A movie: 1001..=1008, the gaps held.
+        let job = plan(&seq, &spec("editorial", Some("prores_lt"), false), &t, &Config::default()).unwrap();
+        let Run::Piped { decode, pix: Pix::Rgb16 { alpha: false }, .. } = &job.run else {
+            panic!("{:?}", job.run)
+        };
+        assert_eq!(decode.iter().map(|s| s.hold).collect::<Vec<_>>(), vec![2, 1, 0]);
+        assert_eq!(job.frames, 8);
+        let out = run(job, &t);
+        assert_eq!(probe(&t, &out, "stream=codec_name,profile,nb_read_frames"), "prores,LT,8");
+
+        // Frames: the five there are, under their own numbers.
+        let job = plan(&seq, &spec("frames", Some("dpx10"), false), &t, &Config::default()).unwrap();
+        assert!(matches!(&job.run, Run::Direct(steps) if steps.len() == 3));
+        let out = run(job, &t);
+        assert_eq!(out, dir.join("_transcodes/p_dpx"));
+        assert_eq!(names(&out), ["p.1001.dpx", "p.1002.dpx", "p.1005.dpx", "p.1006.dpx", "p.1008.dpx"]);
+        drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_gappy_exr_sequence_to_frames_through_the_view_is_renumbered() {
+        let dir = temp("gapexr");
+        let t = thumbnailer(&dir);
+        if t.tools.ffmpeg.is_none() {
+            return;
+        }
+        make(
+            &t,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x36:rate=24",
+                "-frames:v",
+                "5",
+                "-start_number",
+                "1",
+                "-pix_fmt",
+                "gbrpf32le",
+            ],
+            &dir.join("r_%d.exr"),
+        );
+        std::fs::remove_file(dir.join("r_3.exr")).unwrap();
+        let seq = Target::Sequence { dir: dir.clone(), prefix: "r_".into(), padding: 1, ext: "exr".into() };
+        let job = plan(&seq, &spec("frames", Some("png8"), true), &t, &Config::default()).unwrap();
+        assert!(matches!(&job.kind, Output::Frames { renumber, .. } if renumber == &[1, 2, 4, 5]));
+        let out = run(job, &t);
+        assert_eq!(names(&out), ["r_1.png", "r_2.png", "r_4.png", "r_5.png"]);
+        drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_video_becomes_prores_with_its_sound_and_timecode() {
         let dir = temp("mov");
         let t = thumbnailer(&dir);
         if t.tools.ffmpeg.is_none() {
@@ -495,18 +1219,124 @@ mod tests {
                 "mjpeg",
                 "-c:a",
                 "pcm_s16le",
+                "-timecode",
+                "01:00:00:00",
             ],
             &src,
         );
         let job =
-            plan(&Target::Path(src), &spec("editorial-prores-hq", true), &t, &Config::default()).unwrap();
-        assert!(matches!(&job.run, Run::Direct { args, .. } if !args.iter().any(|a| a.contains("lut3d"))));
+            plan(&Target::Path(src.clone()), &spec("editorial", None, true), &t, &Config::default()).unwrap();
+        assert!(matches!(&job.run, Run::Direct(s) if !s[0].args.iter().any(|a| a.contains("lut3d"))));
         let out = run(job, &t);
         assert_eq!(out, dir.join("_transcodes/ref_prores_hq.mov"));
-        let streams = probe(&t, &out, "stream=codec_name,profile,r_frame_rate");
-        assert!(streams.starts_with("prores,HQ,24000/1001"), "{streams}");
-        assert!(streams.contains("pcm_s24le"), "{streams}");
-        // Windows won't delete the cache while it's open.
+        assert_eq!(probe(&t, &out, "stream=codec_name,profile,r_frame_rate"), "prores,HQ,24000/1001");
+        assert!(probe(&t, &out, "format=nb_streams").parse::<u32>().unwrap() >= 2);
+        let mut cmd = t.tools.ffprobe().unwrap();
+        cmd.args(["-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0"])
+            .arg(&out);
+        assert_eq!(
+            String::from_utf8(tools::run(cmd, Duration::from_secs(30)).unwrap()).unwrap().trim(),
+            "pcm_s24le"
+        );
+        assert!(probe(&t, &out, "stream_tags=timecode").contains("01:00:00:00"));
+
+        // Movie to frames: numbered from 1001, half size.
+        let mut s = spec("frames", Some("jpeg"), true);
+        s.size = Size::Half;
+        let out = run(plan(&Target::Path(src), &s, &t, &Config::default()).unwrap(), &t);
+        assert_eq!(out, dir.join("_transcodes/ref_jpg"));
+        let n = names(&out);
+        assert_eq!((n.first().unwrap().as_str(), n.len()), ("ref.1001.jpg", 24));
+        assert_eq!(image::image_dimensions(out.join("ref.1001.jpg")).unwrap(), (160, 90));
+        drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn alpha_is_kept_where_the_codec_can() {
+        let dir = temp("alpha");
+        let t = thumbnailer(&dir);
+        if t.tools.ffmpeg.is_none() {
+            return;
+        }
+        make(
+            &t,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x36:rate=24,format=gbrapf32le",
+                "-frames:v",
+                "3",
+                "-start_number",
+                "1001",
+                "-pix_fmt",
+                "gbrapf32le",
+            ],
+            &dir.join("fg.%04d.exr"),
+        );
+        let seq = Target::Sequence { dir: dir.clone(), prefix: "fg.".into(), padding: 4, ext: "exr".into() };
+        let job = plan(&seq, &spec("master", None, true), &t, &Config::default()).unwrap();
+        assert!(matches!(job.run, Run::Piped { pix: Pix::Display { alpha: true, .. }, .. }));
+        let out = run(job, &t);
+        // ffmpeg's decoder says 12-bit for any 4444: the alpha plane is the point.
+        assert!(probe(&t, &out, "stream=codec_name,pix_fmt").starts_with("prores,yuva444p"));
+        // H.264 has none: dropped.
+        let job = plan(&seq, &spec("review", None, true), &t, &Config::default()).unwrap();
+        assert!(matches!(job.run, Run::Piped { pix: Pix::Display { alpha: false, .. }, .. }));
+        drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hd_fits_and_pads() {
+        let dir = temp("hd");
+        let t = thumbnailer(&dir);
+        if t.tools.ffmpeg.is_none() {
+            return;
+        }
+        let src = dir.join("scope.mov");
+        make(
+            &t,
+            &["-f", "lavfi", "-i", "color=c=white:size=480x200:rate=24", "-frames:v", "2", "-c:v", "mjpeg"],
+            &src,
+        );
+        let mut s = spec("review", Some("h265"), false);
+        s.size = Size::Hd;
+        let out = run(plan(&Target::Path(src), &s, &t, &Config::default()).unwrap(), &t);
+        assert_eq!(probe(&t, &out, "stream=codec_name,width,height"), "hevc,1920,1080");
+        drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_still_converts_to_one_file() {
+        let dir = temp("still");
+        let t = thumbnailer(&dir);
+        if t.tools.ffmpeg.is_none() {
+            return;
+        }
+        make(
+            &t,
+            &["-f", "lavfi", "-i", "testsrc2=size=96x54", "-frames:v", "1", "-pix_fmt", "gbrpf32le"],
+            &dir.join("hdri.exr"),
+        );
+        let job = plan(
+            &Target::Path(dir.join("hdri.exr")),
+            &spec("frames", Some("tiff16"), true),
+            &t,
+            &Config::default(),
+        )
+        .unwrap();
+        assert_eq!(job.kind, Output::File);
+        let out = run(job, &t);
+        assert_eq!(out, dir.join("_transcodes/hdri_tif.tif"));
+        assert_eq!(image::image_dimensions(&out).unwrap(), (96, 54));
+        // EXR out is always as stored.
+        let job =
+            plan(&Target::Path(dir.join("hdri.exr")), &spec("frames", None, true), &t, &Config::default())
+                .unwrap();
+        assert!(matches!(job.run, Run::Direct(_)));
         drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -524,14 +1354,16 @@ mod tests {
             &["-f", "lavfi", "-i", "testsrc2=size=128x72:rate=24", "-frames:v", "3", "-c:v", "mjpeg"],
             &src,
         );
-        t.set_colour(&src, Some(crate::color::Space::AcesCct)).unwrap();
-        let job = plan(&Target::Path(src), &spec("review-h264", true), &t, &Config::default()).unwrap();
-        let Run::Direct { args, cwd } = &job.run else { panic!("{:?}", job.run) };
-        assert!(args.iter().any(|a| a.contains("lut3d=file=aces-1.0-sdr+acescct.cube")), "{args:?}");
-        assert_eq!(cwd.as_deref(), Some(dir.join(".cache/luts").as_path()));
+        t.set_colour(&src, Some(Space::AcesCct)).unwrap();
+        let job = plan(&Target::Path(src), &spec("review", None, true), &t, &Config::default()).unwrap();
+        let Run::Direct(steps) = &job.run else { panic!("{:?}", job.run) };
+        assert!(
+            steps[0].args.iter().any(|a| a.contains("lut3d=file=aces-1.0-sdr+acescct.cube")),
+            "{steps:?}"
+        );
+        assert_eq!(steps[0].cwd.as_deref(), Some(dir.join(".cache/luts").as_path()));
         let out = run(job, &t);
         assert_eq!(probe(&t, &out, "stream=nb_read_frames"), "3");
-        // Windows won't delete the cache while it's open.
         drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -540,16 +1372,19 @@ mod tests {
     fn refused_up_front() {
         let dir = temp("refuse");
         let t = thumbnailer(&dir);
-        std::fs::write(dir.join("p.1001.exr"), b"").unwrap();
-        std::fs::write(dir.join("p.1003.exr"), b"").unwrap();
-        let gappy = Target::Sequence { dir: dir.clone(), prefix: "p.".into(), padding: 4, ext: "exr".into() };
-        let e = plan(&gappy, &spec("review-h264", true), &t, &Config::default()).unwrap_err();
-        assert!(e.contains("1 frames missing"), "{e}");
-        let e = plan(&Target::Path(dir.join("a.wav")), &spec("review-h264", true), &t, &Config::default())
+        let seq = Target::Sequence { dir: dir.clone(), prefix: "p.".into(), padding: 4, ext: "exr".into() };
+        let e = plan(&seq, &spec("review", None, true), &t, &Config::default()).unwrap_err();
+        assert!(e.contains("no frames left"), "{e}");
+        let e = plan(&Target::Path(dir.join("a.wav")), &spec("review", None, true), &t, &Config::default())
             .unwrap_err();
-        assert!(e.contains("only videos and image sequences"), "{e}");
-        let e = plan(&gappy, &spec("nope", true), &t, &Config::default()).unwrap_err();
+        assert!(e.contains("takes videos and image sequences"), "{e}");
+        let e = plan(&Target::Path(dir.join("a.png")), &spec("review", None, true), &t, &Config::default())
+            .unwrap_err();
+        assert!(e.contains("takes videos and image sequences"), "{e}");
+        let e = plan(&seq, &spec("nope", None, true), &t, &Config::default()).unwrap_err();
         assert!(e.contains("No task"), "{e}");
+        let e = plan(&seq, &spec("review", Some("dpx10"), true), &t, &Config::default()).unwrap_err();
+        assert!(e.contains("has no codec"), "{e}");
         // Windows won't delete the cache while it's open.
         drop(t);
         std::fs::remove_dir_all(&dir).unwrap();

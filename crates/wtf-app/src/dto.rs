@@ -999,23 +999,58 @@ impl From<&wtf_core::pull::JobView> for PullJobDto {
 
 // ── Tasks ──────────────────────────────────────────────────────────────
 
-/// A built-in task, for the dialog.
+/// A built-in task, for the dialog: its codecs, the first by default.
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PresetDto {
     id: &'static str,
     label: &'static str,
     note: &'static str,
-    ext: &'static str,
     /// "As shown" by default.
     shown: bool,
     /// The subfolder beside the source it goes in by default.
     folder: &'static str,
+    /// It takes pictures too, not only videos and sequences.
+    stills: bool,
+    codecs: Vec<CodecDto>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodecDto {
+    id: &'static str,
+    label: &'static str,
+    ext: &'static str,
+    /// "frames": a file per frame; "movie".
+    kind: &'static str,
+    /// "As shown" means something for it (not for EXR out).
+    display: bool,
 }
 
 impl From<&wtf_core::tasks::ffmpeg::Preset> for PresetDto {
     fn from(p: &wtf_core::tasks::ffmpeg::Preset) -> Self {
-        PresetDto { id: p.id, label: p.label, note: p.note, ext: p.ext, shown: p.shown, folder: p.folder }
+        use wtf_core::tasks::ffmpeg::{Kind, codec};
+        let codecs = p
+            .codecs
+            .iter()
+            .filter_map(|id| codec(id))
+            .map(|c| CodecDto {
+                id: c.id,
+                label: c.label,
+                ext: c.ext,
+                kind: if c.kind == Kind::Frames { "frames" } else { "movie" },
+                display: c.display,
+            })
+            .collect();
+        PresetDto {
+            id: p.id,
+            label: p.label,
+            note: p.note,
+            shown: p.shown,
+            folder: p.folder,
+            stills: p.stills,
+            codecs,
+        }
     }
 }
 
@@ -1025,7 +1060,12 @@ impl From<&wtf_core::tasks::ffmpeg::Preset> for PresetDto {
 #[serde(rename_all = "camelCase")]
 pub struct SpecDto {
     preset: String,
+    codec: Option<String>,
     shown: bool,
+    /// "original" | "half" | "quarter" | "width" (with `width`) | "hd" | "uhd"
+    #[serde(default)]
+    size: String,
+    width: Option<u32>,
     place: String,
     folder: Option<String>,
     project: Option<String>,
@@ -1033,7 +1073,7 @@ pub struct SpecDto {
 
 impl SpecDto {
     pub fn spec(self) -> Result<wtf_core::tasks::ffmpeg::Spec, String> {
-        use wtf_core::tasks::ffmpeg::{Place, Spec};
+        use wtf_core::tasks::ffmpeg::{Place, Size, Spec};
         let place = match (self.place.as_str(), self.folder, self.project) {
             ("beside", sub, _) => Place::Beside(sub.unwrap_or_default().trim().to_owned()),
             ("project", _, Some(root)) => Place::Project(PathBuf::from(root)),
@@ -1042,7 +1082,8 @@ impl SpecDto {
             ("folder", _, _) => return Err("Which folder?".into()),
             (other, _, _) => return Err(format!("No place {other:?}")),
         };
-        Ok(Spec { preset: self.preset, shown: self.shown, place })
+        let size = Size::from_name(&self.size, self.width)?;
+        Ok(Spec { preset: self.preset, codec: self.codec, shown: self.shown, size, place })
     }
 }
 
@@ -1602,15 +1643,15 @@ mod tests {
     }
     #[test]
     fn task_specs_and_jobs() {
-        use wtf_core::tasks::ffmpeg::{Place, Spec};
+        use wtf_core::tasks::ffmpeg::{Place, Size, Spec};
         let spec = |v: Value| serde_json::from_value::<SpecDto>(v).unwrap().spec();
         assert_eq!(
-            spec(
-                json!({ "preset": "review-h264", "shown": true, "place": "beside", "folder": " _transcodes " })
-            ),
+            spec(json!({ "preset": "review", "shown": true, "place": "beside", "folder": " _transcodes " })),
             Ok(Spec {
-                preset: "review-h264".into(),
+                preset: "review".into(),
+                codec: None,
                 shown: true,
+                size: Size::Original,
                 place: Place::Beside("_transcodes".into())
             })
         );
@@ -1622,6 +1663,11 @@ mod tests {
         );
         assert!(spec(json!({ "preset": "p", "shown": false, "place": "project" })).is_err());
         assert!(spec(json!({ "preset": "p", "shown": false, "place": "folder", "folder": "  " })).is_err());
+        let s = spec(json!({
+            "preset": "p", "codec": "h265", "shown": false, "size": "width", "width": 1280, "place": "beside",
+        }));
+        assert_eq!(s.as_ref().map(|s| (s.codec.as_deref(), s.size)), Ok((Some("h265"), Size::Width(1280))));
+        assert!(spec(json!({ "preset": "p", "shown": false, "size": "width", "place": "beside" })).is_err());
 
         let v = wtf_core::tasks::JobView {
             id: 3,
@@ -1643,7 +1689,11 @@ mod tests {
             })
         );
         let p = serde_json::to_value(PresetDto::from(&wtf_core::tasks::ffmpeg::PRESETS[0])).unwrap();
-        assert_eq!(p["id"], "review-h264");
+        assert_eq!(p["id"], "review");
+        assert_eq!(
+            p["codecs"][0],
+            json!({ "id": "h264", "label": "H.264", "ext": "mp4", "kind": "movie", "display": true })
+        );
         assert_eq!(p["folder"], "_transcodes");
     }
 }

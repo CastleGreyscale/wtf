@@ -59,23 +59,33 @@ Footage → Files to leave room for wider scope).
     1 GbE link, not the copy loop).
   - `tasks` (transcodes and the like): `Tasker`, `[tasks] jobs` worker
     threads (2), its jobs forwarded as the `task` app event. A `Job` is
-    one output and how to make it; `tasks::ffmpeg::plan` builds it from a
-    target and a `Spec` (preset, as shown / as stored, `Place`: beside in
-    a subfolder, the project's pull folder, or a folder). `Run::Direct` is
-    one ffmpeg (`-progress pipe:1` for frames); `Run::Piped` is decoder
-    ffmpeg (gbrpf32le raw) → `color::Transform::display` here
-    (`display_frame`, a band of rows per core) → encoder ffmpeg (rgb48le),
-    used for "as shown" on linear pictures, since the `.cube` only covers
-    0..1 code values. Encoded inputs with a forced space go through the
+    one output (`Output::File`, or `Output::Frames`: a folder of
+    `{prefix}%0{pad}d.{ext}`) and how to make it; `tasks::ffmpeg::plan`
+    builds it from a target and a `Spec` (preset, codec, `Size`, as shown
+    / as stored, `Place`: beside in a subfolder, the project's pull
+    folder, or a folder). `CODECS` and `PRESETS` are tables in
+    `tasks/ffmpeg.rs`; a preset is a purpose with a list of codecs, the
+    first the default. `Run::Direct` is ffmpeg `Step`s run in turn
+    (`-progress pipe:1` for frames; one per run of a gappy sequence for
+    frames out, each with `-start_number`); `Run::Piped` is decoder
+    `Segment`s (one per run, each frame written `hold` more times to fill
+    the gap after it in a movie) → raw frames (`Pix::Display`:
+    gbrpf32le through `color::Transform::display` here, `display_frame`,
+    a band of rows per core; `Pix::Rgb16`: rgb48le/rgba64le as is) →
+    one encoder ffmpeg. Piped is used for "as shown" on linear pictures
+    (the `.cube` only covers 0..1 code values) and for a movie from a
+    gappy sequence. Encoded inputs with a forced space go through the
     cube (`lut3d`, ffmpeg run in the cube's folder). RGB→YUV uses the
     Rec.709 matrix, and the tags are set with `setparams` (ffmpeg 9 takes
     them from the frames, not `-color_trc`): sRGB curve once through the
-    view. Output goes to `.<stem>.wtfpart.<ext>`, renamed when done,
-    removed on failure or cancel (kills the child). `unique` adds ` (2)`
-    against disk and queued outputs; `writable` refuses share paths.
-    NTSC rates go to ffmpeg as `24000/1001` (`rate_text`). Gappy
-    sequences are refused for now (image2 stops at a gap). `tools.oiiotool`
-    is found (optional) for the EXR tasks to come.
+    view. Movies get `-timecode` (a sequence's first frame at its fps,
+    non-drop, or the video's own). Output goes to `.<stem>.wtfpart.<ext>`
+    (a folder for frames), renamed when done; frames piped from a gappy
+    sequence come out 1..n and get their numbers back (`renumber`, last
+    first). Removed on failure or cancel (kills the children). `unique`
+    adds ` (2)` against disk and queued outputs; `writable` refuses share
+    paths. NTSC rates go to ffmpeg as `24000/1001` (`rate_text`).
+    `tools.oiiotool` is found (optional) for the EXR tasks to come.
 
   - `service` (M5): the thumbd client (ureq, plain HTTP, no connection
     reuse: tiny_http doesn't set TCP_NODELAY, and a reused connection
