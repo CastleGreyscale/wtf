@@ -95,10 +95,18 @@ curl -s http://192.168.4.24:8484/health
 # {"ffmpeg":true,"meta_version":1,"roots":[...],"service":"thumbd","version":"0.1.0"}
 
 cd ~/ai/wtf
-cargo run --release -p wtf-core --example service -- http://192.168.4.24:8484 ~/assets/some/plate.1001.exr
-#   on the server: /mnt/raid/assets/some/plate.1001.exr
-#   grid    14 KB in 900 ms     (made now; about 0 ms once cached)
+cargo run --release -p wtf-core --example service -- http://192.168.4.24:8484 <a real file on a share>
+# e.g. ~/Projects/archive/Reel2025/output/ComfyUI_00009_.exr:
+#   on the server: /mnt/raid/archive/Reel2025/output/ComfyUI_00009_.exr
+#   grid    11 KB in 280 ms      (made now; about 1 ms once cached)
+#   preview 32 KB in 276 ms
+#   meta    8698886 bytes, EXR in 1 ms
 ```
+
+"not answered" on every line means one of: the file doesn't exist; it
+isn't under thumbd's `roots`; the `thumbd` user can't read it; or port
+8484 isn't reachable. After one failed connection the client stops asking
+for 30 s, so the lines after a timeout come back "not answered" at once.
 
 ## 6. Point WTF at it
 
