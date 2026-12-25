@@ -516,10 +516,15 @@ fn pull_control(action: String, id: Option<u64>, pulls: State<'_, Pulls>) -> Res
 /// `task` app event, as pulls do.
 struct Tasks(Tasker);
 
-/// The built-in tasks, in the menu's order.
+/// The built-in tasks, in the menu's order, then config.toml's `[[task]]`s.
 #[tauri::command]
 fn task_presets() -> Vec<PresetDto> {
-    tasks::ffmpeg::PRESETS.iter().map(PresetDto::from).collect()
+    let config = config_now();
+    tasks::ffmpeg::PRESETS
+        .iter()
+        .map(PresetDto::from)
+        .chain(tasks::recipe::listed(&config).into_iter().map(PresetDto::from))
+        .collect()
 }
 
 /// What running `spec` on `targets` would make: each one's output, or why
@@ -537,8 +542,11 @@ async fn task_preview(
     let mut taken = queue.0.reserved();
     blocking(move || {
         let config = config_now();
-        let preset = tasks::ffmpeg::preset(&spec.preset);
-        let targets = tasks::ffmpeg::expand(targets.into_iter().map(Target::from).collect(), preset)?;
+        let targets = tasks::ffmpeg::targets_for(
+            targets.into_iter().map(Target::from).collect(),
+            &spec.preset,
+            &config,
+        )?;
         Ok(targets
             .into_iter()
             .map(|target| {
@@ -590,8 +598,11 @@ async fn task_run(
     // Planning reads headers (over the network): off the IPC thread.
     let planned = blocking(move || {
         let config = config_now();
-        let preset = tasks::ffmpeg::preset(&spec.preset);
-        let targets = tasks::ffmpeg::expand(targets.into_iter().map(Target::from).collect(), preset)?;
+        let targets = tasks::ffmpeg::targets_for(
+            targets.into_iter().map(Target::from).collect(),
+            &spec.preset,
+            &config,
+        )?;
         Ok(targets
             .into_iter()
             .map(|t| {

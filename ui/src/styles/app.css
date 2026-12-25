@@ -615,6 +615,24 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-task-choice-label { display: block; font-size: var(--font-size-sm); }
 .wtf-task-choice-note { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
 .wtf-task-row { display: flex; gap: var(--spacing-xs); }
+.wtf-task-mine {
+  margin: var(--spacing-sm) var(--spacing-sm) var(--spacing-2xs);
+  padding-top: var(--spacing-sm);
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+.wtf-task-cmd {
+  max-height: 6.5em;
+  overflow-y: auto;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.2);
+  font-size: var(--font-size-xs);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 .wtf-task-check { display: flex; align-items: center; gap: var(--spacing-sm); font-size: var(--font-size-sm); cursor: pointer; }
 .wtf-task-check input { accent-color: var(--color-accent-strong); margin: 0; }
 .wtf-task-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--spacing-xs); margin-top: var(--spacing-sm); }

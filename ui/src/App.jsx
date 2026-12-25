@@ -34,6 +34,20 @@ const forNuke = (item) => item.kind === 'seq' || item.media === 'image' || item.
  * that take stills, and a folder (what's in it, all the way down).
  */
 const forTask = (item) => item.kind === 'seq' || item.kind === 'dir' || item.media === 'video' || item.media === 'image';
+/**
+ * Does task `p` take `item`? A recipe (a `[[task]]` from config.toml) by
+ * its types: extensions, or video / image / audio / sequence / *.
+ */
+const takes = (p, item) => {
+  if (!p.recipe) return forTask(item);
+  if (item.kind === 'dir') return true;
+  const seq = item.kind === 'seq';
+  return p.recipe.types.some((t) =>
+    t === '*' ? true
+      : t === 'sequence' ? seq
+        : ['video', 'image', 'audio'].includes(t) ? !seq && item.media === t
+          : (item.ext ?? '').toLowerCase() === t);
+};
 const NO_TASK = 'Tasks take videos, image sequences, pictures and folders';
 const LAST_TASK = 'wtf.task.last';
 /** `dir` is `root` or somewhere under it. */
@@ -152,6 +166,7 @@ export default function App() {
     api.taskPresets().then(setPresets, () => {});
   }, []);
   const { jobs: taskJobs, clear: clearTasks } = useTasks();
+  const forAnyTask = (item) => presets.some((p) => takes(p, item));
 
   useEffect(() => hold(renaming != null), [renaming, hold]);
 
@@ -322,19 +337,33 @@ export default function App() {
     copy(picked.map(pathOf).join('\n'), picked.length === 1 ? pathOf(picked[0]) : plural(picked.length, 'path'));
   };
 
+  /** The Tasks submenu: the built-in ones, then yours; one taking nothing picked is greyed. */
+  const taskEntries = () => {
+    const entry = (p) => ({
+      label: p.label,
+      onClick: () => openTasks(p.id),
+      ...(pickedItems().some((i) => takes(p, i)) ? {} : { disabled: true, title: p.recipe ? `Takes ${p.recipe.types.join(', ')}` : NO_TASK }),
+    });
+    const mine = presets.filter((p) => p.recipe);
+    return [...presets.filter((p) => !p.recipe).map(entry), ...(mine.length ? ['-', ...mine.map(entry)] : [])];
+  };
+
   /** The task dialog for the selection, on `preset` (else the last one run). */
-  const openTasks = (asked) => {
+  const openTasks = async (asked) => {
+    // Fresh from the menu; from Ctrl+T, config.toml's [[task]]s read again.
+    const list = asked ? presets : await api.taskPresets().then((l) => { setPresets(l); return l; }, () => presets);
     const preset = asked ?? localStorage.getItem(LAST_TASK);
-    const picked = pickedItems().filter(forTask);
-    if (!picked.length || !presets.length) {
-      if (pickedItems().length) toast(NO_TASK);
+    const named = list.find((p) => p.id === asked);
+    const picked = pickedItems().filter((i) => (named ? takes(named, i) : list.some((p) => takes(p, i))));
+    if (!picked.length || !list.length) {
+      if (pickedItems().length) toast(named?.recipe ? `${named.label} takes ${named.recipe.types.join(', ')}` : NO_TASK);
       return;
     }
     // Only pictures: a task that takes them (Frames), not one that'd refuse them all.
     const stills = picked.every((i) => i.kind === 'file' && i.media === 'image');
-    const fits = (p) => p && (asked || !stills || p.stills);
-    const chosen = presets.find((p) => p.id === preset);
-    const id = fits(chosen) ? chosen.id : (presets.find(fits) ?? presets[0]).id;
+    const fits = (p) => p && picked.some((i) => takes(p, i)) && (asked || p.recipe || !stills || p.stills);
+    const chosen = list.find((p) => p.id === preset);
+    const id = fits(chosen) ? chosen.id : (list.find(fits) ?? list[0]).id;
     setTaskDialog({ items: picked, preset: id });
   };
 
@@ -465,6 +494,8 @@ export default function App() {
       api.undoLabel().catch(() => null),
       one ? api.openWithList(item).catch(() => []) : [],
       canPull ? api.pullPreview([item], project.root).then((l) => l[0], () => null) : null,
+      // config.toml's [[task]]s as they are now.
+      api.taskPresets().then(setPresets, () => {}),
     ]);
     setMenu({ ...at, slot, undo: label, apps, landing });
   };
@@ -542,8 +573,8 @@ export default function App() {
       {
         label: 'Tasks',
         keys: 'Ctrl+T',
-        ...(pickedItems().some(forTask) && presets.length
-          ? { submenu: presets.map((p) => ({ label: p.label, onClick: () => openTasks(p.id) })) }
+        ...(pickedItems().some(forAnyTask)
+          ? { submenu: taskEntries() }
           : { disabled: true, title: NO_TASK }),
       },
       '-',

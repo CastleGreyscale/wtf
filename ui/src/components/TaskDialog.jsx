@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as api from '../api.js';
 
 const SHOWN_ROWS = 6;
@@ -66,7 +66,7 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
     const m = remembered(p);
     let place = m.place ?? (readOnly ? (project ? 'project' : 'folder') : 'beside');
     if (place === 'project' && !project) place = readOnly ? 'folder' : 'beside';
-    const codec = p.codecs.some((c) => c.id === m.codec) ? m.codec : p.codecs[0]?.id;
+    const codec = p.codecs.some((c) => c.id === m.codec) ? m.codec : p.codecs[0]?.id ?? null;
     return {
       codec,
       size: SIZES.some(([s]) => s === m.size) ? m.size : p.size ?? 'original',
@@ -87,14 +87,16 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
     setOpts(drafts.current[id] ?? settingsFor(presets.find((p) => p.id === id)));
   };
 
-  const codec = preset.codecs.find((c) => c.id === opts.codec) ?? preset.codecs[0];
+  // A recipe has none: its args say it all.
+  const codec = preset.codecs.find((c) => c.id === opts.codec) ?? preset.codecs[0] ?? null;
+  const recipe = preset.recipe;
   // EXR out keeps the scene's light: there's no "as shown" for it.
-  const shown = codec.display && opts.shown;
-  const movie = codec.kind === 'movie';
+  const shown = !!codec?.display && opts.shown;
+  const movie = codec?.kind === 'movie';
   const burning = movie && opts.burn;
   const spec = {
     preset: preset.id,
-    codec: codec.id,
+    codec: codec?.id ?? null,
     size: opts.size,
     width: opts.size === 'width' ? Number(opts.width) || null : null,
     shown,
@@ -160,126 +162,143 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
 
         <fieldset className="wtf-task-group">
           <legend className="wtf-modal-label">Task</legend>
-          {presets.map((p) => (
-            <label key={p.id} className={`wtf-task-choice${p.id === preset.id ? ' on' : ''}`}>
-              <input type="radio" name="preset" checked={p.id === preset.id} onChange={() => pick(p.id)} />
-              <span>
-                <span className="wtf-task-choice-label">{p.label}</span>
-                <span className="wtf-task-choice-note">{p.note}</span>
-              </span>
-            </label>
+          {presets.map((p, i) => (
+            <Fragment key={p.id}>
+              {p.recipe && !presets[i - 1]?.recipe && <div className="wtf-task-mine">Yours, from config.toml</div>}
+              <label className={`wtf-task-choice${p.id === preset.id ? ' on' : ''}`}>
+                <input type="radio" name="preset" checked={p.id === preset.id} onChange={() => pick(p.id)} />
+                <span>
+                  <span className="wtf-task-choice-label">{p.label}</span>
+                  <span className="wtf-task-choice-note">{p.note}</span>
+                </span>
+              </label>
+            </Fragment>
           ))}
         </fieldset>
 
-        <fieldset className="wtf-task-group">
-          <legend className="wtf-modal-label">Format</legend>
-          <div className="wtf-task-row">
-            <select className="wtf-modal-input" value={codec.id} onChange={set('codec')} aria-label="Codec" disabled={preset.codecs.length < 2}>
-              {preset.codecs.map((c) => (
-                <option key={c.id} value={c.id}>{c.label} · {c.kind === 'frames' ? `.${c.ext} frames` : `.${c.ext}`}</option>
-              ))}
-            </select>
-            <select className="wtf-modal-input" value={opts.size} onChange={set('size')} aria-label="Size">
-              {SIZES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-            </select>
-            {opts.size === 'width' && (
-              <input
-                className="wtf-modal-input mono wtf-task-width"
-                type="number"
-                min={16}
-                max={16384}
-                step={2}
-                value={opts.width}
-                onChange={set('width')}
-                aria-label="Width"
-              />
-            )}
-          </div>
-          {(opts.size === 'hd' || opts.size === 'uhd') && (
-            <div className="wtf-modal-note">Fitted inside the frame, the shape kept, the rest padded black.</div>
-          )}
-        </fieldset>
-
-        <fieldset className="wtf-task-group" disabled={!codec.display}>
-          <legend className="wtf-modal-label">Colour</legend>
-          <div className="wtf-task-row">
-            <label className={`wtf-task-pill${shown ? ' on' : ''}`}>
-              <input type="radio" name="shown" checked={shown} onChange={() => setOpts((o) => ({ ...o, shown: true }))} />
-              As shown
-            </label>
-            <label className={`wtf-task-pill${!shown ? ' on' : ''}`}>
-              <input type="radio" name="shown" checked={!shown} onChange={() => setOpts((o) => ({ ...o, shown: false }))} />
-              As stored
-            </label>
-          </div>
-          <div className="wtf-modal-note">
-            {!codec.display
-              ? 'EXR keeps the light as it is: written as stored, no view.'
-              : shown
-                ? 'Through the view, as the large view shows it: EXR, and anything with its input colour set.'
-                : 'The pixels as they are, no view applied.'}
-          </div>
-        </fieldset>
-
-        {movie && (
+        {recipe ? (
           <fieldset className="wtf-task-group">
-            <legend className="wtf-modal-label">Burn-in</legend>
-            <label className="wtf-task-check">
-              <input type="checkbox" checked={opts.burn} onChange={(e) => setOpts((o) => ({ ...o, burn: e.target.checked }))} />
-              Text on every frame
-            </label>
-            {opts.burn && (
-              <>
-                <div className="wtf-task-slots">
-                  {SLOT_NAMES.map((label, i) => (
-                    <input
-                      key={label}
-                      className="wtf-modal-input mono"
-                      value={texts.slots[i]}
-                      placeholder={label}
-                      title={label}
-                      aria-label={`Burn-in ${label.toLowerCase()}`}
-                      onFocus={() => (lastField.current = i)}
-                      onChange={(e) => setSlot(i, e.target.value)}
-                      spellCheck={false}
-                      autoComplete="off"
-                    />
-                  ))}
-                </div>
-                <div className="wtf-task-row wtf-task-mark">
-                  <input
-                    className="wtf-modal-input mono"
-                    value={texts.watermark}
-                    placeholder="Watermark, e.g. FOR REVIEW"
-                    aria-label="Watermark"
-                    onFocus={() => (lastField.current = 'watermark')}
-                    onChange={(e) => setTexts((t) => ({ ...t, watermark: e.target.value }))}
-                    spellCheck={false}
-                    autoComplete="off"
-                  />
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={1}
-                    step={0.05}
-                    value={texts.opacity}
-                    disabled={!texts.watermark.trim()}
-                    aria-label="Watermark opacity"
-                    title="Watermark opacity"
-                    onChange={(e) => setTexts((t) => ({ ...t, opacity: Number(e.target.value) }))}
-                  />
-                  <span className="wtf-task-pct mono">{Math.round(texts.opacity * 100)}%</span>
-                </div>
-                <div className="wtf-task-tokens">
-                  {TOKENS.map((tok) => (
-                    <button key={tok} type="button" className="wtf-task-token mono" onMouseDown={(e) => e.preventDefault()} onClick={() => addToken(tok)}>
-                      {`{${tok}}`}
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
+            <legend className="wtf-modal-label">Runs</legend>
+            <div className="wtf-task-cmd mono" title="As config.toml has it: {tokens} are filled in for each item">
+              ffmpeg {recipe.args || '(no args)'}
+            </div>
+            <div className="wtf-modal-note">
+              Makes <span className="mono">{recipe.output || '(no output name)'}</span>, for {recipe.types.join(', ')}. Change it in config.toml.
+            </div>
           </fieldset>
+        ) : (
+          <>
+            <fieldset className="wtf-task-group">
+              <legend className="wtf-modal-label">Format</legend>
+              <div className="wtf-task-row">
+                <select className="wtf-modal-input" value={codec?.id ?? ''} onChange={set('codec')} aria-label="Codec" disabled={preset.codecs.length < 2}>
+                  {preset.codecs.map((c) => (
+                    <option key={c.id} value={c.id}>{c.label} · {c.kind === 'frames' ? `.${c.ext} frames` : `.${c.ext}`}</option>
+                  ))}
+                </select>
+                <select className="wtf-modal-input" value={opts.size} onChange={set('size')} aria-label="Size">
+                  {SIZES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+                {opts.size === 'width' && (
+                  <input
+                    className="wtf-modal-input mono wtf-task-width"
+                    type="number"
+                    min={16}
+                    max={16384}
+                    step={2}
+                    value={opts.width}
+                    onChange={set('width')}
+                    aria-label="Width"
+                  />
+                )}
+              </div>
+              {(opts.size === 'hd' || opts.size === 'uhd') && (
+                <div className="wtf-modal-note">Fitted inside the frame, the shape kept, the rest padded black.</div>
+              )}
+            </fieldset>
+
+            <fieldset className="wtf-task-group" disabled={!codec?.display}>
+              <legend className="wtf-modal-label">Colour</legend>
+              <div className="wtf-task-row">
+                <label className={`wtf-task-pill${shown ? ' on' : ''}`}>
+                  <input type="radio" name="shown" checked={shown} onChange={() => setOpts((o) => ({ ...o, shown: true }))} />
+                  As shown
+                </label>
+                <label className={`wtf-task-pill${!shown ? ' on' : ''}`}>
+                  <input type="radio" name="shown" checked={!shown} onChange={() => setOpts((o) => ({ ...o, shown: false }))} />
+                  As stored
+                </label>
+              </div>
+              <div className="wtf-modal-note">
+                {!codec?.display
+                  ? 'EXR keeps the light as it is: written as stored, no view.'
+                  : shown
+                    ? 'Through the view, as the large view shows it: EXR, and anything with its input colour set.'
+                    : 'The pixels as they are, no view applied.'}
+              </div>
+            </fieldset>
+
+            {movie && (
+              <fieldset className="wtf-task-group">
+                <legend className="wtf-modal-label">Burn-in</legend>
+                <label className="wtf-task-check">
+                  <input type="checkbox" checked={opts.burn} onChange={(e) => setOpts((o) => ({ ...o, burn: e.target.checked }))} />
+                  Text on every frame
+                </label>
+                {opts.burn && (
+                  <>
+                    <div className="wtf-task-slots">
+                      {SLOT_NAMES.map((label, i) => (
+                        <input
+                          key={label}
+                          className="wtf-modal-input mono"
+                          value={texts.slots[i]}
+                          placeholder={label}
+                          title={label}
+                          aria-label={`Burn-in ${label.toLowerCase()}`}
+                          onFocus={() => (lastField.current = i)}
+                          onChange={(e) => setSlot(i, e.target.value)}
+                          spellCheck={false}
+                          autoComplete="off"
+                        />
+                      ))}
+                    </div>
+                    <div className="wtf-task-row wtf-task-mark">
+                      <input
+                        className="wtf-modal-input mono"
+                        value={texts.watermark}
+                        placeholder="Watermark, e.g. FOR REVIEW"
+                        aria-label="Watermark"
+                        onFocus={() => (lastField.current = 'watermark')}
+                        onChange={(e) => setTexts((t) => ({ ...t, watermark: e.target.value }))}
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                      <input
+                        type="range"
+                        min={0.05}
+                        max={1}
+                        step={0.05}
+                        value={texts.opacity}
+                        disabled={!texts.watermark.trim()}
+                        aria-label="Watermark opacity"
+                        title="Watermark opacity"
+                        onChange={(e) => setTexts((t) => ({ ...t, opacity: Number(e.target.value) }))}
+                      />
+                      <span className="wtf-task-pct mono">{Math.round(texts.opacity * 100)}%</span>
+                    </div>
+                    <div className="wtf-task-tokens">
+                      {TOKENS.map((tok) => (
+                        <button key={tok} type="button" className="wtf-task-token mono" onMouseDown={(e) => e.preventDefault()} onClick={() => addToken(tok)}>
+                          {`{${tok}}`}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </fieldset>
+            )}
+          </>
         )}
 
         <fieldset className="wtf-task-group">

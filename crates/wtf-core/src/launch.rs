@@ -235,7 +235,7 @@ fn expand_template(cmd: &str, o: &Opening) -> Result<Vec<String>, String> {
 /// backslash outside single quotes escapes the next character (except
 /// before an ordinary character, so Windows paths survive unquoted).
 /// None if a quote isn't closed.
-fn split_words(s: &str) -> Option<Vec<String>> {
+pub(crate) fn split_words(s: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut cur = String::new();
     let mut in_word = false;

@@ -43,6 +43,14 @@
 //! types = ["exr", "dpx", "sequence"]   # extensions, or sequence / folder / *
 //! cmd = "nuke {seq_hash}"      # {path} {first} {seq_hash} {seq_printf} {start} {end} {dir}
 //! default = false              # double-click opens with this one
+//!
+//! [[task]]                     # your own task: ffmpeg, in the task queue (see `tasks::recipe`)
+//! name = "GIF for chat"
+//! types = ["video", "sequence"]  # extensions, or video / image / audio / sequence / *
+//! args = "{input} -vf fps=12,scale=480:-2 {out}"  # ffmpeg's arguments, {tokens} filled in
+//! output = "{name}_chat.gif"   # or frames, in a folder: "{name}_png/{name}.####.png"
+//! folder = "_transcodes"       # the subfolder beside the source it goes in
+//! note = "Small, loops"        # a line in the dialog
 //! ```
 //!
 //! Local folders need no setting: they're watched, so changes show at once.
@@ -64,6 +72,9 @@ pub struct Config {
     pub color: ColorConfig,
     pub tasks: TasksConfig,
     pub open_with: Vec<OpenWith>,
+    /// `[[task]]` entries: your own tasks.
+    #[serde(rename = "task")]
+    pub recipes: Vec<Recipe>,
 }
 
 /// The task queue (`tasks`).
@@ -191,6 +202,24 @@ pub struct OpenWith {
     pub default: bool,
 }
 
+/// A `[[task]]` entry: ffmpeg's arguments for a task of your own. Every
+/// key may be left out here: what's missing is said when it's run.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Recipe {
+    pub name: String,
+    /// What it takes: extensions, or video / image / audio / sequence / *;
+    /// none = videos and sequences.
+    pub types: Vec<String>,
+    /// ffmpeg's arguments, `{tokens}` filled in (see `tasks::recipe`).
+    pub args: String,
+    /// The file it makes, `{name}` the source's; frames go in a folder.
+    pub output: String,
+    /// The subfolder beside the source it goes in; "" = `_transcodes`.
+    pub folder: String,
+    pub note: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct CacheConfig {
@@ -303,6 +332,25 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_example_in_the_docs_is_a_config() {
+        let doc: String = include_str!("config.rs")
+            .lines()
+            .filter_map(|l| l.strip_prefix("//!"))
+            .skip_while(|l| !l.contains("```toml"))
+            .skip(1)
+            .take_while(|l| !l.contains("```"))
+            .map(|l| format!("{}\n", l.strip_prefix(' ').unwrap_or(l)))
+            .collect();
+        let c = Config::parse(&doc).unwrap();
+        let r = &c.recipes[0];
+        assert_eq!(
+            (r.name.as_str(), r.output.as_str(), r.folder.as_str()),
+            ("GIF for chat", "{name}_chat.gif", "_transcodes")
+        );
+        assert_eq!((c.open_with[0].name.as_str(), c.tasks.start_frame), ("Nuke", 1001));
+    }
 
     #[test]
     fn the_burn_in_patterns_as_written_in_the_docs() {

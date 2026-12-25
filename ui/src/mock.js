@@ -828,13 +828,32 @@ const TASK_PRESETS = [
   PRESET('realtime', 'Realtime playback', 'HAP: decoded by the graphics card, for media servers and live shows', true, '_transcodes', false, ['hap_q']),
   PRESET('frames', 'Frames', 'A file per frame in another format, from a movie, a sequence or a still', true, '_converted', true,
     ['exr_half', 'exr_float', 'dpx10', 'tiff16', 'png16', 'png8', 'jpeg']),
+  // config.toml's [[task]]s, as the app lists them.
+  RECIPE('GIF for chat', 'Small, loops', ['video', 'sequence'], '{input} -vf "fps=12,scale=480:-2:flags=lanczos" -loop 0 {out}', '{name}_chat.gif', '_gifs'),
+  RECIPE('Mono WAV', '', ['audio'], '{input} -ac 1 -c:a pcm_s24le {out}', '{name}_mono.wav'),
 ];
+/** A recipe's mock entry (see dto.rs `From<&Recipe> for PresetDto`). */
+function RECIPE(label, note, types, args, output, folder = '_transcodes') {
+  return {
+    id: `recipe:${label}`, label, note: note || 'Yours, from config.toml', shown: false, folder,
+    stills: types.includes('image') || types.includes('*'), codecs: [], size: 'original', keepName: false,
+    recipe: { args, output, types },
+  };
+}
+/** Does recipe `p` take `item` (as tasks/recipe.rs `takes`)? */
+function recipeTakes(p, item) {
+  const seq = item.kind === 'seq';
+  return p.recipe.types.some((t) => t === '*' || (t === 'sequence' ? seq
+    : ['video', 'image', 'audio'].includes(t) ? !seq && item.media === t : (item.ext ?? '').toLowerCase() === t));
+}
 const SIZE_NAMES = ['original', 'half', 'quarter', 'width', 'hd', 'uhd'];
 const MADE_HERE = new Set(TASK_PRESETS.map((p) => p.folder));
 
 /** Folders swapped for what's in them that the task takes (as tasks/ffmpeg.rs `expand`). */
 function expandTargets(targets, spec) {
-  const stills = TASK_PRESETS.find((p) => p.id === spec.preset)?.stills ?? false;
+  const preset = TASK_PRESETS.find((p) => p.id === spec.preset);
+  const stills = preset?.stills ?? false;
+  const keep = (i) => (preset?.recipe ? recipeTakes(preset, i) : i.kind === 'seq' || i.media === 'video' || (stills && i.media === 'image'));
   const out = [];
   const walk = (dir, depth) => {
     // The made-up tree goes on for ever ("old" in "old"...): three down.
@@ -843,9 +862,10 @@ function expandTargets(targets, spec) {
       if (i.hidden) continue;
       if (i.kind === 'dir') {
         if (!MADE_HERE.has(i.name)) walk(i.path, depth + 1);
-      } else if (i.kind === 'seq') {
+      } else if (!keep(i)) continue;
+      else if (i.kind === 'seq') {
         out.push({ path: i.path, seq: { dir: i.seq.dir, prefix: i.seq.prefix, padding: i.seq.padding, ext: i.ext } });
-      } else if (i.media === 'video' || (stills && i.media === 'image')) out.push({ path: i.path, seq: null });
+      } else out.push({ path: i.path, seq: null });
     }
   };
   for (const t of targets) {
@@ -887,7 +907,9 @@ const exists = (path) => {
 /** One item's planned output, or throws why it can't run. */
 function taskPlan(t, spec) {
   const preset = TASK_PRESETS.find((p) => p.id === spec.preset);
+  if (!preset && spec.preset.startsWith('recipe:')) throw new Error(`config.toml has no [[task]] “${spec.preset.slice(7)}” any more`);
   if (!preset) throw new Error(`No task "${spec.preset}"`);
+  if (preset.recipe) return recipePlan(t, spec, preset);
   const codec = TASK_CODECS.find((c) => c.id === (spec.codec ?? preset.codecs[0].id));
   if (!codec || !preset.codecs.some((c) => c.id === codec.id)) throw new Error(`${preset.label} has no codec "${spec.codec}"`);
   const size = spec.size || 'original';
@@ -922,6 +944,34 @@ function taskPlan(t, spec) {
     return { preset, codec, item, output: `${out}/${base}_${codec.tag}`, frames, sequence: { prefix, ext: codec.ext } };
   }
   return { preset, codec, item, output: `${out}/${base}_${codec.tag}.${codec.ext}`, frames };
+}
+
+/** Where `spec` puts `t`'s output: the folder. */
+function outFolder(t, spec, dir) {
+  let out;
+  if (spec.place === 'beside') out = spec.folder?.trim() ? `${dir}/${spec.folder.trim()}` : dir;
+  else if (spec.place === 'project') {
+    if (!spec.project) throw new Error('No project yet');
+    out = route(t, spec.project);
+  } else {
+    if (!spec.folder?.trim()) throw new Error('Which folder?');
+    out = spec.folder.trim();
+  }
+  if (remote(out)) throw new Error(`${out} is on a server share: WTF never writes there`);
+  return out;
+}
+
+/** A recipe's output for `t` (as tasks/recipe.rs `plan`). */
+function recipePlan(t, spec, preset) {
+  const { item, dir } = take(t);
+  if (!recipeTakes(preset, item)) throw new Error(`${item.name}: ${preset.label} takes ${preset.recipe.types.join(', ')}`);
+  const out = outFolder(t, spec, dir);
+  const base = item.seq ? item.seq.prefix.replace(/[._\- ]+$/, '') || 'sequence' : item.name.replace(/\.[^.]+$/, '');
+  const frames = item.seq ? item.seq.count : item.media === 'video' ? (META[item.ext]?.().video?.frames ?? 240) : 0;
+  const name = preset.recipe.output.replaceAll('{name}', base);
+  // Frames: their folder is the output.
+  const output = /#|%\d*d/.test(name) ? `${out}/${name.slice(0, name.lastIndexOf('/'))}` : `${out}/${name}`;
+  return { preset, codec: null, item, output, frames };
 }
 
 function uniqueOut(path, taken) {
@@ -977,7 +1027,7 @@ function taskRun(targets, spec) {
         }
       } else out = uniqueOut(output, reserved());
       const job = {
-        id: nextTask++, name: item.name, task: `${preset.label} · ${codec.label}${spec.burn ? ' + burn-in' : ''}`, source: item.seq ? item.seq.patterns[0].full : item.path,
+        id: nextTask++, name: item.name, task: codec ? `${preset.label} · ${codec.label}${spec.burn ? ' + burn-in' : ''}` : preset.label, source: item.seq ? item.seq.patterns[0].full : item.path,
         output: out, dest: out.slice(0, out.lastIndexOf('/')), status: 'queued', frames, framesDone: 0, error: null, item, sequence,
       };
       tasks.push(job);

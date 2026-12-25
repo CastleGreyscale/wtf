@@ -1003,20 +1003,58 @@ impl From<&wtf_core::pull::JobView> for PullJobDto {
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PresetDto {
-    id: &'static str,
-    label: &'static str,
-    note: &'static str,
+    id: String,
+    label: String,
+    note: String,
     /// "As shown" by default.
     shown: bool,
     /// The subfolder beside the source it goes in by default.
-    folder: &'static str,
+    folder: String,
     /// It takes pictures too, not only videos and sequences.
     stills: bool,
+    /// None for a recipe: its args say.
     codecs: Vec<CodecDto>,
     /// The size it starts on ("original", "half"...).
     size: &'static str,
     /// Outputs keep the source's name: fresh ones skipped, old ones replaced.
     keep_name: bool,
+    /// A `[[task]]` from config.toml: what it runs, and what it takes
+    /// (extensions, or video / image / audio / sequence / *).
+    recipe: Option<RecipeDto>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct RecipeDto {
+    args: String,
+    output: String,
+    types: Vec<String>,
+}
+
+impl From<&wtf_core::config::Recipe> for PresetDto {
+    fn from(r: &wtf_core::config::Recipe) -> Self {
+        use wtf_core::tasks::recipe;
+        let types = recipe::types(r);
+        PresetDto {
+            id: recipe::id(r),
+            label: r.name.trim().to_owned(),
+            note: if r.note.trim().is_empty() {
+                "Yours, from config.toml".into()
+            } else {
+                r.note.trim().to_owned()
+            },
+            shown: false,
+            folder: recipe::folder(r).to_owned(),
+            stills: types.iter().any(|t| t == "image" || t == "*"),
+            codecs: Vec::new(),
+            size: "original",
+            keep_name: false,
+            recipe: Some(RecipeDto {
+                args: r.args.trim().to_owned(),
+                output: r.output.trim().to_owned(),
+                types,
+            }),
+        }
+    }
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -1047,15 +1085,16 @@ impl From<&wtf_core::tasks::ffmpeg::Preset> for PresetDto {
             })
             .collect();
         PresetDto {
-            id: p.id,
-            label: p.label,
-            note: p.note,
+            id: p.id.into(),
+            label: p.label.into(),
+            note: p.note.into(),
             shown: p.shown,
-            folder: p.folder,
+            folder: p.folder.into(),
             stills: p.stills,
             codecs,
             size: p.size,
             keep_name: p.keep_name,
+            recipe: None,
         }
     }
 }
@@ -1762,5 +1801,23 @@ mod tests {
             (&p["size"], &p["keepName"], &p["folder"]),
             (&json!("half"), &json!(true), &json!("Proxy"))
         );
+        assert_eq!(p["recipe"], Value::Null);
+        let r = wtf_core::config::Recipe {
+            name: " GIF ".into(),
+            types: vec!["Video".into()],
+            args: "{input} {out}".into(),
+            output: "{name}.gif".into(),
+            ..Default::default()
+        };
+        let p = serde_json::to_value(PresetDto::from(&r)).unwrap();
+        assert_eq!(
+            (&p["id"], &p["label"], &p["folder"]),
+            (&json!("recipe:GIF"), &json!("GIF"), &json!("_transcodes"))
+        );
+        assert_eq!(
+            p["recipe"],
+            json!({ "args": "{input} {out}", "output": "{name}.gif", "types": ["video"] })
+        );
+        assert_eq!((&p["codecs"], &p["stills"]), (&json!([]), &json!(false)));
     }
 }

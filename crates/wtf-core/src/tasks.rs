@@ -20,6 +20,7 @@
 
 pub mod burn;
 pub mod ffmpeg;
+pub mod recipe;
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
