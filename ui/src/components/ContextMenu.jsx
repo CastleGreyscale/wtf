@@ -119,7 +119,7 @@ function Panel({ entries, at, onChoose, onBack, autoFocus }) {
 
 /**
  * A right-click menu at (x, y); see Panel for the entries. Any click
- * elsewhere, Esc, a scroll or a resize closes it; choosing an entry closes
+ * elsewhere, Esc, the wheel or a resize closes it; choosing an entry closes
  * it first.
  */
 export default function ContextMenu({ x, y, entries, onClose }) {
@@ -129,19 +129,20 @@ export default function ContextMenu({ x, y, entries, onClose }) {
   const at = useMemo(() => ({ x, y }), [x, y]);
   useEffect(() => {
     const close = (e) => {
-      if (e.type === 'mousedown' && root.current?.contains(e.target)) return;
+      if ((e.type === 'mousedown' || e.type === 'wheel') && root.current?.contains(e.target)) return;
       onClose();
     };
     window.addEventListener('mousedown', close, true);
     window.addEventListener('resize', close);
     window.addEventListener('blur', close);
-    // Capture: the grid's own scroller doesn't bubble scroll events.
-    window.addEventListener('scroll', close, true);
+    // The wheel, not any scroll: a right-click on a cell half out of view
+    // selects it, and the grid scrolling it in mustn't close its menu.
+    window.addEventListener('wheel', close, { capture: true, passive: true });
     return () => {
       window.removeEventListener('mousedown', close, true);
       window.removeEventListener('resize', close);
       window.removeEventListener('blur', close);
-      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('wheel', close, { capture: true, passive: true });
     };
   }, [onClose]);
 
