@@ -259,6 +259,44 @@ deploy/thumbd/build.sh                                                # thumbd a
 `bun run dev` alone serves the UI in a browser with a fake backend, for UI work
 and screenshots without the app.
 
+### The AI backend (search and transcripts; optional)
+
+Semantic search and transcription run in `wtf-ai`, a Python backend in `ai/`
+that uses the NVIDIA GPU. WTF works without it; its AI features are then
+greyed out, and the footer's **AI** chip says why. It needs
+[uv](https://docs.astral.sh/uv/) and an NVIDIA driver (580+ for CUDA 13; use
+`cu126` with older drivers):
+
+```sh
+cd ai
+uv sync --extra cu132              # the environment (torch shared with FUK and DAMMIT via uv's cache)
+uv run wtf-ai doctor               # GPU, torch, models, Hugging Face login, index folder
+uv run wtf-ai models get           # the model weights, into cuss.toml's models_dir
+```
+
+WTF starts it when an AI feature is first used (or the chip is clicked), on
+`127.0.0.1:8485`, and stops it on the way out; it stops by itself if WTF goes
+first. Its output is in `ai.log` in WTF's cache folder. `uv run wtf-ai serve`
+runs it by hand.
+
+The models, all checked for commercial use (notices in
+`THIRD_PARTY_LICENSES.md`):
+
+| For | Model | Licence |
+|---|---|---|
+| Image search | google/siglip2-so400m-patch16-384 | Apache-2.0 |
+| Transcription | openai/whisper-large-v3-turbo | MIT |
+| Searching what's said | BAAI/bge-m3 | MIT |
+| Speaker labels | pyannote/speaker-diarization-community-1 | CC-BY-4.0 |
+
+Speaker labels need a free Hugging Face account: accept the conditions on
+[the model's page](https://huggingface.co/pyannote/speaker-diarization-community-1),
+then log in once with `uv run hf auth login`. Without that, transcripts have no
+speaker labels.
+
+The backend's own tests: `cd ai && uv run --extra dev pytest` (and
+`uv run --extra dev ruff check wtf_ai tests`).
+
 ## Files and settings
 
 | What | Linux | Windows |
@@ -310,6 +348,14 @@ version_pattern = '(?:^|[._\- ])([vV]\d+)'   # and {version}
 # (files and sequences of that type), or sequence, folder or *. Tokens:
 # {path} (a file, or a sequence's first frame), {first}, {seq_hash}
 # (shot.####.exr), {seq_printf} (shot.%04d.exr), {start}, {end}, {dir}.
+
+# The AI backend (search and transcripts): see "The AI backend" above.
+[ai]
+service = "http://127.0.0.1:8485"  # "" = no AI features; another machine's = a shared backend
+start = true                 # start it here when an AI feature is first used
+command = []                 # how ([] = WTF's ai/.venv python -m wtf_ai serve);
+                             # WTF adds --port, --parent-pid and --index-dir
+index_dir = ""               # where the index lives; "" = WTF's data folder
 
 [[open_with]]
 name = "Nuke"

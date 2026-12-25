@@ -2,6 +2,7 @@
 //! background work behind them, independent of any GUI toolkit so it can
 //! later be shared with FUK or a CLI.
 
+pub mod ai;
 pub mod color;
 pub mod config;
 pub mod engine;

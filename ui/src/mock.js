@@ -131,6 +131,8 @@ export async function call(cmd, args) {
     case 'pull': return pullOp(args.targets, args.project, args.into);
     case 'pull_jobs': return jobs.map(view);
     case 'pull_control': return pullControl(args.action, args.id);
+    case 'ai_status': return aiState;
+    case 'ai_start': return aiStart();
     case 'task_presets': return TASK_PRESETS;
     case 'task_preview': return taskPreview(args.targets, args.spec);
     case 'task_run': return taskRun(args.targets, args.spec);
@@ -816,6 +818,19 @@ const PRESET = (id, label, note, shown, folder, stills, ids, size = 'original', 
     return dto;
   }),
 });
+// The AI backend: off until something starts it, then ready after a moment.
+const AI_MODELS = [
+  { key: 'siglip2', purpose: 'Image search', licence: 'Apache-2.0', gated: false, present: true },
+  { key: 'whisper', purpose: 'Transcription', licence: 'MIT', gated: false, present: true },
+  { key: 'bge-m3', purpose: "Searching what's said", licence: 'MIT', gated: false, present: false },
+  { key: 'pyannote', purpose: 'Speaker labels', licence: 'CC-BY-4.0', gated: true, present: false },
+];
+let aiState = { state: 'off', reason: "The AI backend isn't running: it starts when an AI feature is used", version: null, gpu: null, models: [] };
+async function aiStart() {
+  await new Promise((r) => setTimeout(r, 1200));
+  aiState = { state: 'ready', reason: null, version: '0.1.0', gpu: 'NVIDIA GeForce RTX 4090', models: AI_MODELS };
+  return aiState;
+}
 const TASK_PRESETS = [
   PRESET('review', 'Review', 'A movie to watch and send: small, plays anywhere', true, '_transcodes', false, ['h264', 'h265', 'av1']),
   PRESET('proxy', 'Proxies', 'Small stand-ins to cut with, in Proxy/ under the same name: Resolve finds them',
