@@ -105,11 +105,14 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     for files it serves). A file too big to preview over the share isn't
     scrubbed until its preview is made.
   - Drag out to other apps: drag items past the edge of the window and
-    the drag becomes the system's, so they drop into Resolve's media pool,
-    Blender, Nuke's node graph or a file manager as files. A sequence
-    carries every frame (apps make one clip of a dropped run of numbered
-    frames). It always copies, so it works from a server share too.
-    Inside the window, dropping on a folder still moves items there.
+    the drag becomes the system's, so they drop into other apps as files.
+    A sequence carries every frame (apps make one clip of a dropped run
+    of numbered frames). It always copies, so it works from a server
+    share too. Inside the window, dropping on a folder still moves items
+    there. Tried so far (Linux): Resolve's media pool works; Blender
+    takes a video, and an EXR sequence comes in as one image (set it to
+    a sequence and its Offset to the first frame minus 1, or drop it into
+    the Video Sequencer); Natron doesn't take it. **Nuke is untested.**
   - Colour-managed previews (OCIO): EXR and HDR are shown as Resolve or Nuke
     set up for ACES shows them on an sRGB monitor, everywhere (grid, hover,
     detail panel, large view, playback). The view is "ACES 1.0 SDR" by
