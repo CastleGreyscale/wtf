@@ -703,15 +703,24 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-viewer-keys { margin-left: auto; overflow: hidden; text-overflow: ellipsis; font-size: var(--font-size-xs); }
 .wtf-viewer-colour { display: flex; align-items: center; gap: var(--spacing-xs); }
 .wtf-viewer-colour select {
+  /* Drawn here, not by the toolkit: WebKitGTK paints a native select
+     white whatever its background says. The open list stays native. */
+  appearance: none;
+  -webkit-appearance: none;
+  color-scheme: dark;
   height: 20px;
-  max-width: 220px;
-  padding: 0 var(--spacing-xs);
-  background: var(--input-bg);
+  max-width: 240px;
+  padding: 0 20px 0 var(--spacing-sm);
+  background: var(--input-bg) no-repeat right 6px center / 8px 5px
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%23a3a3a3'/%3E%3C/svg%3E");
   border: 1px solid var(--input-border);
   border-radius: var(--radius-sm);
   color: var(--color-text);
   font-size: var(--font-size-xs);
+  cursor: pointer;
 }
+.wtf-viewer-colour select:hover { border-color: var(--color-text-muted, #737373); }
+.wtf-viewer-colour select option, .wtf-viewer-colour select optgroup { background: var(--input-bg); color: var(--color-text); }
 /* A space set by hand: not what the file says, so it stands out. */
 .wtf-viewer-colour select.set { border-color: var(--color-accent-strong); color: var(--color-accent); }
 .wtf-viewer-tag {

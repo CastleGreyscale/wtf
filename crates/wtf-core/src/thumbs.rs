@@ -582,7 +582,17 @@ impl Thumbnailer {
     /// which holds its own in RAM and would only churn the disk's. A copy
     /// already on disk, or thumbd's, still saves the decode.
     pub fn frame_bytes(&self, src: &Path, size: ThumbSize, at: Option<f64>) -> Result<Vec<u8>, String> {
-        let look = self.look_for(src);
+        self.frame_bytes_in(src, size, at, self.look_for(src))
+    }
+
+    /// `frame_bytes` through `look` (playback's, fixed when it opened).
+    pub fn frame_bytes_in(
+        &self,
+        src: &Path,
+        size: ThumbSize,
+        at: Option<f64>,
+        look: Look,
+    ) -> Result<Vec<u8>, String> {
         let (route, key, tag) = self.key(src, size, at, look)?;
         if let Some(hit) = self.cache_for(size)?.lookup(&key, src) {
             return std::fs::read(hit).map_err(|e| e.to_string());
