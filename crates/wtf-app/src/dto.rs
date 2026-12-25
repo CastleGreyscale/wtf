@@ -1475,7 +1475,10 @@ mod tests {
             "seq": { "dir": d, "prefix": "plate.", "padding": 4, "ext": "exr" },
         }));
         let r = seq.read(deep).unwrap().unwrap();
-        assert_eq!((r.file, r.range, r.deep), (format!("{d}/plate.####.exr"), Some((1001, 1100)), true));
+        assert_eq!(
+            (r.file, r.range, r.deep),
+            (nuke_path(&format!("{d}/plate.####.exr")), Some((1001, 1100)), true)
+        );
 
         let no_range = item(
             json!({ "path": "/a/p.1.exr", "seq": { "dir": "/a", "prefix": "p.", "padding": 1, "ext": "exr" } }),
