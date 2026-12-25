@@ -1075,6 +1075,37 @@ pub struct SpecDto {
     place: String,
     folder: Option<String>,
     project: Option<String>,
+    /// Text on every frame; null for none.
+    burn: Option<BurnDto>,
+}
+
+/// A burn-in as the dialog sets it.
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct BurnDto {
+    /// Top left, top centre, top right, bottom left, bottom centre, bottom
+    /// right; missing ones empty.
+    slots: Vec<String>,
+    watermark: String,
+    opacity: Option<f32>,
+    date: String,
+    project: String,
+}
+
+impl From<BurnDto> for wtf_core::tasks::burn::Burn {
+    fn from(b: BurnDto) -> Self {
+        let mut slots: [String; 6] = Default::default();
+        for (slot, text) in slots.iter_mut().zip(b.slots) {
+            *slot = text;
+        }
+        wtf_core::tasks::burn::Burn {
+            slots,
+            watermark: b.watermark,
+            opacity: b.opacity.unwrap_or(0.25),
+            date: b.date,
+            project: b.project,
+        }
+    }
 }
 
 impl SpecDto {
@@ -1089,7 +1120,14 @@ impl SpecDto {
             (other, _, _) => return Err(format!("No place {other:?}")),
         };
         let size = Size::from_name(&self.size, self.width)?;
-        Ok(Spec { preset: self.preset, codec: self.codec, shown: self.shown, size, place })
+        Ok(Spec {
+            preset: self.preset,
+            codec: self.codec,
+            shown: self.shown,
+            size,
+            place,
+            burn: self.burn.map(Into::into),
+        })
     }
 }
 
@@ -1662,7 +1700,8 @@ mod tests {
                 codec: None,
                 shown: true,
                 size: Size::Original,
-                place: Place::Beside("_transcodes".into())
+                place: Place::Beside("_transcodes".into()),
+                burn: None,
             })
         );
         assert_eq!(
@@ -1678,6 +1717,18 @@ mod tests {
         }));
         assert_eq!(s.as_ref().map(|s| (s.codec.as_deref(), s.size)), Ok((Some("h265"), Size::Width(1280))));
         assert!(spec(json!({ "preset": "p", "shown": false, "size": "width", "place": "beside" })).is_err());
+        let b = spec(json!({
+            "preset": "p", "shown": false, "place": "beside",
+            "burn": { "slots": ["{shot}", "", "", "", "", "{frame}", "past six"], "watermark": "FOR REVIEW", "date": "2026-12-25" },
+        }))
+        .unwrap()
+        .burn
+        .unwrap();
+        assert_eq!((b.slots[0].as_str(), b.slots[5].as_str(), b.opacity), ("{shot}", "{frame}", 0.25));
+        assert_eq!(
+            (b.watermark.as_str(), b.date.as_str(), b.project.as_str()),
+            ("FOR REVIEW", "2026-12-25", "")
+        );
 
         let v = wtf_core::tasks::JobView {
             id: 3,

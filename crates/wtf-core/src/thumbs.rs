@@ -419,6 +419,12 @@ impl Thumbnailer {
         Ok(())
     }
 
+    /// The cache's folder: tasks run ffmpeg here, to name the cubes, the
+    /// burn-in font and texts in it by plain relative paths.
+    pub fn cache_dir(&self) -> &Path {
+        self.cache.dir()
+    }
+
     /// How `src` is shown here: this thumbnailer's look, with the space set
     /// for it.
     pub fn look_for(&self, src: &Path) -> Look {

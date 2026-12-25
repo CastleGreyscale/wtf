@@ -144,6 +144,18 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
       included; a movie's frames are numbered from 1001
       (`[tasks] start_frame`). They go in a folder of their own.
 
+    **Burn-in** (on any movie): a line of text in each corner and at the
+    top and bottom centre, on a dark box, plus an optional watermark across
+    the middle at the opacity you set. Texts take tokens, clicked in or
+    typed: `{shot}`, `{version}` (found in the name: `sh010_comp_v003` →
+    `sh010`, `v003`; see `[tasks]` below), `{name}`, `{file}`, `{frame}`
+    and `{timecode}` (counting with each frame), `{range}`, `{fps}`,
+    `{res}`, `{colour}` (the view it went through, or "as stored"),
+    `{codec}`, `{date}`, `{project}`, `{user}`. The texts are shared by
+    every task; whether to burn in is remembered per task. The font is
+    JetBrains Mono, under the SIL Open Font License (its licence is in
+    `crates/wtf-core/assets/fonts`).
+
     ProRes here is ffmpeg's: Resolve and Nuke read it, but it isn't
     Apple's. Sizes: original, half, quarter, a width, or fitted inside HD
     or UHD (padded black to the full frame); the shape is always kept. A
@@ -284,6 +296,8 @@ verify = "size"              # or "xxhash": read each copy back and compare
 [tasks]
 jobs = 2                     # tasks run at once (each ffmpeg uses several cores)
 start_frame = 1001           # the first frame number when a movie becomes frames
+shot_pattern = '^[A-Za-z]*\d+'               # burn-ins' {shot}: the first group, else the match
+version_pattern = '(?:^|[._\- ])([vV]\d+)'   # and {version}
 
 [[open_with]]
 name = "Nuke"
@@ -341,3 +355,5 @@ In the large view:
 ## Licence
 
 MIT OR Apache-2.0, at your option ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).
+The burn-in font, JetBrains Mono, is under the SIL Open Font License 1.1
+([its licence](crates/wtf-core/assets/fonts/JetBrainsMono-OFL.txt)).
