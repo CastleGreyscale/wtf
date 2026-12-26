@@ -195,6 +195,26 @@ Footage → Files to leave room for wider scope).
     `line` {start, end, text, speaker}; `t` = its start. bge-m3 ships only
     pytorch_model.bin: `model.safetensors` is written beside it on first
     load. Tests get a fake bge-m3 (`tests/conftest.py`).
+  - `fuk`: FUK's post-processing from Tasks (contract: cuss
+    `docs/postprocess-api.md`). `Fuk` (ureq; base `127.0.0.1` +
+    `paths::app_port("fuk", 8000)` from cuss.toml, read each probe; never
+    started here): `state()` = `/health` (`app` "fuk", or absent for an
+    older FUK) + `/api/postprocess/capabilities`, cached 10 s (the menu
+    asks on every right-click). Presets `PresetDto::fuk_hdr`/`fuk_upres`
+    (ids `fuk-hdr`/`fuk-upres`; `PresetDto.fuk` = task, `off` reason,
+    models, scales; HDR's codecs are the EXR colour spaces, Upres's
+    mp4/png); `SpecDto.model`/`scale`/`high_quality`; `task_presets` is
+    async now. `hdr_job`/`upres_job` are `Run::Work` (unit "percent"):
+    POST `/api/task/start` (`hdr_video`/`upscale_video`), poll
+    `/api/status/{id}` every second (FUK's 0–1 → 0–100), POST
+    `/api/cancel/{id}` on cancel; a `turn` mutex sends FUK one job at a
+    time. Results are hard-linked, else copied, into `Progress::part()`
+    (frames renumbered `{name}.####.ext` from `[tasks] start_frame`); the
+    HLG master is placed beside, `unique` on its own. 409 = "FUK's GPU is
+    busy (LoRA training)". Folders expand through
+    `ffmpeg::kept_in(hdr_takes/upres_takes)`. Needs FUK with
+    `GenerationStatus.result` (FUK #21); an older one fails with "update
+    FUK".
   - `service` (M5): the thumbd client (ureq, plain HTTP, no connection
     reuse: tiny_http doesn't set TCP_NODELAY, and a reused connection
     waited 40 ms per answer). `Fetch::{Got, Failed, Here}`: `Failed` is
@@ -515,6 +535,10 @@ Footage → Files to leave room for wider scope).
   bge-m3 (MIT), pyannote community-1 (CC-BY-4.0, gated). PRs: backend +
   plumbing; image search + find similar; transcription + transcript panel
   + subtitles; search what's said.
+- FUK bridge (Brad, 2026-12-25): AI post-processing (SDR → HDR, upres)
+  stays in FUK, not cuss (cuss is plumbing; the apps' torch/numpy stacks
+  have split). WTF runs it through FUK's task API; cuss holds the written
+  contract. WTF never starts FUK; outputs land as WTF's own tasks do.
 - Tasks (Brad, 2026-12-25): first release is transcode presets +
   sequence ↔ movie, proxies (Resolve-style `Proxy/`), burn-ins +
   watermark, baking the view as an option on all, and user `[[task]]`

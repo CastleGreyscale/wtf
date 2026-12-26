@@ -137,7 +137,7 @@ export async function call(cmd, args) {
     case 'ai_transcribe': return aiTranscribe(args.targets);
     case 'ai_transcript': return aiTranscript(args.target.path);
     case 'ai_speaker': return nameSpeaker(args.target.path, args.label, args.name);
-    case 'task_presets': return TASK_PRESETS;
+    case 'task_presets': return taskPresets();
     case 'task_preview': return taskPreview(args.targets, args.spec);
     case 'task_run': return taskRun(args.targets, args.spec);
     case 'task_jobs': return tasks.map(taskView);
@@ -924,6 +924,19 @@ const TASK_PRESETS = [
     shown: false, folder: '', stills: false, size: 'original', keepName: false, subtitles: true,
     codecs: [['srt', 'SRT'], ['vtt', 'WebVTT'], ['txt', 'Text']].map(([id, label]) => ({ id, label, ext: id, kind: 'subtitles', display: false })),
   },
+  // dto.rs `PresetDto::fuk_hdr` and `fuk_upres`, FUK running (see `fukOn`).
+  {
+    id: 'fuk-hdr', label: 'SDR → HDR (FUK)', note: 'An 8-bit movie or still made HDR by FUK: EXR frames and an HLG master',
+    shown: false, folder: '', stills: true, size: 'original', keepName: false,
+    codecs: [['acescg', 'ACEScg'], ['srgb_linear', 'Linear Rec.709'], ['acescct', 'ACEScct']].map(([id, label]) => ({ id, label, ext: 'exr', kind: 'frames', display: false })),
+    fuk: { task: 'hdr', off: null, models: [], scales: [], hint: null },
+  },
+  {
+    id: 'fuk-upres', label: 'Upres (FUK)', note: 'A movie made ×2 or ×4 the size by FUK',
+    shown: false, folder: '', stills: false, size: 'original', keepName: false,
+    codecs: [{ id: 'mp4', label: 'Movie', ext: 'mp4', kind: 'movie', display: false }, { id: 'png', label: 'PNG frames', ext: 'png', kind: 'frames', display: false }],
+    fuk: { task: 'upres', off: null, models: [{ id: 'realesrgan', label: 'Real-ESRGAN' }, { id: 'seedvr2', label: 'SeedVR2' }], scales: [2, 4], hint: null },
+  },
   // config.toml's [[task]]s, as the app lists them.
   RECIPE('GIF for chat', 'Small, loops', ['video', 'sequence'], '{input} -vf "fps=12,scale=480:-2:flags=lanczos" -loop 0 {out}', '{name}_chat.gif', '_gifs'),
   RECIPE('Mono WAV', '', ['audio'], '{input} -ac 1 -c:a pcm_s24le {out}', '{name}_mono.wav'),
@@ -942,6 +955,11 @@ function recipeTakes(p, item) {
   return p.recipe.types.some((t) => t === '*' || (t === 'sequence' ? seq
     : ['video', 'image', 'audio'].includes(t) ? !seq && item.media === t : (item.ext ?? '').toLowerCase() === t));
 }
+/** Is the mock FUK running? `window.mockFuk(false)` stops it. */
+let fukOn = true;
+const FUK_OFF = "FUK isn't running (nothing answers at http://127.0.0.1:8000): start it, then try again";
+if (typeof window !== 'undefined') window.mockFuk = (on) => { fukOn = on; };
+const taskPresets = () => TASK_PRESETS.map((p) => (p.fuk && !fukOn ? { ...p, fuk: { ...p.fuk, off: FUK_OFF } } : p));
 const SIZE_NAMES = ['original', 'half', 'quarter', 'width', 'hd', 'uhd'];
 const MADE_HERE = new Set(TASK_PRESETS.map((p) => p.folder).filter(Boolean));
 const sounds = (i) => i.kind === 'file' && (i.media === 'video' || i.media === 'audio');
@@ -950,7 +968,7 @@ const sounds = (i) => i.kind === 'file' && (i.media === 'video' || i.media === '
 function expandTargets(targets, spec) {
   const preset = TASK_PRESETS.find((p) => p.id === spec.preset);
   const stills = preset?.stills ?? false;
-  const keep = (i) => (preset?.recipe ? recipeTakes(preset, i) : preset?.subtitles ? sounds(i)
+  const keep = (i) => (preset?.fuk ? fukTakes(preset, i) : preset?.recipe ? recipeTakes(preset, i) : preset?.subtitles ? sounds(i)
     : i.kind === 'seq' || i.media === 'video' || (stills && i.media === 'image'));
   const out = [];
   const walk = (dir, depth) => {
@@ -1105,6 +1123,7 @@ function taskPlan(t, spec) {
   if (!preset) throw new Error(`No task "${spec.preset}"`);
   if (preset.recipe) return recipePlan(t, spec, preset);
   if (preset.subtitles) return subtitlesPlan(t, spec, preset);
+  if (preset.fuk) return fukPlan(t, spec, preset);
   const codec = TASK_CODECS.find((c) => c.id === (spec.codec ?? preset.codecs[0].id));
   if (!codec || !preset.codecs.some((c) => c.id === codec.id)) throw new Error(`${preset.label} has no codec "${spec.codec}"`);
   const size = spec.size || 'original';
@@ -1167,6 +1186,40 @@ function subtitlesPlan(t, spec, preset) {
   return { preset, codec, item, output: `${out}/${item.name.replace(/\.[^.]+$/, '')}.${codec.ext}`, frames: 1, unit: 'items', transcribe: [item] };
 }
 
+/** What FUK's task takes (as fuk.rs `hdr_takes`, `upres_takes`). */
+function fukTakes(preset, i) {
+  if (i.kind !== 'file') return false;
+  return i.media === 'video' || (preset.fuk.task === 'hdr' && i.media === 'image' && !['exr', 'hdr', 'dpx'].includes((i.ext ?? '').toLowerCase()));
+}
+
+/** FUK's SDR → HDR or Upres of `t` (as fuk.rs `hdr_job`, `upres_job`). */
+function fukPlan(t, spec, preset) {
+  if (!fukOn) throw new Error(FUK_OFF);
+  const { item, dir } = take(t);
+  if (item.kind === 'seq') throw new Error(`${item.name}: FUK takes a movie or a still, not a sequence`);
+  if (!fukTakes(preset, item)) {
+    throw new Error(preset.fuk.task === 'hdr' && item.media === 'image' ? `${item.name}: already HDR; SDR → HDR takes 8-bit movies and stills`
+      : `${item.name}: ${preset.fuk.task === 'hdr' ? 'SDR → HDR takes movies and stills' : 'Upres takes movies'}`);
+  }
+  const out = outFolder(t, spec, dir);
+  const base = item.name.replace(/\.[^.]+$/, '');
+  const count = item.media === 'video' ? (META[item.ext]?.().video?.frames ?? 240) : 1;
+  const common = { preset, codec: null, item, frames: 100, unit: 'percent', count };
+  if (preset.fuk.task === 'hdr') {
+    const space = preset.codecs.find((c) => c.id === (spec.codec ?? 'acescg')) ?? preset.codecs[0];
+    const label = `SDR → HDR (FUK) · ${space.label}`;
+    if (item.media === 'image') return { ...common, label, output: `${out}/${base}_hdr.exr` };
+    return { ...common, label, output: `${out}/${base}_hdr`, sequence: { prefix: `${base}_hdr.`, ext: 'exr' }, extra: `${base}_hdr_hlg.mp4` };
+  }
+  const scale = spec.scale ?? 2;
+  if (![2, 4].includes(scale)) throw new Error(`Upres is ×2 or ×4, not ×${scale}`);
+  const model = preset.fuk.models.find((m) => m.id === (spec.model ?? 'realesrgan'));
+  const frames = spec.codec === 'png';
+  const label = `Upres (FUK) · ×${scale} ${model?.label ?? spec.model}${frames ? ' · PNG frames' : ''}`;
+  if (frames) return { ...common, label, output: `${out}/${base}_x${scale}`, sequence: { prefix: `${base}_x${scale}.`, ext: 'png' } };
+  return { ...common, label, output: `${out}/${base}_x${scale}.mp4` };
+}
+
 /** A recipe's output for `t` (as tasks/recipe.rs `plan`). */
 function recipePlan(t, spec, preset) {
   const { item, dir } = take(t);
@@ -1222,7 +1275,7 @@ function taskRun(targets, spec) {
   const errors = [];
   for (const t of expandTargets(targets, spec)) {
     try {
-      const { preset, codec, item, output, frames, sequence, replace, unit, transcribe } = taskPlan(t, spec);
+      const { preset, codec, item, output, frames, sequence, replace, unit, transcribe, label, count, extra } = taskPlan(t, spec);
       let out = output;
       if (replace) {
         if (reserved().includes(output)) throw new Error(`${output}: already queued`);
@@ -1233,9 +1286,10 @@ function taskRun(targets, spec) {
         }
       } else out = uniqueOut(output, reserved());
       const job = {
-        id: nextTask++, name: item.name, task: codec ? `${preset.label} · ${codec.label}${spec.burn ? ' + burn-in' : ''}` : preset.label, source: item.seq ? item.seq.patterns[0].full : item.path,
+        id: nextTask++, name: item.name, task: label ?? (codec ? `${preset.label} · ${codec.label}${spec.burn ? ' + burn-in' : ''}` : preset.label), source: item.seq ? item.seq.patterns[0].full : item.path,
         output: out, dest: out.slice(0, out.lastIndexOf('/')), status: 'queued', frames, framesDone: 0, error: null, item, sequence,
         ...(unit ? { unit, transcribe } : {}),
+        ...(count ? { count, extra } : {}),
       };
       tasks.push(job);
       emitTask(job);
@@ -1290,7 +1344,7 @@ function landTask(job) {
     folderItems(dir).push(folder(dir, name2));
     const s = job.item.seq;
     const first = s ? s.first : 1001;
-    const last = s ? s.last : 1001 + job.frames - 1;
+    const last = s ? s.last : 1001 + (job.count ?? job.frames) - 1;
     disk.set(job.output, [seq(job.output, job.sequence.prefix, job.sequence.ext, first, last, s ? s.gapList : [])]);
   } else {
     // A proxy made again takes the old one's place.
@@ -1298,6 +1352,11 @@ function landTask(job) {
     const old = list.findIndex((i) => i.name === name2);
     if (old >= 0) list.splice(old, 1);
     list.push(file(dir, name2));
+  }
+  // FUK's SDR → HDR: the HLG master beside its frames, a name of its own.
+  if (job.extra) {
+    const at = uniqueOut(`${dir}/${job.extra}`, []);
+    folderItems(dir).push(file(dir, at.split('/').pop()));
   }
   touched(dir);
 }

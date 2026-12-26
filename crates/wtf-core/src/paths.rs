@@ -70,6 +70,21 @@ pub fn load_cuss_toml() -> toml::Table {
         .unwrap_or_default()
 }
 
+/// The port another CUSS app serves on: cuss.toml `[apps.<app>] port`
+/// (as its own setup writes it), else `default`.
+pub fn app_port(app: &str, default: u16) -> u16 {
+    app_port_in(&load_cuss_toml(), app).unwrap_or(default)
+}
+
+fn app_port_in(cuss: &toml::Table, app: &str) -> Option<u16> {
+    let v = cuss.get("apps")?.as_table()?.get(app)?.as_table()?.get("port")?;
+    match v {
+        toml::Value::Integer(n) => u16::try_from(*n).ok().filter(|n| *n > 0),
+        toml::Value::String(s) => s.trim().parse().ok().filter(|n| *n > 0),
+        _ => None,
+    }
+}
+
 fn lookup(table: &toml::Table, keys: &[&str]) -> Option<String> {
     let (last, parents) = keys.split_last()?;
     let mut t = table;
@@ -140,6 +155,16 @@ fn platform_data_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_ports_come_from_cuss_toml() {
+        let t: toml::Table =
+            "[apps.fuk]\nport = 8010\n[apps.dammit]\nport = \"8011\"\n[apps.x]\nport = 0\n".parse().unwrap();
+        assert_eq!(app_port_in(&t, "fuk"), Some(8010));
+        assert_eq!(app_port_in(&t, "dammit"), Some(8011));
+        assert_eq!(app_port_in(&t, "x"), None);
+        assert_eq!(app_port_in(&t, "wtf"), None);
+    }
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("wtf-paths-{}-{name}", std::process::id()));

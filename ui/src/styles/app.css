@@ -660,6 +660,8 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-task-choice.on { border-color: var(--color-border-light); background: rgba(255, 255, 255, 0.03); }
 .wtf-task-choice-label { display: block; font-size: var(--font-size-sm); }
 .wtf-task-choice-note { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.wtf-task-choice.off { color: var(--color-text-muted); cursor: default; }
+.wtf-task-choice.off:hover { background: none; }
 .wtf-task-row { display: flex; gap: var(--spacing-xs); }
 .wtf-task-mine {
   margin: var(--spacing-sm) var(--spacing-sm) var(--spacing-2xs);
