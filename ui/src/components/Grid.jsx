@@ -33,8 +33,28 @@ export function gridColumns(width) {
   return Math.max(1, Math.floor((width - 2 * PAD) / CELL_W));
 }
 
-function Sub({ item }) {
+/** Where in an item a search matched: a sequence's frame, a video's time. */
+export function hitText(item, hit) {
+  if (hit?.t == null) return '';
+  if (item.seq) return `f${Math.round(hit.t)}`;
+  const t = Math.round(hit.t);
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+}
+
+function Sub({ item, hit }) {
   const s = item.seq;
+  if (hit) {
+    // Results span folders: which one it's in, and where it matched.
+    const parts = item.path.split(/[\\/]/);
+    const folder = parts.at(-2) ?? '';
+    const at = hitText(item, hit);
+    return (
+      <div className="wtf-cell-sub" title={`${item.path}${at ? `\nMatched at ${at}` : ''} · score ${hit.score.toFixed(3)}`}>
+        {at && <span className="mono">{at} · </span>}
+        <span className="where">{folder}</span>
+      </div>
+    );
+  }
   if (!s) return <div className="wtf-cell-sub">&nbsp;</div>;
   return (
     <div className="wtf-cell-sub mono" title={s.missing ? `missing: ${s.gaps}` : undefined}>
@@ -94,7 +114,7 @@ export function rowClass(slot, sel, cut, item, dropOver) {
 
 export default function Grid({
   items, slots, sel, onPick, onMenu, onActivate, onColumns, scrollTo, req, thumbs, forced, onForce,
-  cut, renaming, onRename, onRenameCancel, dropOver, pulled,
+  cut, renaming, onRename, onRenameCancel, dropOver, pulled, hits,
 }) {
   const scroller = useRef(null);
   const width = useWidth(scroller);
@@ -179,7 +199,7 @@ export default function Grid({
                   {renaming === slot
                     ? <RenameField item={item} className="wtf-cell-rename" onCommit={(n) => onRename(slot, n)} onCancel={onRenameCancel} />
                     : <div className="wtf-cell-name" title={item.name}>{item.name}</div>}
-                  <Sub item={item} />
+                  <Sub item={item} hit={hits?.get(slot)} />
                 </div>
               );
             })}

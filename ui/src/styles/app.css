@@ -61,7 +61,48 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   border: 1px solid var(--input-border);
   border-radius: var(--radius-sm);
 }
-.wtf-path:focus-within { border-color: var(--color-accent-strong); }
+.wtf-path:focus-within, .wtf-search:focus-within { border-color: var(--color-accent-strong); }
+.wtf-search {
+  flex: 0 1 280px;
+  min-width: 140px;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs-sm);
+  height: 24px;
+  padding: 0 var(--spacing-2xs) 0 var(--spacing-sm);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+}
+.wtf-search input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--color-text);
+  font-size: var(--font-size-sm);
+  user-select: text;
+}
+.wtf-search input::placeholder { color: var(--color-text-muted); }
+.wtf-search-scope {
+  flex: none;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 var(--spacing-xs-sm);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: 16px;
+  cursor: pointer;
+}
+.wtf-search-scope:hover { color: var(--color-text); }
+.wtf-search-scope.on { border-color: var(--color-accent-strong); color: var(--color-accent); }
+.wtf-cell-sub .where { color: var(--color-text-muted); }
 .wtf-path-icon { color: var(--color-text-muted); flex: none; }
 .wtf-chip {
   flex: none;

@@ -23,7 +23,8 @@ use wtf_core::{Config, Core, Ops, RequestId, Target, ThumbSize, paths, places};
 
 use dto::{
     AiStatusDto, ChoiceDto, JobDto, NukeDto, NukeItemDto, Opened, OutcomeDto, PlaceDto, PlayDto, PresetDto,
-    ProjectDto, PullJobDto, ScrubDto, SpecDto, TargetDto, TaskJobDto, TaskPreviewDto, UiEvent, path_str,
+    ProjectDto, PullJobDto, ResultsDto, ScrubDto, SearchDto, SpecDto, TargetDto, TaskJobDto, TaskPreviewDto,
+    UiEvent, path_str,
 };
 
 /// The listing the UI is looking at. Events for any other request are from a
@@ -540,6 +541,86 @@ async fn ai_start(ai: State<'_, AiState>) -> Result<AiStatusDto, String> {
     .await
 }
 
+/// How many results a search shows.
+const SEARCH_LIMIT: usize = 200;
+
+/// Queue Index for search on `targets` (folders are walked when it runs).
+#[tauri::command]
+fn ai_index(
+    targets: Vec<TargetDto>,
+    app: State<'_, App>,
+    ai: State<'_, AiState>,
+    queue: State<'_, Tasks>,
+) -> Result<(), String> {
+    let ix = Arc::new(wtf_core::ai::search::Indexer { ai: ai.0.clone(), thumbs: app.core.thumbnailer() });
+    let targets = targets.into_iter().map(Target::from).collect();
+    queue.0.add(wtf_core::ai::search::index_job(targets, ix, config_now()))?;
+    Ok(())
+}
+
+/// Search the index (`q`, or items like `like`), and show what it found
+/// as a listing of its own, superseding the folder's: the items stream
+/// over `on_event` as a folder's do.
+#[tauri::command]
+async fn ai_search(
+    search: SearchDto,
+    on_event: Channel<UiEvent>,
+    app: State<'_, App>,
+    ai: State<'_, AiState>,
+) -> Result<ResultsDto, String> {
+    use wtf_core::ai::search;
+    let ai = ai.0.clone();
+    let SearchDto { q, like, within: dir } = search;
+    let within: Vec<PathBuf> = dir.iter().map(PathBuf::from).collect();
+    let (name, hits, items) = blocking(move || {
+        let config = config_now();
+        let (name, hits) = match (q.as_deref().map(str::trim), like) {
+            (Some(q), _) if !q.is_empty() => {
+                (format!("“{q}”"), search::search(&ai, &config, q, &within, SEARCH_LIMIT)?)
+            }
+            (_, Some(like)) => {
+                let like = Target::from(like);
+                (
+                    format!("Like {}", like.display_name()),
+                    search::similar(&ai, &config, &like, &within, SEARCH_LIMIT)?,
+                )
+            }
+            _ => return Err("Search for what?".into()),
+        };
+        let paths: Vec<PathBuf> = hits.iter().map(|(p, _)| p.clone()).collect();
+        let items = wtf_core::group::find_items(&paths);
+        Ok((name, hits, items))
+    })
+    .await?;
+    let (mut found, mut scores, mut missing) = (Vec::new(), Vec::new(), 0);
+    for ((_, hit), item) in hits.into_iter().zip(items) {
+        match item {
+            Some(item) => {
+                scores.push(dto::HitDto { slot: found.len(), score: hit.score, t: hit.t });
+                found.push(item);
+            }
+            None => missing += 1,
+        }
+    }
+    let near = found
+        .iter()
+        .find_map(|i| i.path.parent().filter(|d| wtf_core::storage::classify(d).is_remote()))
+        .or_else(|| found.first().and_then(|i| i.path.parent()))
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| app.start_dir.clone());
+    let mut sink = app.sink.lock().expect("sink lock");
+    let opened = app.core.open_list(found, &near);
+    *sink = Some((opened.req, on_event));
+    Ok(ResultsDto {
+        req: opened.req,
+        name,
+        within: dir,
+        storage: (&opened.storage).into(),
+        hits: scores,
+        missing,
+    })
+}
+
 // ── Tasks ───────────────────────────────────────────────────────────────
 
 /// The task queue (transcodes and the like). Its jobs report through the
@@ -790,6 +871,8 @@ fn main() {
             task_control,
             pulled,
             ai_status,
+            ai_index,
+            ai_search,
             ai_start
         ])
         .build(tauri::generate_context!())

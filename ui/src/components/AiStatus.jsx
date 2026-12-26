@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import * as api from '../api.js';
 
@@ -11,16 +11,19 @@ const POLL_MS = 15000;
  */
 export function useAi() {
   const [status, setStatus] = useState(null);
+  const live = useRef(true);
+  const check = useCallback(() => {
+    api.aiStatus().then((s) => live.current && setStatus((old) => (old?.state === 'starting' && s.state === 'off' ? old : s)), () => {});
+  }, []);
   useEffect(() => {
-    let live = true;
-    const check = () => api.aiStatus().then((s) => live && setStatus((old) => (old?.state === 'starting' && s.state === 'off' ? old : s)), () => {});
+    live.current = true;
     check();
     const t = setInterval(check, POLL_MS);
     return () => {
-      live = false;
+      live.current = false;
       clearInterval(t);
     };
-  }, []);
+  }, [check]);
   const start = useCallback(async () => {
     setStatus((s) => ({ ...s, state: 'starting' }));
     try {
@@ -32,7 +35,8 @@ export function useAi() {
       throw e;
     }
   }, []);
-  return { status, start };
+  // `check`: look again now (a search may just have started it).
+  return { status, start, check };
 }
 
 /** What it says when hovered. */

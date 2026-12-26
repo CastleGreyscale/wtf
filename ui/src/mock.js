@@ -133,6 +133,7 @@ export async function call(cmd, args) {
     case 'pull_control': return pullControl(args.action, args.id);
     case 'ai_status': return aiState;
     case 'ai_start': return aiStart();
+    case 'ai_index': return aiIndex(args.targets);
     case 'task_presets': return TASK_PRESETS;
     case 'task_preview': return taskPreview(args.targets, args.spec);
     case 'task_run': return taskRun(args.targets, args.spec);
@@ -165,6 +166,56 @@ function mockChange(name) {
   current.onEvent({ type: 'changed', req: current.req });
 }
 if (typeof window !== 'undefined') window.mockChange = mockChange;
+
+/**
+ * Search the mock index: an item scores by how many of the words its name
+ * holds (with a made-up spread, so the order isn't alphabetical); like an
+ * item, by sharing its type. Its answer is a listing of the hits.
+ */
+export async function aiSearch({ q, like, within }, onEvent) {
+  if (aiState.state !== 'ready') await aiStart();
+  await new Promise((r) => setTimeout(r, 150));
+  const words = (q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  const likeItem = like && take(like).item;
+  const hash = (str) => [...str].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 997, 7) / 997;
+  const hits = [];
+  for (const item of indexed.values()) {
+    if (within && !item.path.startsWith(`${within}/`)) continue;
+    let score;
+    if (likeItem) {
+      if (item.path === likeItem.path) continue;
+      score = (item.media === likeItem.media ? 0.6 : 0.3) + hash(item.name) * 0.2;
+    } else {
+      const name = item.name.toLowerCase();
+      const n = words.filter((w) => name.includes(w)).length;
+      if (!n) continue;
+      score = 0.2 + n * 0.1 + hash(item.name) * 0.05;
+    }
+    hits.push({ item, score });
+  }
+  hits.sort((a, b) => b.score - a.score);
+  const items = hits.map((h) => h.item);
+  const r = ++req;
+  Object.values(current.timers).flat().forEach(clearTimeout);
+  current = { req: r, dir: null, onEvent, timers: { thumbs: [], inspect: [] } };
+  setTimeout(() => {
+    onEvent({ type: 'batch', req: r, start: 0, added: items, updated: [] });
+    onEvent({ type: 'done', req: r, elapsedMs: 1, errors: 0, stats: { entries: items.length, items: items.length, dirs: 0, files: items.length, sequences: 0, frames: 0 } });
+  }, 30);
+  return {
+    req: r,
+    name: likeItem ? `Like ${likeItem.name}` : `“${q}”`,
+    within,
+    storage: { remote: false, fs: null, label: 'Local' },
+    // Where it matched: a sequence's middle frame, 40% into a video.
+    hits: hits.map((h, slot) => ({
+      slot,
+      score: h.score,
+      t: h.item.seq ? Math.round((h.item.seq.first + h.item.seq.last) / 2) : h.item.media === 'video' ? 4.2 : null,
+    })),
+    missing: 0,
+  };
+}
 
 export async function openDir(path, onEvent) {
   const r = ++req;
@@ -902,6 +953,37 @@ const fileAt = (path) => {
   return there ? folderItems(dir).find((i) => i.name === path.split('/').pop()) : null;
 };
 const tasks = [];
+// What Index for search has looked at, by path.
+const indexed = new Map();
+if (typeof window !== 'undefined') window.mockIndexed = indexed;
+
+/** Index for search: one job over every picture, video and sequence in `targets`. */
+function aiIndex(targets) {
+  const found = [];
+  const walk = (dir, depth) => {
+    if (depth > 3) return;
+    for (const i of folderItems(dir)) {
+      if (i.hidden) continue;
+      if (i.kind === 'dir') {
+        if (!MADE_HERE.has(i.name)) walk(i.path, depth + 1);
+      } else if (i.kind === 'seq' || i.media === 'video' || i.media === 'image') found.push(i);
+    }
+  };
+  for (const t of targets) {
+    const { item } = take(t);
+    if (item.kind === 'dir') walk(item.path, 1);
+    else found.push(item);
+  }
+  const job = {
+    id: nextTask++, name: targets.length === 1 ? nameOf(targets[0]) : `${targets.length} items`, task: 'Index for search',
+    source: targets[0]?.path ?? '', output: '', dest: '', status: 'queued', frames: found.length, framesDone: 0,
+    unit: 'items', error: null, found,
+  };
+  tasks.push(job);
+  emitTask(job);
+  pumpTasks();
+  return null;
+}
 const taskHandlers = new Set();
 let nextTask = 1;
 const TASK_WORKERS = 2;
@@ -912,7 +994,7 @@ export async function onTask(handler) {
   return () => taskHandlers.delete(handler);
 }
 
-const taskView = ({ item, sequence, ...j }) => j;
+const taskView = ({ item, sequence, found, ...j }) => ({ unit: 'frames', ...j });
 const emitTask = (job) => taskHandlers.forEach((h) => h(taskView(job)));
 const exists = (path) => {
   const dir = path.slice(0, path.lastIndexOf('/'));
@@ -1068,7 +1150,8 @@ function pumpTasks() {
       if (job.framesDone >= job.frames) {
         job.status = 'done';
         running.delete(job.id);
-        landTask(job);
+        if (job.found) job.found.forEach((i) => indexed.set(i.path, i));
+        else landTask(job);
         emitTask(job);
         pumpTasks();
         return;
@@ -1124,7 +1207,7 @@ function taskControl(action, id) {
     emitTask(job);
     pumpTasks();
   } else if (action === 'retry' && ['failed', 'cancelled'].includes(job.status)) {
-    job.output = uniqueOut(job.output, reserved());
+    if (job.output) job.output = uniqueOut(job.output, reserved());
     job.status = 'queued';
     job.framesDone = 0;
     job.error = null;

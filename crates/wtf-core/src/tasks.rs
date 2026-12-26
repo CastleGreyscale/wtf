@@ -3,11 +3,13 @@
 //!
 //! - **One job, one output.** `ffmpeg::plan` turns an item and a task into
 //!   a `Job`: what to run and the file it makes. The queue only runs them.
-//! - **Two ways to run.** `Run::Direct` is one ffmpeg, its progress read
+//! - **Three ways to run.** `Run::Direct` is one ffmpeg, its progress read
 //!   from `-progress`. `Run::Piped` is what "as shown" needs for linear
 //!   pictures (EXR): one ffmpeg decodes to float, the viewer's own
 //!   `Transform` makes display values here, and a second ffmpeg encodes,
 //!   so the file looks as the large view does, highlights and all.
+//!   `Run::Work` is WTF's own code (indexing for search), which makes no
+//!   file (`Output::None`): it reports progress and checks for cancel.
 //! - **No half files.** ffmpeg writes `.<name>.wtfpart.<ext>` beside the
 //!   output (a folder of frames: `.<name>.wtfpart/`), renamed once it's
 //!   finished; a failed or cancelled job's part is removed.
@@ -98,13 +100,16 @@ pub enum Output {
     /// frames were written one after another but came from a gappy
     /// sequence, `renumber` holds each one's real number, in order.
     Frames { prefix: String, pad: usize, ext: String, renumber: Vec<u64> },
+    /// No file: the job's work is elsewhere (the search index). Its
+    /// `output` is empty, and is neither checked nor kept unique.
+    None,
 }
 
 impl Output {
     /// The frame pattern for ffmpeg (`plate.%04d.dpx`).
     pub fn pattern(&self) -> Option<String> {
         match self {
-            Output::File => None,
+            Output::File | Output::None => None,
             Output::Frames { prefix, pad, ext, .. } => Some(format!("{prefix}%0{pad}d.{ext}")),
         }
     }
@@ -165,6 +170,68 @@ pub enum Run {
     /// The `decode` segments in turn write `w`×`h` frames to stdout, as
     /// `pix` says; they reach `encode`'s stdin one after another.
     Piped { decode: Vec<Segment>, encode: Step, w: u32, h: u32, pix: Pix },
+    /// WTF's own code, on the worker.
+    Work(Work),
+}
+
+/// The body of a `Run::Work` job, given its `Progress`. Cancel is
+/// cooperative: it checks `cancelled()` between pieces and returns; an
+/// `Err` is the job's failure message.
+pub type WorkFn = dyn Fn(&Progress) -> Result<(), String> + Send + Sync;
+
+/// A `Run::Work` job: what it does, and what its count counts ("items").
+#[derive(Clone)]
+pub struct Work {
+    pub unit: &'static str,
+    pub run: Arc<WorkFn>,
+}
+
+impl Work {
+    pub fn new(
+        unit: &'static str,
+        run: impl Fn(&Progress) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Work {
+        Work { unit, run: Arc::new(run) }
+    }
+}
+
+impl std::fmt::Debug for Work {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Work({})", self.unit)
+    }
+}
+
+impl PartialEq for Work {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.run, &other.run)
+    }
+}
+
+/// What a `Run::Work` job is told and asks while it runs.
+pub struct Progress<'a> {
+    inner: &'a Inner,
+    id: JobId,
+    last: Mutex<Instant>,
+}
+
+impl Progress<'_> {
+    /// `n` of the job's `frames` done (in its unit).
+    pub fn done(&self, n: u64) {
+        self.inner.advance(self.id, n, &mut lock(&self.last));
+    }
+
+    /// The count it's out of, once it knows (a folder, walked).
+    pub fn total(&self, n: u64) {
+        if let Some(e) = self.inner.lock().jobs.iter_mut().find(|e| e.view.id == self.id) {
+            e.view.frames = n;
+        }
+        self.inner.emit(self.id);
+    }
+
+    /// Has the job been cancelled? Stop as soon as it can.
+    pub fn cancelled(&self) -> bool {
+        self.inner.cancelled(self.id)
+    }
 }
 
 /// A job as the UI sees it.
@@ -178,6 +245,8 @@ pub struct JobView {
     pub status: Status,
     pub frames: u64,
     pub frames_done: u64,
+    /// What `frames` counts: "frames", or a `Run::Work`'s unit.
+    pub unit: &'static str,
     pub error: Option<String>,
 }
 
@@ -238,11 +307,14 @@ impl Tasker {
     /// Queue `job`. Its output name is made unique here, against the disk
     /// and the jobs still to finish; one on a server share is refused.
     pub fn add(&self, mut job: Job) -> Result<JobId, String> {
-        writable(&job.output)?;
+        let file = job.kind != Output::None;
+        if file {
+            writable(&job.output)?;
+        }
         let mut st = self.inner.lock();
-        if !job.replace {
+        if file && !job.replace {
             job.output = unique(&job.output, &taken(&st));
-        } else if taken(&st).contains(&job.output) {
+        } else if file && taken(&st).contains(&job.output) {
             return Err(format!("{}: already queued", job.output.display()));
         }
         let id = st.next;
@@ -256,6 +328,10 @@ impl Tasker {
             status: Status::Queued,
             frames: job.frames,
             frames_done: 0,
+            unit: match &job.run {
+                Run::Work(w) => w.unit,
+                _ => "frames",
+            },
             error: None,
         };
         st.jobs.push(Entry { view: view.clone(), job, cancel: false, children: Vec::new() });
@@ -308,9 +384,10 @@ impl Tasker {
         if !matches!(e.view.status, Status::Failed | Status::Cancelled) {
             return;
         }
-        if !e.job.replace {
+        let file = e.job.kind != Output::None;
+        if file && !e.job.replace {
             e.job.output = unique(&e.job.output, &others);
-        } else if others.contains(&e.job.output) {
+        } else if file && others.contains(&e.job.output) {
             return;
         }
         e.view.output = e.job.output.clone();
@@ -351,7 +428,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn taken(st: &State) -> Vec<PathBuf> {
-    st.jobs.iter().filter(|e| !e.view.status.finished()).map(|e| e.job.output.clone()).collect()
+    st.jobs
+        .iter()
+        .filter(|e| !e.view.status.finished() && e.job.kind != Output::None)
+        .map(|e| e.job.output.clone())
+        .collect()
 }
 
 /// Refuse an output on a server share (or under a folder that is).
@@ -435,13 +516,18 @@ impl Inner {
                 }
             };
             self.emit(id);
-            let part = part_path(&job.output, &job.kind);
-            let result = self.run(id, &job, &part);
-            let result =
-                result.and_then(|()| finish(&part, &job.output, &job.kind, job.replace).map_err(Halt::Error));
-            if result.is_err() {
-                remove(&part);
-            }
+            let result = if let Run::Work(w) = &job.run {
+                self.work_fn(id, w)
+            } else {
+                let part = part_path(&job.output, &job.kind);
+                let result = self.run(id, &job, &part);
+                let result = result
+                    .and_then(|()| finish(&part, &job.output, &job.kind, job.replace).map_err(Halt::Error));
+                if result.is_err() {
+                    remove(&part);
+                }
+                result
+            };
             let mut st = self.lock();
             if let Some(e) = st.jobs.iter_mut().find(|e| e.view.id == id) {
                 e.children.clear();
@@ -505,6 +591,15 @@ impl Inner {
         }
     }
 
+    fn work_fn(&self, id: JobId, w: &Work) -> Result<(), Halt> {
+        let progress = Progress { inner: self, id, last: Mutex::new(Instant::now()) };
+        let result = (w.run)(&progress);
+        if self.cancelled(id) {
+            return Err(Halt::Cancelled);
+        }
+        result.map_err(Halt::Error)
+    }
+
     fn run(&self, id: JobId, job: &Job, part: &Path) -> Result<(), Halt> {
         if let Some(dir) = job.output.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -528,6 +623,7 @@ impl Inner {
                 Ok(())
             }
             Run::Piped { decode, encode, w, h, pix } => self.piped(id, decode, encode, (*w, *h), *pix, &out),
+            Run::Work(w) => self.work_fn(id, w),
         }
     }
 
@@ -1066,5 +1162,78 @@ mod tests {
         assert_eq!(names, ["shot.0007.png", "shot.0009.png", "shot.0012.png"]);
         assert!(!dir.join(".shot_png.wtfpart").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn work_job(work: Work) -> Job {
+        Job {
+            name: "Index for search".into(),
+            task: "Index for search · 3 items".into(),
+            source: "/shots".into(),
+            output: PathBuf::new(),
+            kind: Output::None,
+            frames: 3,
+            run: Run::Work(work),
+            replace: false,
+        }
+    }
+
+    #[test]
+    fn work_jobs_report_progress_in_their_unit_and_make_no_file() {
+        let (t, seen) = tasker();
+        let id = t
+            .add(work_job(Work::new("items", |p| {
+                for n in 1..=3 {
+                    p.done(n);
+                }
+                Ok(())
+            })))
+            .unwrap();
+        // Two at once: no output name for them to be kept apart by.
+        let id2 = t.add(work_job(Work::new("items", |_| Ok(())))).unwrap();
+        let v = wait_for(&t, id);
+        assert_eq!((v.status, v.frames_done, v.unit, v.output), (Status::Done, 3, "items", PathBuf::new()));
+        assert_eq!(wait_for(&t, id2).status, Status::Done);
+        assert!(lock(&seen).iter().any(|v| v.id == id && v.status == Status::Running));
+    }
+
+    #[test]
+    fn work_jobs_fail_with_their_message_and_can_be_tried_again() {
+        let (t, _) = tasker();
+        let tries = Arc::new(Mutex::new(0));
+        let n = tries.clone();
+        let id = t
+            .add(work_job(Work::new("items", move |_| {
+                *lock(&n) += 1;
+                if *lock(&n) == 1 { Err("the AI backend isn't running".into()) } else { Ok(()) }
+            })))
+            .unwrap();
+        let v = wait_for(&t, id);
+        assert_eq!((v.status, v.error.as_deref()), (Status::Failed, Some("the AI backend isn't running")));
+        t.retry(id);
+        assert_eq!(wait_for(&t, id).status, Status::Done);
+        assert_eq!(*lock(&tries), 2);
+    }
+
+    #[test]
+    fn work_jobs_stop_when_cancelled() {
+        let (t, _) = tasker();
+        let started = Arc::new(Mutex::new(false));
+        let s = started.clone();
+        let id = t
+            .add(work_job(Work::new("items", move |p| {
+                *lock(&s) = true;
+                let begun = Instant::now();
+                while !p.cancelled() {
+                    assert!(begun.elapsed() < Duration::from_secs(30), "never told");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(())
+            })))
+            .unwrap();
+        while !*lock(&started) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        t.cancel(id);
+        assert_eq!(wait_for(&t, id).status, Status::Cancelled);
     }
 }

@@ -131,7 +131,7 @@ pub fn mount_of(path: &Path) -> Option<Mount> {
 }
 
 /// mountinfo writes space, tab, newline and backslash as `\040`-style octal.
-fn unescape_mount(s: &str) -> String {
+pub(crate) fn unescape_mount(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

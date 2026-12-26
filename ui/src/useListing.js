@@ -10,8 +10,12 @@ const RESORT_MS = 120;
 // A separate tick from the listing's, so they never trigger a re-sort.
 const THUMB_MS = 60;
 
-/** What identifies an item across two listings of a folder: slots don't. */
-const itemKey = (item) => `${item.kind}\u0000${item.name}`;
+/**
+ * What identifies an item across two listings: slots don't. Its folder and
+ * name (search results span folders); not its path, which for a sequence is
+ * its first frame and moves as it grows.
+ */
+const itemKey = (item) => `${item.kind}\u0000${item.path.replace(/[^\\/]*$/, '')}\u0000${item.name}`;
 
 /**
  * The open folder. `items` are in slot order, the core's arrival order, so a
@@ -66,8 +70,10 @@ export function useListing({ onError, onRemap }) {
   }, []);
 
   /**
-   * List `path`. With `keep`, the current items stay up until the new
-   * listing is done (a refresh); otherwise the view clears at once.
+   * List `path`: a folder, or a search ({ search: { q | like, within } }),
+   * whose results come as a listing too. With `keep`, the current items
+   * stay up until the new listing is done (a refresh); otherwise the view
+   * clears at once.
    */
   const list = useCallback(async (path, { keep = false } = {}) => {
     const mine = ++token.current;
@@ -178,9 +184,12 @@ export function useListing({ onError, onRemap }) {
       }
     };
     try {
-      const opened = await api.openDir(path, onEvent);
+      // A string has a .search too (String.prototype.search).
+      const opened = typeof path === 'object' && path?.search
+        ? await api.aiSearch(path.search, onEvent).then((r) => results(r, path))
+        : { ...(await api.openDir(path, onEvent)), source: path };
       if (mine === token.current) {
-        dir.current = opened.dir;
+        dir.current = opened.source;
         // A refresh's new req goes live at the swap, with its slots.
         if (keep && !finished) pendingCwd = opened;
         else setCwd(opened);
@@ -222,20 +231,40 @@ export function useListing({ onError, onRemap }) {
   return { items, version, status, cwd, open, refresh, hold, thumbs, previews, metas, forced, thumbTick, force };
 }
 
+/**
+ * A search's answer as the cwd: no folder of its own (`dir` null, so nothing
+ * is written here), the folder it searched as its parent, and each slot's
+ * hit (score, and where in it: seconds, or a sequence's frame).
+ */
+function results(r, source) {
+  return {
+    req: r.req,
+    dir: null,
+    name: r.name,
+    parent: r.within ?? null,
+    storage: r.storage,
+    source,
+    results: { name: r.name, within: r.within, missing: r.missing, hits: new Map(r.hits.map((h) => [h.slot, h])) },
+  };
+}
+
 /** The entry in a thumbs/previews map if it's for the item's current source. */
 export function current(map, slot, item) {
   const t = map.get(slot);
   return t && item?.thumb && t.source === item.thumb ? t : null;
 }
 
-/** Slots to show, in browser order: hidden files filtered, folders first. */
-export function useView(items, version, showHidden) {
+/**
+ * Slots to show, in browser order: hidden files filtered, folders first.
+ * Search results stay in score order (`ranked`).
+ */
+export function useView(items, version, showHidden, ranked = false) {
   return useMemo(() => {
     const list = items.current;
     const slots = [];
-    for (let i = 0; i < list.length; i++) if (showHidden || !list[i].hidden) slots.push(i);
-    slots.sort((a, b) => compareItems(list[a], list[b]));
+    for (let i = 0; i < list.length; i++) if (ranked || showHidden || !list[i].hidden) slots.push(i);
+    if (!ranked) slots.sort((a, b) => compareItems(list[a], list[b]));
     return slots;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, version, showHidden]);
+  }, [items, version, showHidden, ranked]);
 }

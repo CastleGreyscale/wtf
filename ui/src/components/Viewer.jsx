@@ -65,9 +65,10 @@ function thumbFrame(item) {
  * a still. A sequence knows its range from the listing; a video once its
  * session is open (from its metadata), counting from 0 and starting 10% in
  * as its thumbnail does; an audio file from its metadata's duration, in
- * hundredths of a second, an arrow stepping a second.
+ * hundredths of a second, an arrow stepping a second. `at` (where a search
+ * matched: a sequence's frame number, seconds into a video) starts it there.
  */
-function timeline(item, session, meta) {
+function timeline(item, session, meta, at = null) {
   if (item.media === 'audio') {
     const d = meta?.video?.duration;
     if (!item.thumb || !d) return null;
@@ -76,11 +77,13 @@ function timeline(item, session, meta) {
   if (!playable(item)) return null;
   if (item.seq) {
     const s = item.seq;
-    return { first: s.first, last: s.last, gaps: s.gapList ?? [], start: thumbFrame(item), fps: session?.fps ?? 24 };
+    const start = at != null ? Math.round(at) : thumbFrame(item);
+    return { first: s.first, last: s.last, gaps: s.gapList ?? [], start, fps: session?.fps ?? 24 };
   }
   if (!session) return null;
   const { first, last, fps } = session;
-  return { first, last, gaps: [], start: first + Math.floor((last - first) / 10), fps };
+  const start = at != null ? first + Math.round(at * fps) : first + Math.floor((last - first) / 10);
+  return { first, last, gaps: [], start, fps };
 }
 
 const inGap = (gaps, f) => gaps.some(([a, b]) => f >= a && f <= b);
@@ -161,7 +164,7 @@ function grouped(spaces) {
  * Left and Right on a still) call `onStep(-1 | 1)`.
  * Keyed by the item's path: each item opens at its default frame, fitted.
  */
-export default function Viewer({ item, meta, placeholder, neighbours, onStep, onClose, onColour }) {
+export default function Viewer({ item, meta, placeholder, neighbours, onStep, onClose, onColour, at = null }) {
   const stage = useRef(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [pos, setPos] = useState(null); // frame; null: the item's default
@@ -182,7 +185,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   const panning = useRef(null);
   const frames = useRef(new Map()); // frame → Promise<{ url, release }>, oldest first
 
-  const tl = timeline(item, session, meta);
+  const tl = timeline(item, session, meta, at);
   const audioOnly = item.media === 'audio';
   const hasSound = audioOnly || !!meta?.video?.audio;
   const frame = tl ? clamp(pos ?? tl.start, tl.first, tl.last) : null;

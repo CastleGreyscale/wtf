@@ -67,7 +67,11 @@ function Preview({ item, preview, thumb, onForce, onView }) {
 /** The selected item, or the open folder when nothing is selected. */
 export default function Detail({ item, count = 0, cwd, status, meta, preview, thumb, onCopy, onForce, onView }) {
   const facts = [];
-  if (!item) {
+  if (!item && cwd?.results) {
+    // Search results: what was searched, and where.
+    facts.push({ k: 'Within', v: cwd.results.within ?? 'Everything indexed', copy: cwd.results.within ?? undefined });
+    if (status.state === 'done') facts.push({ k: 'Found', v: thousands(status.stats.items) });
+  } else if (!item) {
     if (cwd) facts.push({ k: 'Path', v: cwd.dir, copy: cwd.dir });
     if (cwd?.storage) facts.push({ k: 'Storage', v: cwd.storage.label });
     if (status.state === 'done') {
@@ -103,7 +107,7 @@ export default function Detail({ item, count = 0, cwd, status, meta, preview, th
       {count > 1 && <div className="wtf-detail-count">{count} items selected</div>}
       <Preview item={item} preview={preview} thumb={thumb} onForce={onForce} onView={onView} />
       <div className="wtf-detail-title">{item ? item.name : cwd?.name ?? ''}</div>
-      <div className="wtf-detail-kind">{kindText(item)}</div>
+      <div className="wtf-detail-kind">{!item && cwd?.results ? 'Search results' : kindText(item)}</div>
       <Facts facts={facts} onCopy={onCopy} />
       {m && (
         <>
