@@ -318,6 +318,32 @@ the mount or `[server.thumb_map]`), so another machine that mounts the share
 elsewhere finds the same items. That keeps the index ready to be shared from a
 bigger server later.
 
+#### Transcripts and subtitles
+
+Right-click videos, sound files or folders → **Tasks → Transcribe**. Whisper
+writes down what's said, with each word's time, finding the language itself,
+and pyannote works out who's speaking (when you're logged in to Hugging Face,
+as above). Like indexing, it runs in the footer's task list, and running it
+again skips what's done. The sound goes to the backend as a WAV made by
+ffmpeg in WTF's cache, deleted once it's sent.
+
+In the large view (Space) a transcribed clip shows its transcript beside the
+picture: who said what, and when. The line being said follows playback, and
+clicking a line goes there. Click a speaker's name to rename them ("Speaker 1"
+to "Dana"); the name is kept for that clip. **T**, or **Transcript** in the
+bar, hides and shows the panel. While the backend isn't running, the bar
+offers **Transcript** instead, which starts it to look.
+
+**Tasks → Subtitles** writes the transcript as a file: SRT, WebVTT, or text
+with the speakers' names, paragraph by paragraph. By default it goes beside the
+clip under the same name (`interview.srt`), where mpv and Resolve find it. It's
+transcribed first if need be, in the language you pick (or found by itself),
+with speaker labels or without. As with every task, nothing is overwritten, and
+nothing is written on a server share.
+
+pyannote.audio normally sends anonymous usage metrics to pyannoteAI; the
+backend turns that off (`PYANNOTE_METRICS_ENABLED=false`).
+
 The backend's own tests: `cd ai && uv run --extra dev pytest` (and
 `uv run --extra dev ruff check wtf_ai tests`).
 
@@ -459,6 +485,7 @@ In the large view:
 | 0, F | Fit |
 | + / −, wheel | Zoom in / out |
 | Drag | Pan, when zoomed in |
+| T | Show / hide the transcript (with the backend off: look for one) |
 
 ## Licence
 

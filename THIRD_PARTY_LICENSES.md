@@ -24,6 +24,15 @@ The AI backend (`ai/`, optional) is Python, installed by uv from `ai/uv.lock`:
 [NumPy](https://numpy.org) (BSD-3-Clause),
 [Transformers](https://github.com/huggingface/transformers) (Apache-2.0),
 [Pillow](https://python-pillow.github.io) (MIT-CMU),
+[pyannote.audio](https://github.com/pyannote/pyannote-audio) and its pyannote
+packages (MIT), [torchaudio](https://github.com/pytorch/audio) (BSD-2-Clause),
+[torchcodec](https://github.com/pytorch/torchcodec) (BSD-3-Clause, no FFmpeg
+of its own), [Lightning](https://github.com/Lightning-AI/pytorch-lightning)
+and [TorchMetrics](https://github.com/Lightning-AI/torchmetrics) (Apache-2.0),
+[OpenTelemetry](https://opentelemetry.io) (Apache-2.0; pyannote's metrics,
+turned off), [Matplotlib](https://matplotlib.org) (PSF-based),
+[scikit-learn](https://scikit-learn.org) and [SciPy](https://scipy.org)
+(BSD-3-Clause),
 [huggingface_hub](https://github.com/huggingface/huggingface_hub) (Apache-2.0),
 [psutil](https://github.com/giampaolo/psutil) (BSD-3-Clause),
 [platformdirs](https://github.com/tox-dev/platformdirs) (MIT) and

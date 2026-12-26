@@ -56,11 +56,12 @@ struct Hits {
     hits: Vec<Hit>,
 }
 
-/// What an index job needs: the backend, and the thumbnailer whose frames
-/// it sends.
+/// What the AI jobs need: the backend, the thumbnailer (its frames, its
+/// tools), and a scratch folder for the sound sent to be transcribed.
 pub struct Indexer {
     pub ai: Arc<Ai>,
     pub thumbs: Arc<Thumbnailer>,
+    pub scratch: PathBuf,
 }
 
 /// The Index for search job for `targets` (folders are walked when it
@@ -348,7 +349,7 @@ mod tests {
         let ai = Arc::new(Ai::new(dir.join("ai.log")));
         let thumbs =
             Arc::new(Thumbnailer::new(Cache::open(&dir.join("cache"), 64 << 20).unwrap(), Tools::find()));
-        let ix = Arc::new(Indexer { ai: ai.clone(), thumbs });
+        let ix = Arc::new(Indexer { ai: ai.clone(), thumbs, scratch: dir.join("scratch") });
         let tasks = Tasker::start(Tools::find(), 1, |_| {});
         let run = |tasks: &Tasker| {
             let id =

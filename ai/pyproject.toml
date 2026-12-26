@@ -12,9 +12,9 @@ dependencies = [
     # Is WTF, which started us, still there? (os.kill(pid, 0) would kill it on Windows.)
     "psutil>=5.9",
     "platformdirs>=4.0",
-    # Vectors. <2 matches FUK and DAMMIT (DiffSynth is still built against 1.x),
-    # so one uv cache serves the three.
-    "numpy>=1.26.0,<2.0.0",
+    # Vectors. numpy 2: pyannote 4 needs it (FUK and DAMMIT stay on 1.x for
+    # DiffSynth, which wtf-ai doesn't use).
+    "numpy>=2.0",
     # SigLIP 2, Whisper and bge-m3 through transformers: the same range as FUK
     # and DAMMIT (5.12.1 locked in all three). Imported only once a model is
     # needed, so /health and the doctor work without torch.
@@ -34,8 +34,10 @@ wtf-ai = "wtf_ai.cli:main"
 # all three. Exactly one is chosen at install time; PyPI's torch is CPU-only on
 # Windows. Without either, wtf-ai serves /health and the doctor says why the
 # AI features are off.
-cu132 = ["torch==2.13.0"]
-cu126 = ["torch==2.13.0"]
+# pyannote.audio (speaker labels) needs torch, so it comes with it; torchaudio
+# is pinned as DAMMIT pins it for the same torch.
+cu132 = ["torch==2.13.0", "torchaudio==2.11.1", "pyannote.audio>=4.0,<5"]
+cu126 = ["torch==2.13.0", "torchaudio==2.11.0", "pyannote.audio>=4.0,<5"]
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.14.0",
@@ -61,6 +63,10 @@ conflicts = [[{ extra = "cu132" }, { extra = "cu126" }]]
 
 [tool.uv.sources]
 torch = [
+    { index = "pytorch-cu132", extra = "cu132" },
+    { index = "pytorch-cu126", extra = "cu126" },
+]
+torchaudio = [
     { index = "pytorch-cu132", extra = "cu132" },
     { index = "pytorch-cu126", extra = "cu126" },
 ]

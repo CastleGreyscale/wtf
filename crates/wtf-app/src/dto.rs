@@ -1021,6 +1021,32 @@ pub struct PresetDto {
     /// A `[[task]]` from config.toml: what it runs, and what it takes
     /// (extensions, or video / image / audio / sequence / *).
     recipe: Option<RecipeDto>,
+    /// Subtitles: its "codecs" are file formats, it takes videos and sound
+    /// files, and it has a language and speakers instead of size and colour.
+    subtitles: bool,
+}
+
+impl PresetDto {
+    /// The subtitles task (`ai::transcribe`), as the dialog lists it.
+    pub fn subtitles() -> PresetDto {
+        use wtf_core::ai::transcribe::{FORMATS, SUBTITLES};
+        PresetDto {
+            id: SUBTITLES.into(),
+            label: "Subtitles".into(),
+            note: "What's said, as a file beside the clip: transcribed first if need be".into(),
+            shown: false,
+            folder: String::new(),
+            stills: false,
+            codecs: FORMATS
+                .iter()
+                .map(|(id, label)| CodecDto { id, label, ext: id, kind: "subtitles", display: false })
+                .collect(),
+            size: "original",
+            keep_name: false,
+            recipe: None,
+            subtitles: true,
+        }
+    }
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -1053,6 +1079,7 @@ impl From<&wtf_core::config::Recipe> for PresetDto {
                 output: r.output.trim().to_owned(),
                 types,
             }),
+            subtitles: false,
         }
     }
 }
@@ -1095,6 +1122,7 @@ impl From<&wtf_core::tasks::ffmpeg::Preset> for PresetDto {
             size: p.size,
             keep_name: p.keep_name,
             recipe: None,
+            subtitles: false,
         }
     }
 }
@@ -1116,6 +1144,16 @@ pub struct SpecDto {
     project: Option<String>,
     /// Text on every frame; null for none.
     burn: Option<BurnDto>,
+    /// Subtitles: the language spoken (null: worked out), and whether to
+    /// tell the speakers apart.
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default = "yes")]
+    speakers: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A burn-in as the dialog sets it.
@@ -1148,6 +1186,24 @@ impl From<BurnDto> for wtf_core::tasks::burn::Burn {
 }
 
 impl SpecDto {
+    /// Is it the subtitles task (not ffmpeg's)?
+    pub fn is_subtitles(&self) -> bool {
+        self.preset == wtf_core::ai::transcribe::SUBTITLES
+    }
+
+    /// The format (or codec) asked for.
+    pub fn codec(&self) -> Option<&str> {
+        self.codec.as_deref()
+    }
+
+    /// How subtitles are to be transcribed.
+    pub fn transcribe_opts(&self) -> wtf_core::ai::transcribe::Opts {
+        wtf_core::ai::transcribe::Opts {
+            language: self.language.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned),
+            speakers: self.speakers,
+        }
+    }
+
     pub fn spec(self) -> Result<wtf_core::tasks::ffmpeg::Spec, String> {
         use wtf_core::tasks::ffmpeg::{Place, Size, Spec};
         let place = match (self.place.as_str(), self.folder, self.project) {

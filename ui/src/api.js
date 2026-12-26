@@ -226,6 +226,12 @@ export const aiStatus = () => call('ai_status');
 export const aiStart = () => call('ai_start');
 /** Queue Index for search on `items` (folders: what's in them). */
 export const aiIndex = (items) => call('ai_index', { targets: items.map(targetOf) });
+/** Queue Transcribe on `items` (folders: their videos and sound files). */
+export const aiTranscribe = (items) => call('ai_transcribe', { targets: items.map(targetOf) });
+/** `item`'s transcript ({ language, diarized, lines, speakers }), or null. */
+export const aiTranscript = (item) => call('ai_transcript', { target: targetOf(item) });
+/** Call one of `item`'s speakers `name` ('' for "Speaker N" again). */
+export const aiSpeaker = (item, label, name) => call('ai_speaker', { target: targetOf(item), label, name });
 
 /**
  * Search the index, by words (`q`) or like an item (`like`), within a folder

@@ -134,6 +134,9 @@ export async function call(cmd, args) {
     case 'ai_status': return aiState;
     case 'ai_start': return aiStart();
     case 'ai_index': return aiIndex(args.targets);
+    case 'ai_transcribe': return aiTranscribe(args.targets);
+    case 'ai_transcript': return aiTranscript(args.target.path);
+    case 'ai_speaker': return nameSpeaker(args.target.path, args.label, args.name);
     case 'task_presets': return TASK_PRESETS;
     case 'task_preview': return taskPreview(args.targets, args.spec);
     case 'task_run': return taskRun(args.targets, args.spec);
@@ -894,6 +897,12 @@ const TASK_PRESETS = [
   PRESET('realtime', 'Realtime playback', 'HAP: decoded by the graphics card, for media servers and live shows', true, '_transcodes', false, ['hap_q']),
   PRESET('frames', 'Frames', 'A file per frame in another format, from a movie, a sequence or a still', true, '_converted', true,
     ['exr_half', 'exr_float', 'dpx10', 'tiff16', 'png16', 'png8', 'jpeg']),
+  // dto.rs `PresetDto::subtitles`.
+  {
+    id: 'subtitles', label: 'Subtitles', note: "What's said, as a file beside the clip: transcribed first if need be",
+    shown: false, folder: '', stills: false, size: 'original', keepName: false, subtitles: true,
+    codecs: [['srt', 'SRT'], ['vtt', 'WebVTT'], ['txt', 'Text']].map(([id, label]) => ({ id, label, ext: id, kind: 'subtitles', display: false })),
+  },
   // config.toml's [[task]]s, as the app lists them.
   RECIPE('GIF for chat', 'Small, loops', ['video', 'sequence'], '{input} -vf "fps=12,scale=480:-2:flags=lanczos" -loop 0 {out}', '{name}_chat.gif', '_gifs'),
   RECIPE('Mono WAV', '', ['audio'], '{input} -ac 1 -c:a pcm_s24le {out}', '{name}_mono.wav'),
@@ -913,13 +922,15 @@ function recipeTakes(p, item) {
     : ['video', 'image', 'audio'].includes(t) ? !seq && item.media === t : (item.ext ?? '').toLowerCase() === t));
 }
 const SIZE_NAMES = ['original', 'half', 'quarter', 'width', 'hd', 'uhd'];
-const MADE_HERE = new Set(TASK_PRESETS.map((p) => p.folder));
+const MADE_HERE = new Set(TASK_PRESETS.map((p) => p.folder).filter(Boolean));
+const sounds = (i) => i.kind === 'file' && (i.media === 'video' || i.media === 'audio');
 
 /** Folders swapped for what's in them that the task takes (as tasks/ffmpeg.rs `expand`). */
 function expandTargets(targets, spec) {
   const preset = TASK_PRESETS.find((p) => p.id === spec.preset);
   const stills = preset?.stills ?? false;
-  const keep = (i) => (preset?.recipe ? recipeTakes(preset, i) : i.kind === 'seq' || i.media === 'video' || (stills && i.media === 'image'));
+  const keep = (i) => (preset?.recipe ? recipeTakes(preset, i) : preset?.subtitles ? sounds(i)
+    : i.kind === 'seq' || i.media === 'video' || (stills && i.media === 'image'));
   const out = [];
   const walk = (dir, depth) => {
     // The made-up tree goes on for ever ("old" in "old"...): three down.
@@ -984,6 +995,71 @@ function aiIndex(targets) {
   pumpTasks();
   return null;
 }
+
+// Transcripts by path (as the backend's index keeps them). The start
+// folder's ref has one already; Transcribe makes the same for others.
+const transcripts = new Map();
+if (typeof window !== 'undefined') window.mockTranscripts = transcripts;
+const SAMPLE = [
+  [0.4, 3.1, 'A', 'So tell me how the shot came together.'],
+  [3.6, 8.2, 'B', 'We started with the plate, which was shot at night in the rain,'],
+  [8.2, 11.9, 'B', 'and the reflections on the street were the hard part.'],
+  [12.8, 15.0, 'A', 'How long did the comp take?'],
+  [15.6, 19.4, 'B', 'About three weeks, most of it on the wet ground.'],
+  [20.5, 24.8, 'A', 'And the matte painting at the back, was that yours?'],
+  [25.3, 31.0, 'B', 'No, that came from the environment team, we just graded it in.'],
+];
+function sampleTranscript() {
+  return {
+    language: 'en',
+    diarized: true,
+    // Squeezed into the mock clip's 10 s.
+    lines: SAMPLE.map(([start, end, speaker, text]) => ({ start: start * 0.3, end: end * 0.3, speaker, text })),
+    speakers: [{ label: 'A', name: 'Speaker 1' }, { label: 'B', name: 'Speaker 2' }],
+  };
+}
+transcripts.set(`${START}/sh010_ref.mov`, sampleTranscript());
+/** As ai/transcribe.rs `transcript`: starts the backend if need be. */
+async function aiTranscript(path) {
+  if (aiState.state !== 'ready') await aiStart();
+  return transcripts.get(path) ?? null;
+}
+function nameSpeaker(path, label, name) {
+  const t = transcripts.get(path);
+  const who = t?.speakers.find((s) => s.label === label);
+  if (!who) throw new Error('no such speaker');
+  who.name = name.trim() || `Speaker ${t.speakers.indexOf(who) + 1}`;
+  return null;
+}
+
+/** Transcribe: one job over every video and sound file in `targets`. */
+function aiTranscribe(targets) {
+  const found = [];
+  const walk = (dir, depth) => {
+    if (depth > 3) return;
+    for (const i of folderItems(dir)) {
+      if (i.hidden) continue;
+      if (i.kind === 'dir') {
+        if (!MADE_HERE.has(i.name)) walk(i.path, depth + 1);
+      } else if (sounds(i)) found.push(i);
+    }
+  };
+  for (const t of targets) {
+    const { item } = take(t);
+    if (item.kind === 'dir') walk(item.path, 1);
+    else if (sounds(item)) found.push(item);
+  }
+  const job = {
+    id: nextTask++, name: targets.length === 1 ? nameOf(targets[0]) : `${targets.length} items`, task: 'Transcribe',
+    source: targets[0]?.path ?? '', output: '', dest: '', status: 'queued', frames: found.length, framesDone: 0,
+    unit: 'items', error: null, transcribe: found, found: [],
+  };
+  tasks.push(job);
+  emitTask(job);
+  pumpTasks();
+  return null;
+}
+
 const taskHandlers = new Set();
 let nextTask = 1;
 const TASK_WORKERS = 2;
@@ -994,7 +1070,7 @@ export async function onTask(handler) {
   return () => taskHandlers.delete(handler);
 }
 
-const taskView = ({ item, sequence, found, ...j }) => ({ unit: 'frames', ...j });
+const taskView = ({ item, sequence, found, transcribe, ...j }) => ({ unit: 'frames', ...j });
 const emitTask = (job) => taskHandlers.forEach((h) => h(taskView(job)));
 const exists = (path) => {
   const dir = path.slice(0, path.lastIndexOf('/'));
@@ -1007,6 +1083,7 @@ function taskPlan(t, spec) {
   if (!preset && spec.preset.startsWith('recipe:')) throw new Error(`config.toml has no [[task]] “${spec.preset.slice(7)}” any more`);
   if (!preset) throw new Error(`No task "${spec.preset}"`);
   if (preset.recipe) return recipePlan(t, spec, preset);
+  if (preset.subtitles) return subtitlesPlan(t, spec, preset);
   const codec = TASK_CODECS.find((c) => c.id === (spec.codec ?? preset.codecs[0].id));
   if (!codec || !preset.codecs.some((c) => c.id === codec.id)) throw new Error(`${preset.label} has no codec "${spec.codec}"`);
   const size = spec.size || 'original';
@@ -1056,6 +1133,17 @@ function outFolder(t, spec, dir) {
   }
   if (remote(out)) throw new Error(`${out} is on a server share: WTF never writes there`);
   return out;
+}
+
+/** Subtitles for `t` (as ai/transcribe.rs `subtitles_job`): `clip.srt` beside it. */
+function subtitlesPlan(t, spec, preset) {
+  const codec = preset.codecs.find((c) => c.id === (spec.codec ?? 'srt'));
+  if (!codec) throw new Error(`no subtitle format "${spec.codec}"`);
+  const { item, dir } = take(t);
+  if (item.kind === 'seq') throw new Error(`${item.name}: a sequence has no sound`);
+  if (!sounds(item)) throw new Error(`${item.name}: subtitles are for videos and sound files`);
+  const out = outFolder(t, spec, dir);
+  return { preset, codec, item, output: `${out}/${item.name.replace(/\.[^.]+$/, '')}.${codec.ext}`, frames: 1, unit: 'items', transcribe: [item] };
 }
 
 /** A recipe's output for `t` (as tasks/recipe.rs `plan`). */
@@ -1113,7 +1201,7 @@ function taskRun(targets, spec) {
   const errors = [];
   for (const t of expandTargets(targets, spec)) {
     try {
-      const { preset, codec, item, output, frames, sequence, replace } = taskPlan(t, spec);
+      const { preset, codec, item, output, frames, sequence, replace, unit, transcribe } = taskPlan(t, spec);
       let out = output;
       if (replace) {
         if (reserved().includes(output)) throw new Error(`${output}: already queued`);
@@ -1126,6 +1214,7 @@ function taskRun(targets, spec) {
       const job = {
         id: nextTask++, name: item.name, task: codec ? `${preset.label} · ${codec.label}${spec.burn ? ' + burn-in' : ''}` : preset.label, source: item.seq ? item.seq.patterns[0].full : item.path,
         output: out, dest: out.slice(0, out.lastIndexOf('/')), status: 'queued', frames, framesDone: 0, error: null, item, sequence,
+        ...(unit ? { unit, transcribe } : {}),
       };
       tasks.push(job);
       emitTask(job);
@@ -1151,7 +1240,8 @@ function pumpTasks() {
         job.status = 'done';
         running.delete(job.id);
         if (job.found) job.found.forEach((i) => indexed.set(i.path, i));
-        else landTask(job);
+        if (job.transcribe) job.transcribe.forEach((i) => transcripts.has(i.path) || transcripts.set(i.path, sampleTranscript(i)));
+        if (!job.found && job.output) landTask(job);
         emitTask(job);
         pumpTasks();
         return;

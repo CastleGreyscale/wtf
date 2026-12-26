@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { TriangleAlert, Volume2, VolumeX, X } from 'lucide-react';
 import * as api from '../api.js';
+import Transcript, { useTranscript } from './Transcript.jsx';
 import ItemIcon from './ItemIcon.jsx';
 import { thousands } from '../format.js';
 import { playable } from '../scrub.js';
@@ -164,7 +165,7 @@ function grouped(spaces) {
  * Left and Right on a still) call `onStep(-1 | 1)`.
  * Keyed by the item's path: each item opens at its default frame, fitted.
  */
-export default function Viewer({ item, meta, placeholder, neighbours, onStep, onClose, onColour, at = null }) {
+export default function Viewer({ item, meta, placeholder, neighbours, onStep, onClose, onColour, at = null, transcripts = false, onAiStarted }) {
   const stage = useRef(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [pos, setPos] = useState(null); // frame; null: the item's default
@@ -186,6 +187,8 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
   const frames = useRef(new Map()); // frame → Promise<{ url, release }>, oldest first
 
   const tl = timeline(item, session, meta, at);
+  const { tx, rename, offer, ask } = useTranscript(item, transcripts, onAiStarted);
+  const [txOpen, setTxOpen] = useState(true);
   const audioOnly = item.media === 'audio';
   const hasSound = audioOnly || !!meta?.video?.audio;
   const frame = tl ? clamp(pos ?? tl.start, tl.first, tl.last) : null;
@@ -518,6 +521,8 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
       else if (k === 'l' && canPlay) faster(1);
       else if (k === 'j' && canPlay) faster(-1);
       else if (k === 'm' && hasSound) setVol((v) => ({ ...v, muted: !v.muted }));
+      else if (k === 't' && tx) setTxOpen((o) => !o);
+      else if (k === 't' && offer && !offer.off) ask();
       else if (k === '1') zoomTo(1);
       else if (k === '0' || k === 'f') setZoom(null);
       else if (k === '+' || k === '=') zoomTo(t.s * 2);
@@ -530,7 +535,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose, onStep, step, moveTo, tl, live, audioOnly, hasSound, zoomTo, t.s]);
+  }, [onClose, onStep, step, moveTo, tl, live, audioOnly, hasSound, zoomTo, t.s, tx, offer, ask]);
 
   // Wheel zoom, around the pointer. Not React's onWheel: that's passive,
   // and the webview would scroll or zoom itself.
@@ -580,6 +585,7 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
 
   return (
     <div className="wtf-viewer" role="dialog" aria-label={`${item.name}, large`}>
+      <div className="wtf-viewer-main">
       <div
         className={`wtf-viewer-stage${zoom ? ' zoomed' : ''}`}
         ref={stage}
@@ -639,6 +645,15 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
           <X size={16} strokeWidth={1.8} aria-hidden="true" />
         </button>
       </div>
+      {tx && txOpen && (
+        <Transcript
+          transcript={tx}
+          now={tl && frame != null ? (frame - tl.first) / tl.fps : null}
+          onSeek={(s) => tl && moveTo(clamp(tl.first + Math.round(s * tl.fps), tl.first, tl.last), 1)}
+          onRename={rename}
+        />
+      )}
+      </div>
       {tl && <Scrub tl={tl} pos={frame} cached={cached} onPos={(f) => moveTo(f, f >= frame ? 1 : -1)} />}
       <div className="wtf-viewer-bar">
         <span className="wtf-viewer-name" title={item.path}>{item.name}</span>
@@ -693,6 +708,28 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
               ))}
             </select>
           </label>
+        )}
+        {offer && (
+          <button
+            type="button"
+            className="wtf-viewer-tag wtf-viewer-txbtn"
+            title={offer.title}
+            disabled={offer.off}
+            onClick={(e) => { ask(); setTxOpen(true); e.currentTarget.blur(); }}
+          >
+            {offer.label}
+          </button>
+        )}
+        {tx && (
+          <button
+            type="button"
+            className={`wtf-viewer-tag wtf-viewer-txbtn${txOpen ? ' on' : ''}`}
+            title={txOpen ? 'Hide the transcript (T)' : 'Show the transcript (T)'}
+            aria-pressed={txOpen}
+            onClick={(e) => { setTxOpen((o) => !o); e.currentTarget.blur(); }}
+          >
+            Transcript
+          </button>
         )}
         <span className="wtf-viewer-keys dim">{keys}</span>
       </div>

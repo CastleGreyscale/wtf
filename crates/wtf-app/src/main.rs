@@ -544,6 +544,15 @@ async fn ai_start(ai: State<'_, AiState>) -> Result<AiStatusDto, String> {
 /// How many results a search shows.
 const SEARCH_LIMIT: usize = 200;
 
+/// What the AI jobs work with.
+fn indexer(app: &App, ai: &AiState) -> Arc<wtf_core::ai::search::Indexer> {
+    Arc::new(wtf_core::ai::search::Indexer {
+        ai: ai.0.clone(),
+        thumbs: app.core.thumbnailer(),
+        scratch: paths::cache_dir().join("ai-sound"),
+    })
+}
+
 /// Queue Index for search on `targets` (folders are walked when it runs).
 #[tauri::command]
 fn ai_index(
@@ -552,10 +561,50 @@ fn ai_index(
     ai: State<'_, AiState>,
     queue: State<'_, Tasks>,
 ) -> Result<(), String> {
-    let ix = Arc::new(wtf_core::ai::search::Indexer { ai: ai.0.clone(), thumbs: app.core.thumbnailer() });
     let targets = targets.into_iter().map(Target::from).collect();
-    queue.0.add(wtf_core::ai::search::index_job(targets, ix, config_now()))?;
+    queue.0.add(wtf_core::ai::search::index_job(targets, indexer(&app, &ai), config_now()))?;
     Ok(())
+}
+
+/// Queue Transcribe on `targets`: the language worked out, speakers told
+/// apart when pyannote is there.
+#[tauri::command]
+fn ai_transcribe(
+    targets: Vec<TargetDto>,
+    app: State<'_, App>,
+    ai: State<'_, AiState>,
+    queue: State<'_, Tasks>,
+) -> Result<(), String> {
+    use wtf_core::ai::transcribe::{Opts, transcribe_job};
+    let targets = targets.into_iter().map(Target::from).collect();
+    queue.0.add(transcribe_job(targets, indexer(&app, &ai), config_now(), Opts::default()))?;
+    Ok(())
+}
+
+/// `target`'s transcript for the large view; null when it has none. Starts
+/// the backend if need be (cheap: no model is loaded to read one).
+#[tauri::command]
+async fn ai_transcript(
+    target: TargetDto,
+    ai: State<'_, AiState>,
+) -> Result<Option<wtf_core::ai::transcribe::Transcript>, String> {
+    let ai = ai.0.clone();
+    blocking(move || wtf_core::ai::transcribe::transcript(&ai, &config_now(), &Target::from(target))).await
+}
+
+/// Call one of `target`'s speakers `name` (empty: "Speaker N" again).
+#[tauri::command]
+async fn ai_speaker(
+    target: TargetDto,
+    label: String,
+    name: String,
+    ai: State<'_, AiState>,
+) -> Result<(), String> {
+    let ai = ai.0.clone();
+    blocking(move || {
+        wtf_core::ai::transcribe::name_speaker(&ai, &config_now(), &Target::from(target), &label, &name)
+    })
+    .await
 }
 
 /// Search the index (`q`, or items like `like`), and show what it found
@@ -634,6 +683,7 @@ fn task_presets() -> Vec<PresetDto> {
     tasks::ffmpeg::PRESETS
         .iter()
         .map(PresetDto::from)
+        .chain(std::iter::once(PresetDto::subtitles()))
         .chain(tasks::recipe::listed(&config).into_iter().map(PresetDto::from))
         .collect()
 }
@@ -647,7 +697,13 @@ async fn task_preview(
     spec: SpecDto,
     app: State<'_, App>,
     queue: State<'_, Tasks>,
+    ai: State<'_, AiState>,
 ) -> Result<Vec<TaskPreviewDto>, String> {
+    if spec.is_subtitles() {
+        let ix = indexer(&app, &ai);
+        let taken = queue.0.reserved();
+        return blocking(move || subtitle_jobs(targets, spec, ix, taken).map(|(rows, _)| rows)).await;
+    }
     let spec = spec.spec()?;
     let thumbs = app.core.thumbnailer();
     let mut taken = queue.0.reserved();
@@ -703,7 +759,21 @@ async fn task_run(
     spec: SpecDto,
     app: State<'_, App>,
     queue: State<'_, Tasks>,
+    ai: State<'_, AiState>,
 ) -> Result<(usize, Vec<String>, usize), String> {
+    if spec.is_subtitles() {
+        let ix = indexer(&app, &ai);
+        let taken = queue.0.reserved();
+        let (_, jobs) = blocking(move || subtitle_jobs(targets, spec, ix, taken)).await?;
+        let (mut queued, mut errors) = (0, Vec::new());
+        for job in jobs {
+            match job.and_then(|j| queue.0.add(j)) {
+                Ok(_) => queued += 1,
+                Err(e) => errors.push(e),
+            }
+        }
+        return Ok((queued, errors, 0));
+    }
     let spec = spec.spec()?;
     let thumbs = app.core.thumbnailer();
     // Planning reads headers (over the network): off the IPC thread.
@@ -733,6 +803,53 @@ async fn task_run(
         }
     }
     Ok((queued, errors, skipped))
+}
+
+/// A subtitle job per item, and the dialog's row for it.
+type Planned = (Vec<TaskPreviewDto>, Vec<Result<tasks::Job, String>>);
+
+/// The subtitle jobs for `targets` (folders: their videos and sound
+/// files), with the dialog's rows: each one's file, or why it can't.
+fn subtitle_jobs(
+    targets: Vec<TargetDto>,
+    spec: SpecDto,
+    ix: Arc<wtf_core::ai::search::Indexer>,
+    mut taken: Vec<PathBuf>,
+) -> Result<Planned, String> {
+    use wtf_core::ai::transcribe::subtitles_job;
+    let config = config_now();
+    let opts = spec.transcribe_opts();
+    let format = spec.codec().unwrap_or("srt").to_owned();
+    let place = spec.spec()?.place;
+    let targets = tasks::ffmpeg::sound_in(
+        targets.into_iter().map(Target::from).collect(),
+        tasks::ffmpeg::MOST,
+        &config,
+    )?;
+    let (mut rows, mut jobs) = (Vec::new(), Vec::new());
+    for t in targets {
+        let name = t.display_name();
+        let row = |output: Option<String>, error: Option<String>| TaskPreviewDto {
+            name: name.clone(),
+            output,
+            error,
+            skip: false,
+            replaces: false,
+        };
+        match subtitles_job(&t, &format, &place, opts.clone(), ix.clone(), config.clone()) {
+            Ok(job) => {
+                let out = tasks::unique(&job.output, &taken);
+                taken.push(out.clone());
+                rows.push(row(Some(path_str(&out)), None));
+                jobs.push(Ok(job));
+            }
+            Err(e) => {
+                rows.push(row(None, Some(e.clone())));
+                jobs.push(Err(e));
+            }
+        }
+    }
+    Ok((rows, jobs))
 }
 
 #[tauri::command]
@@ -873,6 +990,9 @@ fn main() {
             ai_status,
             ai_index,
             ai_search,
+            ai_transcribe,
+            ai_transcript,
+            ai_speaker,
             ai_start
         ])
         .build(tauri::generate_context!())

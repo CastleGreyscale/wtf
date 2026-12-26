@@ -158,6 +158,29 @@ Footage → Files to leave room for wider scope).
     item scores its best frame), `embed.py` (SigLIP 2 in fp16 on CUDA;
     a query averages the words and "This is a photo of {}."). Run the
     real thing with `cargo test -p wtf-core -- --ignored real_search`.
+    `ai::transcribe`: Transcribe is a `Run::Work` job like indexing
+    (`ffmpeg::sound_in`: videos and sound, no sequences); per item, ffmpeg
+    makes a 16 kHz mono s16 WAV in `<cache>/ai-sound` (`Indexer.scratch`;
+    killed on cancel; a video whose meta has no audio is skipped as
+    silent), POSTed raw to `/transcribe` (`Ai::post_wav`, 4 h timeout) and
+    deleted. Subtitles is a preset (`PresetDto::subtitles`, id
+    `subtitles`, codecs srt/vtt/txt, `SpecDto.language`/`speakers`) whose
+    jobs are `Run::Work` with `Output::File`: the work transcribes if
+    `/transcripts/check` says so, POSTs `/transcript/render` and writes to
+    `Progress::part()`, so unique names, `.wtfpart` and never-on-a-share
+    hold as for ffmpeg jobs. `task_preview`/`task_run` branch on
+    `spec.is_subtitles()`. The app's `ai_transcript` (starts the backend)
+    and `ai_speaker`; UI `Transcript.jsx` (`useTranscript(item, mode)`:
+    'auto' when the backend is ready, 'ask' when off, so pressing Space
+    on a video never starts Python by itself). Backend: `transcribe.py`
+    (Whisper large-v3-turbo through the transformers pipeline with word
+    times; pyannote community-1 `exclusive_speaker_diarization`; words to
+    lines: speaker change, 1 s pause, 84 chars, 7 s, sentence end;
+    srt/vtt/txt rendering), tables `transcripts`/`lines`/`speakers`
+    (names survive a re-transcribe). pyannote.audio 4 needs numpy 2
+    (FUK/DAMMIT stay on 1.x; only the uv cache is shared) and phones home
+    unless `PYANNOTE_METRICS_ENABLED=false`, set in `wtf_ai/__init__.py`.
+    Real run: `cargo test -p wtf-core -- --ignored real_transcribe`.
   - `service` (M5): the thumbd client (ureq, plain HTTP, no connection
     reuse: tiny_http doesn't set TCP_NODELAY, and a reused connection
     waited 40 ms per answer). `Fetch::{Got, Failed, Here}`: `Failed` is

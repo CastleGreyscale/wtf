@@ -7,6 +7,12 @@
     POST /search        items matching words, best first, with the time matched
     POST /similar       items looking like one already indexed
     GET  /index/stats   how much is indexed
+    POST /transcripts/check  which of these still need transcribing
+    POST /transcribe    a WAV (the body; path, key, kind, language, speakers
+                        in the query): transcribed and stored
+    GET  /transcript    an item's lines and speakers
+    POST /transcript/render  an item's transcript as SRT, WebVTT or text
+    POST /speakers      name one of an item's speakers
 
 Paths are WTF's canonical paths (a server path where it knows one), so the
 index means the same on every machine that shares it. Every answer is JSON. It
@@ -22,7 +28,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from wtf_ai import API, __version__
@@ -30,6 +37,11 @@ from wtf_ai import embed as siglip
 from wtf_ai.index import Index
 from wtf_ai.models import MODELS
 from wtf_ai.search import Searcher
+from wtf_ai.transcribe import Line, Transcriber, names, read_wav, render
+
+WHISPER = "whisper-large-v3-turbo"
+# A two-hour interview as 16 kHz 16-bit mono is 230 MB.
+MOST_WAV = 1 << 30
 
 
 class Item(BaseModel):
@@ -67,6 +79,26 @@ class Search(BaseModel):
     limit: int = Field(100, ge=1, le=2000)
 
 
+class TranscriptCheck(BaseModel):
+    items: list[Item]
+    # Asked for: a transcript in another language, or without speakers, is
+    # made again.
+    language: str | None = None
+    speakers: bool = True
+
+
+class Render(BaseModel):
+    path: str
+    format: str = Field(pattern="^(srt|vtt|txt)$")
+    speakers: bool = True
+
+
+class Speaker(BaseModel):
+    path: str
+    label: str
+    name: str
+
+
 class Similar(BaseModel):
     path: str
     under: list[str] = []
@@ -83,10 +115,15 @@ def _gpu() -> dict | None:
     return gpu_info()
 
 
-def create_app(index_dir: Path, embedder: siglip.Embedder | None = None) -> FastAPI:
+def create_app(
+    index_dir: Path,
+    embedder: siglip.Embedder | None = None,
+    transcriber: Transcriber | None = None,
+) -> FastAPI:
     app = FastAPI(title="wtf-ai", version=__version__)
     index = Index(index_dir)
     images = embedder or siglip.Embedder()
+    speech = transcriber or Transcriber()
     searcher = Searcher(index, siglip.MODEL, siglip.DIMS)
     app.state.index = index
 
@@ -100,7 +137,7 @@ def create_app(index_dir: Path, embedder: siglip.Embedder | None = None) -> Fast
             "gpu": gpu["name"] if gpu else None,
             "index_dir": str(index_dir),
             "models": [m.status() for m in MODELS],
-            "loaded": [siglip.MODEL] if images.loaded() else [],
+            "loaded": ([siglip.MODEL] if images.loaded() else []) + speech.loaded(),
         }
 
     @app.post("/items/check")
@@ -141,6 +178,66 @@ def create_app(index_dir: Path, embedder: siglip.Embedder | None = None) -> Fast
     @app.get("/index/stats")
     def stats() -> dict:
         return index.stats()
+
+    @app.post("/transcripts/check")
+    def transcripts_check(body: TranscriptCheck) -> dict:
+        can = speech.can_label()
+        todo = index.transcript_todo(
+            [(i.path, i.key) for i in body.items], body.language, body.speakers and can
+        )
+        return {"todo": todo, "can_label": can}
+
+    @app.post("/transcribe")
+    async def transcribe(
+        request: Request,
+        path: str = Query(min_length=1),
+        key: str = Query(min_length=1),
+        kind: str = "video",
+        language: str | None = None,
+        speakers: bool = True,
+    ) -> dict:
+        data = await request.body()
+        if len(data) > MOST_WAV:
+            raise HTTPException(413, "over 1 GB of sound: about four and a half hours")
+        try:
+            audio = read_wav(data)
+        except ValueError as e:
+            raise HTTPException(422, f"{path}: {e}") from e
+        out = await run_in_threadpool(speech.run, audio, language or None, speakers)
+        index.put_transcript(path, kind, key, WHISPER, out["language"], out["diarized"],
+                             out["lines"])
+        talkers = {ln.speaker for ln in out["lines"] if ln.speaker is not None}
+        return {"path": path, "language": out["language"], "diarized": out["diarized"],
+                "lines": len(out["lines"]), "speakers": len(talkers)}
+
+    def lines_of(path: str) -> tuple[dict, list[Line], dict[str, str]]:
+        t = index.transcript(path)
+        if t is None:
+            raise HTTPException(404, f"{path} has no transcript yet")
+        lines = [Line(start, end, text, speaker) for start, end, text, speaker in t["lines"]]
+        return t, lines, names(lines, t["given"])
+
+    @app.get("/transcript")
+    def transcript(path: str) -> dict:
+        t, lines, who = lines_of(path)
+        return {
+            "language": t["language"],
+            "diarized": t["diarized"],
+            "lines": [ln.to_dict() for ln in lines],
+            "speakers": [{"label": k, "name": v} for k, v in who.items()],
+        }
+
+    @app.post("/transcript/render")
+    def transcript_render(body: Render) -> dict:
+        t, lines, who = lines_of(body.path)
+        marked = who if body.speakers and t["diarized"] else None
+        return {"text": render(lines, body.format, marked)}
+
+    @app.post("/speakers")
+    def speakers(body: Speaker) -> dict:
+        if not index.name_speaker(body.path, body.label, body.name):
+            raise HTTPException(404, f"{body.path} isn't indexed")
+        return {"ok": True}
 
     return app
 
