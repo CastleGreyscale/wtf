@@ -15,6 +15,12 @@ dependencies = [
     # Vectors. <2 matches FUK and DAMMIT (DiffSynth is still built against 1.x),
     # so one uv cache serves the three.
     "numpy>=1.26.0,<2.0.0",
+    # SigLIP 2, Whisper and bge-m3 through transformers: the same range as FUK
+    # and DAMMIT (5.12.1 locked in all three). Imported only once a model is
+    # needed, so /health and the doctor work without torch.
+    "transformers>=5.10,<5.13",
+    # The frames WTF sends are JPEGs.
+    "pillow>=10.0",
     # Shared CUSS plumbing: paths, cuss.toml, doctor, CLI output. Pinned at the
     # same commit FUK and DAMMIT vendor; bump them together.
     "cuss",

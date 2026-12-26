@@ -156,6 +156,11 @@ enum Command {
         dir: PathBuf,
         storage: Storage,
     },
+    /// A listing of given items (search results): no folder, no watch.
+    OpenList {
+        req: RequestId,
+        items: Vec<Item>,
+    },
     /// From `close`: stop watching and exit.
     Stop,
 }
@@ -250,6 +255,40 @@ impl Core {
                                     list_dir(req, dir, storage, &cancel, &listed, &tx)
                                 });
                             }
+                            Command::OpenList { req, items } => {
+                                if let Some(old) = current.take() {
+                                    old.store(true, Ordering::Relaxed);
+                                }
+                                drop(watching.take());
+                                let started = Instant::now();
+                                let mut stats = ListingStats {
+                                    entries: items.len(),
+                                    items: items.len(),
+                                    ..Default::default()
+                                };
+                                for i in &items {
+                                    match &i.kind {
+                                        crate::item::ItemKind::Dir => stats.dirs += 1,
+                                        crate::item::ItemKind::File => stats.files += 1,
+                                        crate::item::ItemKind::Sequence(s) => {
+                                            stats.sequences += 1;
+                                            stats.frames += s.count;
+                                        }
+                                    }
+                                }
+                                let _ = ev_tx.send(Event::Batch {
+                                    req,
+                                    start: 0,
+                                    added: items,
+                                    updated: Vec::new(),
+                                });
+                                let _ = ev_tx.send(Event::ListingDone {
+                                    req,
+                                    stats,
+                                    elapsed: started.elapsed(),
+                                    errors: 0,
+                                });
+                            }
                             Command::Stop => break,
                         }
                     }
@@ -280,6 +319,18 @@ impl Core {
         self.pool.reset(req, storage.is_remote(), &dir);
         // The engine thread only stops when Core is dropped.
         let _ = self.commands.send(Command::OpenDir { req, dir, storage: storage.clone() });
+        Opened { req, storage }
+    }
+
+    /// Show `items` as a listing of their own (search results, in their
+    /// order), superseding whatever was listed: thumbnails and inspection
+    /// work as for a folder's, but nothing is watched. `near` is a folder
+    /// they're in, for the share limits (one on a share, if any is).
+    pub fn open_list(&self, items: Vec<Item>, near: &Path) -> Opened {
+        let req = self.next_req.fetch_add(1, Ordering::Relaxed);
+        let storage = storage::classify(near);
+        self.pool.reset(req, storage.is_remote(), near);
+        let _ = self.commands.send(Command::OpenList { req, items });
         Opened { req, storage }
     }
 

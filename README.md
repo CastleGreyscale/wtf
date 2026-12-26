@@ -294,6 +294,30 @@ Speaker labels need a free Hugging Face account: accept the conditions on
 then log in once with `uv run hf auth login`. Without that, transcripts have no
 speaker labels.
 
+#### Searching pictures
+
+Right-click pictures, videos, sequences or folders → **Tasks → Index for
+search**. The job runs in the footer's task list, walks the folders (up to
+50,000 items) and looks at each item's frames. A still gets one frame. A video
+gets one frame every 4 seconds, up to 12. A sequence gets one every 96 frames,
+also up to 12. The frames are the ones the grid shows, from thumbd for a share
+it serves. Running it again only looks at what's new or changed, so indexing a
+share overnight is one click, and stopping part way loses nothing.
+
+Then type in the search field (Ctrl+F), say "night exterior wet street". The
+results come in a grid of their own, best first. Each cell names its folder and,
+for a video or sequence, where it matched. Double-click a cell to open it large
+at that point. **All** searches everything indexed; click it to search **In**
+the open folder and below. Right-click a picture → **Find similar** finds what
+looks like it. In results, **Show in folder** goes to an item's folder to work
+on it; nothing can be renamed, moved or deleted in the results themselves.
+
+The index lives in WTF's data folder (`index/`, or `[ai] index_dir`). An item
+on a share is filed under its name on the server (`//host/export/path`, from
+the mount or `[server.thumb_map]`), so another machine that mounts the share
+elsewhere finds the same items. That keeps the index ready to be shared from a
+bigger server later.
+
 The backend's own tests: `cd ai && uv run --extra dev pytest` (and
 `uv run --extra dev ruff check wtf_ai tests`).
 

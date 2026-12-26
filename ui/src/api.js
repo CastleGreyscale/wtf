@@ -224,6 +224,22 @@ export async function onTask(handler) {
 export const aiStatus = () => call('ai_status');
 /** Start it if it's ours to start: resolves to its status once it answers. */
 export const aiStart = () => call('ai_start');
+/** Queue Index for search on `items` (folders: what's in them). */
+export const aiIndex = (items) => call('ai_index', { targets: items.map(targetOf) });
+
+/**
+ * Search the index, by words (`q`) or like an item (`like`), within a folder
+ * (`within`) or everywhere: resolves to { req, name, within, storage, hits:
+ * [{ slot, score, t }], missing }, its items streaming to `onEvent` as a
+ * folder's do.
+ */
+export async function aiSearch({ q = null, like = null, within = null }, onEvent) {
+  const search = { q, like: like ? targetOf(like) : null, within };
+  if (mock) return (await mock).aiSearch(search, onEvent);
+  const channel = new Channel();
+  channel.onmessage = onEvent;
+  return invoke('ai_search', { search, onEvent: channel });
+}
 
 export const pullJobs = () => call('pull_jobs');
 /** action: 'pause' | 'resume' | 'cancel' (with id), or 'clear' (finished ones). */

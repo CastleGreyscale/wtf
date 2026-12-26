@@ -11,6 +11,9 @@
 //!   goes to `ai.log` in the cache folder; a failed start says the last of it.
 //! - **One API version.** A backend whose `api` differs is refused, by name.
 
+pub mod names;
+pub mod search;
+
 use std::io::{Read, Seek, SeekFrom};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -19,6 +22,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::config::AiConfig;
 
@@ -30,6 +34,8 @@ const START_WAIT: Duration = Duration::from_secs(90);
 /// It's on this machine or the LAN: an answer comes at once or not at all.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Embedding a batch of frames, or the first search loading the model.
+const WORK_TIMEOUT: Duration = Duration::from_secs(300);
 /// How much of `ai.log` a failed start shows.
 const LOG_TAIL: u64 = 1200;
 
@@ -69,6 +75,8 @@ pub struct Ai {
     /// The backend started here, if any.
     child: Mutex<Option<Child>>,
     agent: ureq::Agent,
+    /// For the work itself, which can take a while.
+    work: ureq::Agent,
 }
 
 impl Ai {
@@ -80,7 +88,50 @@ impl Ai {
             .http_status_as_error(false)
             .build()
             .new_agent();
-        Ai { log, child: Mutex::new(None), agent }
+        let work = ureq::Agent::config_builder()
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_global(Some(WORK_TIMEOUT))
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        Ai { log, child: Mutex::new(None), agent, work }
+    }
+
+    /// POST `body` to `route`; its answer, or what went wrong (the
+    /// backend's own `detail` for one it refused).
+    pub fn post<T: DeserializeOwned>(
+        &self,
+        config: &AiConfig,
+        route: &str,
+        body: &serde_json::Value,
+    ) -> Result<T, String> {
+        let base = base(config)?;
+        let mut resp = self
+            .work
+            .post(format!("{base}{route}"))
+            .header("content-type", "application/json")
+            .send(body.to_string())
+            .map_err(|e| unreachable(base, &e))?;
+        let status = resp.status();
+        let text = resp
+            .body_mut()
+            .with_config()
+            .limit(64 << 20)
+            .read_to_string()
+            .map_err(|e| format!("{base}: {e}"))?;
+        if !status.is_success() {
+            #[derive(Deserialize)]
+            struct Detail {
+                detail: serde_json::Value,
+            }
+            let why = match serde_json::from_str::<Detail>(&text) {
+                Ok(Detail { detail: serde_json::Value::String(s) }) => s,
+                Ok(Detail { detail }) => detail.to_string(),
+                Err(_) => text.trim().chars().take(300).collect(),
+            };
+            return Err(format!("The AI backend: {why}"));
+        }
+        serde_json::from_str(&text).map_err(|e| format!("{base}{route}: {e}"))
     }
 
     /// Its `/health`, or why not.

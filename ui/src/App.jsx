@@ -21,6 +21,12 @@ import Viewer from './components/Viewer.jsx';
 
 const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
 const READ_ONLY = 'A server share: WTF only reads here';
+const RESULTS_RO = "Search results: right-click → Show in folder to change it there";
+/** Two places in the history are the same: folders by path, searches by what they ask. */
+const same = (a, b) => (typeof a === 'string' || typeof b === 'string' ? a === b : JSON.stringify(a) === JSON.stringify(b));
+/** What find similar and indexing look at: pictures, videos, sequences. */
+const forSearch = (item) => item.kind === 'seq' || item.media === 'video' || item.media === 'image';
+const NO_AI = "The AI backend isn't set up: see the footer's AI button";
 // How long an operation's "select what it made" waits for the listing that
 // shows it, before giving up (a folder whose watch is slow, say).
 const SELECT_WAIT_MS = 4000;
@@ -120,9 +126,11 @@ export default function App() {
   const columns = useRef(1);
   const pathRef = useRef(null);
   const contentRef = useRef(null);
-  const slots = useView(items, version, showHidden);
+  const ranked = !!cwd?.results;
+  const slots = useView(items, version, showHidden, ranked);
   const selected = sel.focus;
-  const readOnly = !!cwd?.storage?.remote;
+  const readOnly = !!cwd?.storage?.remote || ranked;
+  const searchRef = useRef(null);
 
   // ── Project and pulls ───────────────────────────────────────────────
   // Browsing inside a project makes it current; it stays so while browsing
@@ -180,7 +188,7 @@ export default function App() {
   }, [reveal, slots]);
 
   const go = useCallback(async (path, how = 'push') => {
-    const from = cwd?.dir;
+    const from = cwd?.source;
     setSel(EMPTY);
     setRenaming(null);
     setViewing(false);
@@ -188,7 +196,11 @@ export default function App() {
     pendingSelect.current = null;
     try {
       const opened = await open(path);
-      if (from && opened.dir !== from) {
+      if (opened.results) ai.check();
+      if (opened.results?.missing) {
+        toast(`${plural(opened.results.missing, 'item')} found are gone since they were indexed`, 5000);
+      }
+      if (from && !same(opened.source, from)) {
         setHistory((h) => {
           if (how === 'push') return { back: [...h.back, from], forward: [] };
           if (how === 'back') return { back: h.back.slice(0, -1), forward: [...h.forward, from] };
@@ -200,7 +212,7 @@ export default function App() {
     } catch (e) {
       toast(String(e));
     }
-  }, [cwd, open, toast]);
+  }, [cwd, open, toast, ai.check]);
 
   useEffect(() => {
     api.places().then(setPlaces);
@@ -222,9 +234,34 @@ export default function App() {
     const item = items.current[slot];
     if (!item) return;
     if (item.kind === 'dir') go(item.path);
+    // A result opens large, where it matched.
+    else if (ranked && item.thumb) {
+      setSel(single(slot));
+      setViewing(true);
+    }
     // A configured default for the type, else the desktop's (see open_item).
     else api.openItem(item).then((msg) => msg && toast(msg), (e) => toast(String(e), 7000));
-  }, [items, go, toast]);
+  }, [items, go, toast, ranked]);
+
+  // ── Search ──────────────────────────────────────────────────────────
+  const search = (q, within) => go({ search: { q, within } });
+  const findSimilar = (item) => go({ search: { like: item, within: null } });
+  /** A result in its own folder, selected there. */
+  const showInFolder = async (item) => {
+    const dir = item.seq?.dir ?? item.path.replace(/[\\/][^\\/]*$/, '');
+    await go(dir);
+    pendingSelect.current = { names: new Set([item.name]), at: Date.now() };
+    relist();
+  };
+  const indexItems = async (picked) => {
+    try {
+      await api.aiIndex(picked);
+      const what = picked.length === 1 ? picked[0].name : plural(picked.length, 'item');
+      toast(`Indexing ${what} for search: see the footer's tasks`, 3000);
+    } catch (e) {
+      toast(String(e), 7000);
+    }
+  };
 
   const copy = useCallback((text, label = text) => {
     copyText(text).then(() => toast(`Copied ${label}`, 2000), () => toast("Couldn't copy to the clipboard"));
@@ -263,7 +300,7 @@ export default function App() {
   };
 
   const refuseReadOnly = () => {
-    if (readOnly) toast(READ_ONLY);
+    if (readOnly) toast(ranked ? RESULTS_RO : READ_ONLY);
     return readOnly;
   };
 
@@ -347,7 +384,20 @@ export default function App() {
       ...(pickedItems().some((i) => takes(p, i)) ? {} : { disabled: true, title: p.recipe ? `Takes ${p.recipe.types.join(', ')}` : NO_TASK }),
     });
     const mine = presets.filter((p) => p.recipe);
-    return [...presets.filter((p) => !p.recipe).map(entry), ...(mine.length ? ['-', ...mine.map(entry)] : [])];
+    const picked = pickedItems();
+    const indexOff = ai.status?.state === 'none' ? NO_AI
+      : picked.some((i) => forSearch(i) || i.kind === 'dir') ? null : 'Indexing takes pictures, videos, sequences and folders';
+    const index = {
+      label: 'Index for search',
+      onClick: () => indexItems(picked.filter((i) => forSearch(i) || i.kind === 'dir')),
+      ...(indexOff ? { disabled: true, title: indexOff } : {}),
+    };
+    return [
+      ...presets.filter((p) => !p.recipe).map(entry),
+      ...(mine.length ? ['-', ...mine.map(entry)] : []),
+      '-',
+      index,
+    ];
   };
 
   /** The task dialog for the selection, on `preset` (else the last one run). */
@@ -507,7 +557,7 @@ export default function App() {
     const undoEntry = {
       label: menu.undo ?? 'Undo', keys: 'Ctrl+Z', disabled: !menu.undo, onClick: undo,
     };
-    const ro = readOnly ? { disabled: true, title: READ_ONLY } : {};
+    const ro = readOnly ? { disabled: true, title: ranked ? RESULTS_RO : READ_ONLY } : {};
     if (menu.slot == null) {
       return [
         { label: clip ? `Paste ${plural(clip.items.length, 'item')}` : 'Paste', keys: 'Ctrl+V', disabled: !clip, onClick: () => paste(), ...ro },
@@ -515,7 +565,7 @@ export default function App() {
         '-',
         { label: 'Select all', keys: 'Ctrl+A', onClick: () => setSel((s) => all(slots, s)) },
         { label: 'Refresh', keys: 'F5', onClick: refresh },
-        { label: 'Copy folder path', onClick: () => copy(cwd.dir) },
+        ...(cwd?.dir ? [{ label: 'Copy folder path', onClick: () => copy(cwd.dir) }] : []),
         ...(!readOnly && project?.root !== cwd.dir
           ? ['-', { label: 'Set this folder as project', onClick: () => pickProject(cwd.dir) }]
           : []),
@@ -556,6 +606,7 @@ export default function App() {
       ...(!many && item?.thumb
         ? [{ label: 'View large', keys: 'Space', onClick: () => { setSel(single(menu.slot)); setViewing(true); } }]
         : []),
+      ...(ranked && !many ? [{ label: 'Show in folder', onClick: () => showInFolder(item) }] : []),
       ...configured.map((a) => ({ label: `Open in ${a.name}`, keys: a.default ? 'default' : undefined, onClick: launch(a) })),
       ...(desktop.length
         ? [{ label: 'Open with', submenu: desktop.map((a) => ({ label: a.name, onClick: launch(a) })) }]
@@ -575,9 +626,15 @@ export default function App() {
       {
         label: 'Tasks',
         keys: 'Ctrl+T',
-        ...(pickedItems().some(forAnyTask)
+        ...(pickedItems().some((i) => forAnyTask(i) || forSearch(i))
           ? { submenu: taskEntries() }
           : { disabled: true, title: NO_TASK }),
+      },
+      {
+        label: 'Find similar',
+        onClick: () => findSimilar(item),
+        ...(many || !forSearch(item) ? { disabled: true, title: 'Finds what looks like one picture, video or sequence' }
+          : ai.status?.state === 'none' ? { disabled: true, title: NO_AI } : {}),
       },
       '-',
       ...pullEntries,
@@ -602,6 +659,9 @@ export default function App() {
       else if (ctrl && key === 'l') {
         pathRef.current?.focus();
         pathRef.current?.select();
+      } else if (ctrl && key === 'f') {
+        searchRef.current?.focus();
+        searchRef.current?.select();
       } else if (ctrl && key === 'h') setShowHidden((s) => !s);
       else if (ctrl && key === '1') setView('grid');
       else if (ctrl && key === '2') setView('list');
@@ -669,6 +729,7 @@ export default function App() {
     renaming,
     dropOver: dragView?.over,
     pulled: inProject.size ? inProject : null,
+    hits: cwd?.results?.hits ?? null,
     onRename: commitRename,
     onRenameCancel: () => {
       setRenaming(null);
@@ -748,6 +809,8 @@ export default function App() {
         onView={setView}
         project={project}
         onProject={() => project && go(project.root)}
+        onSearch={search}
+        searchRef={searchRef}
       />
       <div className="wtf-body">
         <Sidebar places={places} cwd={cwd} onNavigate={go} dropOver={dragView?.over} />
@@ -794,6 +857,7 @@ export default function App() {
             meta={meta?.path === selectedItem.path ? meta : null}
             placeholder={[preview, thumb].find((p) => p?.state === 'ok')?.url ?? null}
             neighbours={neighbours}
+            at={cwd?.results?.hits.get(selected)?.t ?? null}
             onStep={stepItem}
             onClose={closeViewer}
             onColour={refresh}

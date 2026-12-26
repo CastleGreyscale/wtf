@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# The frames sent to the AI backend.
+base64 = "0.23.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "tga"] }
 natord = "1.0"
 regex = "1.13"

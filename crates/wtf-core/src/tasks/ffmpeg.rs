@@ -661,6 +661,7 @@ pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config)
             out_opts.extend(["-frames:v", "1", "-update", "1", "-f", "image2"].map(String::from));
         }
         (Output::Frames { .. }, _) => out_opts.extend(["-f".into(), "image2".into()]),
+        (Output::None, _) => {}
     }
     let sound = codec.kind == Kind::Movie && src.audio && !codec.audio.is_empty();
     let frames_out = matches!(kind, Output::Frames { .. });
@@ -864,10 +865,25 @@ pub fn targets_for(targets: Vec<Target>, id: &str, config: &Config) -> Result<Ve
     match recipe::find(config, id) {
         Some(r) => {
             let r = r?;
-            expand_with(targets, &made, &|t| recipe::takes(r, t))
+            expand_with(targets, &made, &|t| recipe::takes(r, t), MOST)
         }
-        None => expand_with(targets, &made, &takes(preset(id))),
+        None => expand_with(targets, &made, &takes(preset(id)), MOST),
     }
+}
+
+/// The pictures, videos and image sequences in `targets` (folders walked as
+/// `targets_for` does), at most `most` of them: what indexing for search
+/// looks at.
+pub fn media_in(targets: Vec<Target>, most: usize, config: &Config) -> Result<Vec<Target>, String> {
+    let made = |name: &str| made_here(name, config);
+    let keep = |t: &Target| match t {
+        Target::Sequence { .. } => true,
+        Target::Path(p) => matches!(
+            media_class(&p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()),
+            MediaClass::Video | MediaClass::Image
+        ),
+    };
+    expand_with(targets, &made, &keep, most)
 }
 
 /// What `preset` takes from a folder: sequences and videos, and pictures
@@ -890,17 +906,18 @@ fn expand_with(
     targets: Vec<Target>,
     skip: &dyn Fn(&str) -> bool,
     keep: &dyn Fn(&Target) -> bool,
+    most: usize,
 ) -> Result<Vec<Target>, String> {
     let mut out = Vec::new();
     for t in targets {
         match &t {
             Target::Path(p) if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) => {
-                walk(p, skip, keep, &mut out)?
+                walk(p, skip, keep, most, &mut out)?
             }
             _ => out.push(t),
         }
-        if out.len() > MOST {
-            return Err(format!("More than {MOST} items: pick fewer folders, or ones further down"));
+        if out.len() > most {
+            return Err(format!("More than {most} items: pick fewer folders, or ones further down"));
         }
     }
     Ok(out)
@@ -910,6 +927,7 @@ fn walk(
     dir: &Path,
     skip: &dyn Fn(&str) -> bool,
     keep: &dyn Fn(&Target) -> bool,
+    most: usize,
     out: &mut Vec<Target>,
 ) -> Result<(), String> {
     use crate::group::{EntryFlags, Grouper};
@@ -939,7 +957,7 @@ fn walk(
         }
         let t = match item.kind {
             ItemKind::Dir if !skip(&item.name) => {
-                walk(&item.path, skip, keep, out)?;
+                walk(&item.path, skip, keep, most, out)?;
                 continue;
             }
             ItemKind::Dir => continue,
@@ -951,8 +969,8 @@ fn walk(
         if keep(&t) {
             out.push(t);
         }
-        if out.len() > MOST {
-            return Err(format!("More than {MOST} items: pick fewer folders, or ones further down"));
+        if out.len() > most {
+            return Err(format!("More than {most} items: pick fewer folders, or ones further down"));
         }
     }
     Ok(())

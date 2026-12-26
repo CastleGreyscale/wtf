@@ -1,0 +1,398 @@
+//! Search by picture: indexing items' frames, and asking.
+//!
+//! - **Index for search** is a task (`Run::Work`): its folders are walked
+//!   for pictures, videos and image sequences (`ffmpeg::media_in`); each
+//!   one's key (size and mtime; a sequence's range too) is asked about in
+//!   batches, and only the new or changed ones are looked at again. Their
+//!   frames are made as the grid shows them (thumbd's, when it serves
+//!   them), at preview size, and sent to the backend, which embeds them.
+//! - **Frames.** A still: one. A video: one per `EVERY` seconds, up to
+//!   `MOST_FRAMES`, spread over it. A sequence: one per `EVERY_FRAMES`
+//!   frames, the same way. Each is stored with where it is: seconds into a
+//!   video, a sequence's frame number; a hit says which, so the large view
+//!   opens there.
+//! - **Results** come back as canonical paths (`names`), turned into local
+//!   ones here.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use base64::Engine;
+use serde::Deserialize;
+use serde_json::json;
+
+use super::Ai;
+use super::names::Names;
+use crate::config::Config;
+use crate::item::{MediaClass, media_class};
+use crate::meta::{self, Format};
+use crate::ops::Target;
+use crate::tasks::{Job, Output, Progress, Run, Work, ffmpeg};
+use crate::thumbs::{ThumbSize, Thumbnailer};
+
+/// The most a run of Index for search takes: a big share, overnight.
+pub const MOST_ITEMS: usize = 50_000;
+/// Frames per item, at most.
+pub const MOST_FRAMES: usize = 12;
+/// A video gets a frame per this many seconds; a sequence per this many frames.
+const EVERY: f64 = 4.0;
+const EVERY_FRAMES: usize = 96;
+/// Items asked about at once.
+const CHECK_BATCH: usize = 256;
+
+/// What a search found: the item here, and where in it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Hit {
+    pub path: String,
+    /// "image" | "video" | "sequence"
+    pub kind: String,
+    pub score: f64,
+    /// Seconds into a video, a sequence's frame number; None for a still.
+    pub t: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct Hits {
+    hits: Vec<Hit>,
+}
+
+/// What an index job needs: the backend, and the thumbnailer whose frames
+/// it sends.
+pub struct Indexer {
+    pub ai: Arc<Ai>,
+    pub thumbs: Arc<Thumbnailer>,
+}
+
+/// The Index for search job for `targets` (folders are walked when it
+/// runs), with the config as it was when queued.
+pub fn index_job(targets: Vec<Target>, ix: Arc<Indexer>, config: Config) -> Job {
+    let name = match targets.as_slice() {
+        [one] => one.display_name(),
+        many => format!("{} items", many.len()),
+    };
+    let source = targets.first().map(|t| t.colour_key().to_string_lossy().into_owned()).unwrap_or_default();
+    Job {
+        name,
+        task: "Index for search".into(),
+        source,
+        output: PathBuf::new(),
+        kind: Output::None,
+        frames: 0,
+        run: Run::Work(Work::new("items", move |p| index(&targets, &ix, &config, p))),
+        replace: false,
+    }
+}
+
+fn index(targets: &[Target], ix: &Indexer, config: &Config, p: &Progress) -> Result<(), String> {
+    let ai = &config.ai;
+    ix.ai.ensure(ai)?;
+    let names = Names::here(&config.server);
+    let items = ffmpeg::media_in(targets.to_vec(), MOST_ITEMS, config)?;
+    p.total(items.len() as u64);
+    let (mut done, mut failed) = (0u64, Vec::<String>::new());
+    for batch in items.chunks(CHECK_BATCH) {
+        if p.cancelled() {
+            return Ok(());
+        }
+        let keyed: Vec<(&Target, String, String)> = batch
+            .iter()
+            .filter_map(|t| match key(t) {
+                Ok(k) => Some((t, names.canonical(&t.colour_key()), k)),
+                Err(e) => {
+                    failed.push(e);
+                    None
+                }
+            })
+            .collect();
+        let check = json!({ "items": keyed.iter().map(|(_, n, k)| json!({"path": n, "key": k})).collect::<Vec<_>>() });
+        #[derive(Deserialize)]
+        struct Todo {
+            todo: Vec<String>,
+        }
+        let todo: Todo = ix.ai.post(ai, "/items/check", &check)?;
+        let todo: std::collections::HashSet<String> = todo.todo.into_iter().collect();
+        for (t, name, k) in &keyed {
+            if p.cancelled() {
+                return Ok(());
+            }
+            if todo.contains(name) {
+                match frames(t, &ix.thumbs) {
+                    Ok((kind, frames)) => {
+                        let frames: Vec<_> = frames
+                            .into_iter()
+                            .map(|(at, jpeg)| {
+                                json!({"t": at, "jpeg": base64::engine::general_purpose::STANDARD.encode(jpeg)})
+                            })
+                            .collect();
+                        let body = json!({"path": name, "key": k, "kind": kind, "frames": frames});
+                        match ix.ai.post::<serde_json::Value>(ai, "/items/frames", &body) {
+                            Ok(_) => {}
+                            // The backend gone: no use going on.
+                            Err(e) if e.starts_with("Can't reach") => return Err(e),
+                            Err(e) => failed.push(format!("{}: {e}", t.display_name())),
+                        }
+                    }
+                    Err(e) => failed.push(format!("{}: {e}", t.display_name())),
+                }
+            }
+            done += 1;
+            p.done(done);
+        }
+        done += (batch.len() - keyed.len()) as u64;
+        p.done(done);
+    }
+    match failed.as_slice() {
+        [] => Ok(()),
+        [one] => Err(one.clone()),
+        [first, ..] => Err(format!("{} of {} couldn't be indexed: {first}", failed.len(), items.len())),
+    }
+}
+
+/// What changes when the item does: size and mtime; a sequence's frame
+/// range and its middle frame's.
+pub fn key(t: &Target) -> Result<String, String> {
+    match t {
+        Target::Path(p) => {
+            let (size, mtime) = meta::stat(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            Ok(format!("{size}:{mtime}"))
+        }
+        Target::Sequence { dir, .. } => {
+            let frames = t.frames()?;
+            let (Some(first), Some(last)) = (frames.first(), frames.last()) else {
+                return Err(format!("{}: no frames left", t.display_name()));
+            };
+            let mid = dir.join(&frames[frames.len() / 2].1);
+            let (size, mtime) = meta::stat(&mid).map_err(|e| format!("{}: {e}", mid.display()))?;
+            Ok(format!("{}:{}-{}:{size}:{mtime}", frames.len(), first.0, last.0))
+        }
+    }
+}
+
+/// Where to look in an item of `n` frames or seconds: `count` points spread
+/// over it, each in the middle of its share.
+pub fn spread(n: f64, count: usize) -> Vec<f64> {
+    (0..count).map(|i| (i as f64 + 0.5) * n / count as f64).collect()
+}
+
+/// How many frames an item of `n` seconds (or frames, `per` each) gets.
+fn how_many(n: f64, per: f64) -> usize {
+    ((n / per).ceil() as usize).clamp(1, MOST_FRAMES)
+}
+
+/// Frames to embed: where each is (`Hit::t`) and the JPEG.
+pub type Frames = Vec<(Option<f64>, Vec<u8>)>;
+
+/// An item's kind as the index says it, and its frames.
+pub fn frames(t: &Target, thumbs: &Thumbnailer) -> Result<(&'static str, Frames), String> {
+    let grab = |src: &Path, at: Option<f64>| thumbs.frame_bytes(src, ThumbSize::Preview, at);
+    match t {
+        Target::Sequence { dir, .. } => {
+            let frames = t.frames()?;
+            if frames.is_empty() {
+                return Err("no frames left".into());
+            }
+            let count = how_many(frames.len() as f64, EVERY_FRAMES as f64);
+            let mut out = Vec::with_capacity(count);
+            for i in spread(frames.len() as f64, count) {
+                let (number, name) = &frames[(i as usize).min(frames.len() - 1)];
+                out.push((Some(*number as f64), grab(&dir.join(name), None)?));
+            }
+            Ok(("sequence", out))
+        }
+        Target::Path(p) => {
+            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            match media_class(&ext) {
+                MediaClass::Video => {
+                    let duration = match thumbs.meta(p).format {
+                        Format::Video(v) => v.duration.filter(|d| *d > 0.0),
+                        _ => None,
+                    };
+                    let Some(d) = duration else {
+                        // Unknown length: the frame its thumbnail shows.
+                        return Ok(("video", vec![(None, grab(p, None)?)]));
+                    };
+                    let at = spread(d, how_many(d, EVERY));
+                    Ok((
+                        "video",
+                        at.into_iter()
+                            .map(|t| Ok((Some(round_ms(t)), grab(p, Some(round_ms(t)))?)))
+                            .collect::<Result<_, String>>()?,
+                    ))
+                }
+                MediaClass::Image => Ok(("image", vec![(None, grab(p, None)?)])),
+                _ => Err("not a picture, video or sequence".into()),
+            }
+        }
+    }
+}
+
+fn round_ms(t: f64) -> f64 {
+    (t * 1000.0).round() / 1000.0
+}
+
+/// What to look in: the whole index, or under these folders.
+fn under(names: &Names, within: &[PathBuf]) -> Vec<String> {
+    within.iter().map(|d| names.canonical(d)).collect()
+}
+
+/// Items matching `q`, best first: (where it is here, the hit).
+pub fn search(
+    ai: &Ai,
+    config: &Config,
+    q: &str,
+    within: &[PathBuf],
+    limit: usize,
+) -> Result<Vec<(PathBuf, Hit)>, String> {
+    ai.ensure(&config.ai)?;
+    let names = Names::here(&config.server);
+    let body = json!({"q": q, "under": under(&names, within), "limit": limit});
+    let hits: Hits = ai.post(&config.ai, "/search", &body)?;
+    Ok(hits.hits.into_iter().map(|h| (names.local(&h.path), h)).collect())
+}
+
+/// Items that look like `item`, best first.
+pub fn similar(
+    ai: &Ai,
+    config: &Config,
+    item: &Target,
+    within: &[PathBuf],
+    limit: usize,
+) -> Result<Vec<(PathBuf, Hit)>, String> {
+    ai.ensure(&config.ai)?;
+    let names = Names::here(&config.server);
+    let body =
+        json!({"path": names.canonical(&item.colour_key()), "under": under(&names, within), "limit": limit});
+    let hits: Hits = ai.post(&config.ai, "/similar", &body)?;
+    Ok(hits.hits.into_iter().map(|h| (names.local(&h.path), h)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_spread_over_an_item() {
+        assert_eq!(spread(10.0, 2), vec![2.5, 7.5]);
+        assert_eq!(spread(3.0, 1), vec![1.5]);
+        // A short clip gets one; a long one at most MOST_FRAMES.
+        assert_eq!(how_many(1.5, EVERY), 1);
+        assert_eq!(how_many(20.0, EVERY), 5);
+        assert_eq!(how_many(3600.0, EVERY), MOST_FRAMES);
+        assert_eq!(how_many(48.0, EVERY_FRAMES as f64), 1);
+        assert_eq!(how_many(240.0, EVERY_FRAMES as f64), 3);
+    }
+
+    #[test]
+    fn keys_change_with_the_item() {
+        let dir = std::env::temp_dir().join(format!("wtf-ai-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.jpg");
+        std::fs::write(&file, b"one").unwrap();
+        let k1 = key(&Target::Path(file.clone())).unwrap();
+        std::fs::write(&file, b"three").unwrap();
+        assert_ne!(key(&Target::Path(file.clone())).unwrap(), k1);
+        for f in [1001, 1002, 1003] {
+            std::fs::write(dir.join(format!("sh.{f}.exr")), b"x").unwrap();
+        }
+        let seq = Target::Sequence { dir: dir.clone(), prefix: "sh.".into(), padding: 4, ext: "exr".into() };
+        let k = key(&seq).unwrap();
+        assert!(k.starts_with("3:1001-1003:1:"), "{k}");
+        std::fs::write(dir.join("sh.1004.exr"), b"x").unwrap();
+        assert!(key(&seq).unwrap().starts_with("4:1001-1004:"));
+        assert!(key(&Target::Path(dir.join("gone.jpg"))).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Pictures and a video through the real backend (this checkout's
+    /// `ai/.venv`, SigLIP 2 downloaded): indexed by the task queue, then
+    /// found by words and by likeness. Run with
+    /// `cargo test -p wtf-core -- --ignored real_search`.
+    #[test]
+    #[ignore = "needs ai/.venv and SigLIP 2 (wtf-ai models get siglip2)"]
+    fn real_search_indexes_and_finds() {
+        use crate::config::AiConfig;
+        use crate::tasks::{Status, Tasker};
+        use crate::thumbs::Cache;
+        use crate::tools::Tools;
+
+        let dir = std::env::temp_dir().join(format!("wtf-ai-real-search-{}", std::process::id()));
+        let media = dir.join("media");
+        std::fs::create_dir_all(media.join("sub")).unwrap();
+        let paint = |name: &str, rgb: [u8; 3], disc: bool| {
+            let img = image::RgbImage::from_fn(384, 384, |x, y| {
+                let (dx, dy) = (x as f32 - 192.0, y as f32 - 192.0);
+                let inside = if disc {
+                    dx * dx + dy * dy < 120.0 * 120.0
+                } else {
+                    dx.abs() < 120.0 && dy.abs() < 120.0
+                };
+                image::Rgb(if inside { rgb } else { [255, 255, 255] })
+            });
+            img.save(media.join(name)).unwrap();
+        };
+        paint("red_disc.png", [220, 20, 20], true);
+        paint("blue_square.png", [20, 40, 220], false);
+        paint("sub/green_disc.png", [20, 180, 40], true);
+        paint("sub/red_square.png", [220, 20, 20], false);
+
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let config = Config {
+            ai: AiConfig {
+                service: format!("http://127.0.0.1:{free}"),
+                start: true,
+                command: Vec::new(),
+                index_dir: dir.join("index").to_string_lossy().into(),
+            },
+            ..Config::default()
+        };
+        let ai = Arc::new(Ai::new(dir.join("ai.log")));
+        let thumbs =
+            Arc::new(Thumbnailer::new(Cache::open(&dir.join("cache"), 64 << 20).unwrap(), Tools::find()));
+        let ix = Arc::new(Indexer { ai: ai.clone(), thumbs });
+        let tasks = Tasker::start(Tools::find(), 1, |_| {});
+        let run = |tasks: &Tasker| {
+            let id =
+                tasks.add(index_job(vec![Target::Path(media.clone())], ix.clone(), config.clone())).unwrap();
+            let begun = std::time::Instant::now();
+            loop {
+                let v = tasks.jobs().into_iter().find(|j| j.id == id).unwrap();
+                if v.status.finished() {
+                    return v;
+                }
+                assert!(begun.elapsed().as_secs() < 300, "never finished");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        };
+        let v = run(&tasks);
+        assert_eq!((v.status, v.error.as_deref(), v.frames, v.frames_done), (Status::Done, None, 4, 4));
+
+        let top = |q: &str, within: &[PathBuf]| {
+            search(&ai, &config, q, within, 10)
+                .unwrap()
+                .into_iter()
+                .map(|(p, h)| {
+                    assert_eq!(h.kind, "image");
+                    p.file_name().unwrap().to_string_lossy().into_owned()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(top("a red circle", &[])[0], "red_disc.png");
+        assert_eq!(top("a blue square", &[])[0], "blue_square.png");
+        assert_eq!(top("green", &[])[0], "green_disc.png");
+        // Within a folder: only what's under it.
+        let sub = top("red", &[media.join("sub")]);
+        assert_eq!(sub, vec!["red_square.png".to_owned(), "green_disc.png".to_owned()]);
+        // Like the red disc: the other three, never itself.
+        let like = similar(&ai, &config, &Target::Path(media.join("red_disc.png")), &[], 10).unwrap();
+        assert_eq!(like.len(), 3);
+        assert!(like.iter().all(|(p, _)| !p.ends_with("red_disc.png")));
+        assert!(like.iter().all(|(p, _)| p.exists()), "{like:?}");
+
+        // Again: nothing changed, nothing looked at (fast), still done.
+        let v = run(&tasks);
+        assert_eq!((v.status, v.frames_done), (Status::Done, 4));
+        ai.stop();
+        drop(tasks);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

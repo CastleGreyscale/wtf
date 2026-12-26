@@ -1184,6 +1184,39 @@ pub struct TaskPreviewDto {
 
 // ── AI backend ─────────────────────────────────────────────────────────
 
+/// A search, by words or like an item, within a folder or everywhere.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchDto {
+    pub q: Option<String>,
+    pub like: Option<TargetDto>,
+    /// The folder searched within; None: the whole index.
+    pub within: Option<String>,
+}
+
+/// What a search found, as a listing (its items arrive on the Channel, in
+/// score order), with each slot's score and where in it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultsDto {
+    pub req: u64,
+    /// "“wet street at night”", "Like sh010.mov"
+    pub name: String,
+    pub within: Option<String>,
+    pub storage: StorageDto,
+    pub hits: Vec<HitDto>,
+    /// Found but gone from disk since it was indexed.
+    pub missing: usize,
+}
+
+#[derive(Serialize)]
+pub struct HitDto {
+    pub slot: usize,
+    pub score: f64,
+    /// Seconds into a video, a sequence's frame number; None for a still.
+    pub t: Option<f64>,
+}
+
 /// The AI backend for the footer: "ready", "starting", "off" (with why),
 /// or "none" when config.toml names no backend.
 #[derive(Serialize, Debug, PartialEq)]
@@ -1249,6 +1282,8 @@ pub struct TaskJobDto {
     status: &'static str,
     frames: u64,
     frames_done: u64,
+    /// What frames counts: "frames", or "items" (Index for search).
+    unit: &'static str,
     error: Option<String>,
 }
 
@@ -1264,6 +1299,7 @@ impl From<&wtf_core::tasks::JobView> for TaskJobDto {
             status: v.status.name(),
             frames: v.frames,
             frames_done: v.frames_done,
+            unit: v.unit,
             error: v.error.clone(),
         }
     }
@@ -1830,6 +1866,7 @@ mod tests {
             status: wtf_core::tasks::Status::Running,
             frames: 100,
             frames_done: 40,
+            unit: "frames",
             error: None,
         };
         assert_eq!(
@@ -1837,7 +1874,7 @@ mod tests {
             json!({
                 "id": 3, "name": "plate.####.exr", "task": "Review · H.264", "source": "/s/plate.####.exr",
                 "output": "/s/_transcodes/plate_review.mp4", "dest": "/s/_transcodes", "status": "running",
-                "frames": 100, "framesDone": 40, "error": null,
+                "frames": 100, "framesDone": 40, "unit": "frames", "error": null,
             })
         );
         let p = serde_json::to_value(PresetDto::from(&wtf_core::tasks::ffmpeg::PRESETS[0])).unwrap();

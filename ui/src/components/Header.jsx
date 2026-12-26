@@ -1,21 +1,77 @@
 import { forwardRef, useEffect, useState } from 'react';
 import {
-  ArrowUp, Briefcase, ChevronLeft, ChevronRight, Eye, FolderOpen, LayoutGrid, List, RefreshCw,
+  ArrowUp, Briefcase, ChevronLeft, ChevronRight, Eye, FolderOpen, LayoutGrid, List, RefreshCw, Search,
 } from 'lucide-react';
 
 const ICON = { size: 15, strokeWidth: 1.8, 'aria-hidden': true };
 
-/** Back / forward / up, the path field, the project, then refresh, hidden and view mode. */
+const folderName = (dir) => dir?.split(/[\\/]/).filter(Boolean).pop() ?? dir;
+
+/**
+ * Search by words: everywhere indexed, or only in the open folder and
+ * below ("Here"). Showing results, it holds their words and scope.
+ */
+function SearchField({ cwd, onSearch, searchRef }) {
+  const results = cwd?.results;
+  const [q, setQ] = useState('');
+  const [here, setHere] = useState(false);
+  useEffect(() => {
+    if (results) {
+      setQ(cwd.source?.search?.q ?? '');
+      setHere(!!results.within);
+    }
+  }, [cwd, results]);
+  const dir = results ? results.within : cwd?.dir;
+  return (
+    <form
+      className="wtf-search"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (q.trim()) onSearch(q.trim(), here && dir ? dir : null);
+      }}
+    >
+      <Search {...ICON} className="wtf-path-icon" />
+      <input
+        ref={searchRef}
+        value={q}
+        spellCheck={false}
+        autoComplete="off"
+        placeholder="Search pictures"
+        aria-label="Search"
+        title="Search what's in pictures, videos and sequences (Ctrl+F): index them first, Tasks → Index for search"
+        onChange={(e) => setQ(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') e.currentTarget.blur();
+        }}
+      />
+      {dir && (
+        <button
+          type="button"
+          className={`wtf-search-scope${here ? ' on' : ''}`}
+          title={here ? `Only in ${dir}: click to search everywhere` : `Everything indexed: click to search only in ${dir}`}
+          aria-pressed={here}
+          onClick={() => setHere((h) => !h)}
+        >
+          {here ? `In ${folderName(dir)}` : 'All'}
+        </button>
+      )}
+    </form>
+  );
+}
+
+/** Back / forward / up, the path field, search, the project, then refresh, hidden and view mode. */
 const Header = forwardRef(function Header(
   {
     cwd, canBack, canForward, onBack, onForward, onUp, onPath, onRefresh, showHidden, onToggleHidden, view, onView,
-    project, onProject,
+    project, onProject, onSearch, searchRef,
   },
   pathRef,
 ) {
   const [text, setText] = useState('');
-  // The field shows the open folder; a typed path that fails snaps back.
-  useEffect(() => setText(cwd?.dir ?? ''), [cwd]);
+  // The field shows the open folder (results: what was searched for); a
+  // typed path that fails snaps back.
+  const shown = cwd?.results ? cwd.name : cwd?.dir ?? '';
+  useEffect(() => setText(shown), [shown]);
 
   return (
     <header className="wtf-header">
@@ -35,7 +91,7 @@ const Header = forwardRef(function Header(
         className="wtf-path"
         onSubmit={(e) => {
           e.preventDefault();
-          onPath(text, () => setText(cwd?.dir ?? ''));
+          onPath(text, () => setText(shown));
         }}
       >
         <FolderOpen {...ICON} className="wtf-path-icon" />
@@ -48,15 +104,18 @@ const Header = forwardRef(function Header(
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
-              setText(cwd?.dir ?? '');
+              setText(shown);
               e.currentTarget.blur();
             }
           }}
         />
-        {cwd?.storage?.remote && (
+        {cwd?.results && <span className="wtf-chip" title="Search results: what the index found, best first">Results</span>}
+        {!cwd?.results && cwd?.storage?.remote && (
           <span className="wtf-chip" title="A server share: WTF only reads here">{cwd.storage.label}</span>
         )}
       </form>
+
+      <SearchField cwd={cwd} onSearch={onSearch} searchRef={searchRef} />
 
       <button
         type="button"

@@ -132,8 +132,32 @@ Footage → Files to leave room for wider scope).
     service is never started or stopped. `/health` carries `api`
     (`ai::API` must match). The app stops its child on `RunEvent::Exit`.
     Footer chip (`AiStatus.jsx`, `useAi`): none / off (click starts) /
-    starting / ready. Index keys will be canonical (server) paths so the
-    index can move to a shared server later.
+    starting / ready. `ai::names::Names`: canonical paths for the index,
+    `//host/export/path` for a share (mountinfo, then /etc/fstab for an
+    automount that's down, then `[server.thumb_map]` to thumbd's host),
+    else the local path (`/`-separated); `local()` maps a result back.
+    `ai::search`: Index for search is a `Run::Work` job (`Output::None`,
+    no part file / unique / writable; progress in "items"): walks with
+    `ffmpeg::media_in` (50k cap), keys items (size:mtime; a sequence's
+    count, range and middle frame's), asks `/items/check` in batches of
+    256, sends preview-size JPEGs (base64) of the frames to
+    `/items/frames`: a still 1, a video 1 per 4 s, a sequence 1 per 96
+    frames, at most 12, each with `t` = seconds or the sequence's frame
+    number. A failed item fails the job with a count, and retry redoes
+    only what's left. `search`/`similar` turn hits back into local paths;
+    the app's `ai_search` finds their items (`group::find_items`, by
+    folder and `####` name) and shows them with `Core::open_list` (a
+    listing of given items: no watch, same thumbnails/inspect), slots in
+    score order. UI: a search object `{ search: { q | like, within } }`
+    goes through `useListing.list` like a path (cwd gets `results`,
+    `dir: null`, `source`), so history, refresh and thumbnails just work.
+    Results are read-only and unsorted (`useView` `ranked`), double-click
+    opens the large view at `t` (`Viewer` `at`). The backend
+    (`ai/wtf_ai`): `index.py` (SQLite: items + frames with fp16 vector
+    blobs, no shard files), `search.py` (exact, chunked fp32 matmul, an
+    item scores its best frame), `embed.py` (SigLIP 2 in fp16 on CUDA;
+    a query averages the words and "This is a photo of {}."). Run the
+    real thing with `cargo test -p wtf-core -- --ignored real_search`.
   - `service` (M5): the thumbd client (ureq, plain HTTP, no connection
     reuse: tiny_http doesn't set TCP_NODELAY, and a reused connection
     waited 40 ms per answer). `Fetch::{Got, Failed, Here}`: `Failed` is

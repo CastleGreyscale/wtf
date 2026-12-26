@@ -96,7 +96,9 @@ export function useTasks({ onDone } = {}) {
 function taskLine(j) {
   switch (j.status) {
     case 'queued': return `${j.task} · waiting`;
-    case 'running': return j.frames ? `${j.task} · frame ${j.framesDone} of ${j.frames}` : `${j.task} · ${j.framesDone} frames`;
+    case 'running':
+      if (j.unit === 'items') return j.frames ? `${j.task} · ${j.framesDone} of ${j.frames} items` : `${j.task} · finding what to look at…`;
+      return j.frames ? `${j.task} · frame ${j.framesDone} of ${j.frames}` : `${j.task} · ${j.framesDone} frames`;
     case 'done': return `${j.task} · done`;
     case 'cancelled': return `${j.task} · cancelled`;
     case 'failed': return j.error || 'Failed';
@@ -123,9 +125,11 @@ function TaskRow({ j, onOpenDest }) {
           </button>
         )}
       </div>
-      <button type="button" className="wtf-job-dest mono" title={`Open ${j.dest}`} onClick={() => onOpenDest(j.dest)}>
-        → {file}
-      </button>
+      {j.output && (
+        <button type="button" className="wtf-job-dest mono" title={`Open ${j.dest}`} onClick={() => onOpenDest(j.dest)}>
+          → {file}
+        </button>
+      )}
       <div className="wtf-job-bar"><div style={{ width: `${Math.round(frac * 100)}%` }} /></div>
       <div className="wtf-job-status">{taskLine(j)}</div>
     </div>

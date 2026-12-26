@@ -7,7 +7,7 @@
 //! sequence when its second frame shows up.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::item::{Item, ItemKind, Sequence};
 use crate::seq::{self, parse_frame};
@@ -216,6 +216,38 @@ impl Grouper {
     }
 }
 
+/// The items named by `paths` (a sequence by its `####` name), each found
+/// by listing its folder as the browser does, so a sequence comes with its
+/// range; None for one that's no longer there. Each folder is read once.
+pub fn find_items(paths: &[PathBuf]) -> Vec<Option<Item>> {
+    let mut dirs: HashMap<&Path, HashMap<String, Item>> = HashMap::new();
+    for p in paths {
+        let Some(dir) = p.parent() else { continue };
+        dirs.entry(dir).or_insert_with(|| {
+            let mut g = Grouper::new(dir);
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                for entry in rd.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let flags = EntryFlags { lossy: false, os_hidden: false };
+                    if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                        g.push_dir(name, entry.path(), flags);
+                    } else {
+                        g.push_file(name, entry.path(), flags);
+                    }
+                }
+            }
+            g.items().into_iter().map(|i| (i.name.clone(), i)).collect()
+        });
+    }
+    paths
+        .iter()
+        .map(|p| {
+            let name = p.file_name()?.to_string_lossy();
+            dirs.get(p.parent()?)?.get(name.as_ref()).cloned()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,5 +385,23 @@ mod tests {
         g.push_file("x.0002.exr".into(), "/d/x.0002.exr".into(), lossy);
         assert_eq!(g.stats().sequences, 0);
         assert_eq!(g.items().len(), 2);
+    }
+
+    #[test]
+    fn find_items_names_files_and_sequences_by_their_folder() {
+        let dir = std::env::temp_dir().join(format!("wtf-find-items-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        for f in [1001, 1002, 1004] {
+            std::fs::write(dir.join(format!("sh010.{f}.exr")), b"x").unwrap();
+        }
+        std::fs::write(dir.join("b/ref.mov"), b"x").unwrap();
+        let found = find_items(&[dir.join("b/ref.mov"), dir.join("sh010.####.exr"), dir.join("gone.jpg")]);
+        let ref_mov = found[0].as_ref().unwrap();
+        assert!(matches!(ref_mov.kind, ItemKind::File) && ref_mov.path == dir.join("b/ref.mov"));
+        let seq = found[1].as_ref().unwrap();
+        let ItemKind::Sequence(s) = &seq.kind else { panic!("{seq:?}") };
+        assert_eq!((seq.name.as_str(), s.first, s.last, s.count), ("sh010.####.exr", 1001, 1004, 3));
+        assert!(found[2].is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

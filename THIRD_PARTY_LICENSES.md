@@ -22,6 +22,8 @@ The AI backend (`ai/`, optional) is Python, installed by uv from `ai/uv.lock`:
 [FastAPI](https://fastapi.tiangolo.com) (MIT), [uvicorn](https://www.uvicorn.org)
 (BSD-3-Clause), [PyTorch](https://pytorch.org) (BSD-3-Clause),
 [NumPy](https://numpy.org) (BSD-3-Clause),
+[Transformers](https://github.com/huggingface/transformers) (Apache-2.0),
+[Pillow](https://python-pillow.github.io) (MIT-CMU),
 [huggingface_hub](https://github.com/huggingface/huggingface_hub) (Apache-2.0),
 [psutil](https://github.com/giampaolo/psutil) (BSD-3-Clause),
 [platformdirs](https://github.com/tox-dev/platformdirs) (MIT) and
