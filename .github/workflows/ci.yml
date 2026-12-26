@@ -71,3 +71,20 @@ jobs:
           name: wtf-windows-nsis
           path: target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+  # The AI backend (ai/, Python). No CUDA extra here, so torch isn't
+  # installed: the plumbing's tests run, the GPU work is checked locally.
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - name: Environment
+        run: uv sync --locked --extra dev
+      - name: Lint
+        run: uv run --extra dev ruff check wtf_ai tests
+      - name: Tests
+        run: uv run --extra dev pytest -q

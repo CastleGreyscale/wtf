@@ -38,6 +38,12 @@
 //! shot_pattern = '^[A-Za-z]*\d+'             # burn-ins' {shot} (first group, else the match)
 //! version_pattern = '(?:^|[._\- ])([vV]\d+)' # and {version}
 //!
+//! [ai]                         # the AI backend: search and transcripts (see `ai`)
+//! service = "http://127.0.0.1:8485"  # "" = none; another host = a shared one
+//! start = true                 # start it here when an AI feature is first used
+//! command = []                 # how; [] = WTF's ai/.venv python -m wtf_ai serve
+//! index_dir = ""               # "" = WTF's data folder
+//!
 //! [[open_with]]                # an app for the right-click menu (see `launch`)
 //! name = "Nuke"
 //! types = ["exr", "dpx", "sequence"]   # extensions, or sequence / folder / *
@@ -71,6 +77,7 @@ pub struct Config {
     pub pull: PullConfig,
     pub color: ColorConfig,
     pub tasks: TasksConfig,
+    pub ai: AiConfig,
     pub open_with: Vec<OpenWith>,
     /// `[[task]]` entries: your own tasks.
     #[serde(rename = "task")]
@@ -101,6 +108,33 @@ impl Default for TasksConfig {
             // sh010_comp_v003: sh010, v003.
             shot_pattern: r"^[A-Za-z]*\d+".into(),
             version_pattern: r"(?:^|[._\- ])([vV]\d+)".into(),
+        }
+    }
+}
+
+/// The AI backend (`ai`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    /// Its address; "" = no AI features.
+    pub service: String,
+    /// Start it on this machine (when `service` is local) once an AI
+    /// feature is used, and stop it on the way out.
+    pub start: bool,
+    /// The command that starts it, `--port`, `--parent-pid` and
+    /// `--index-dir` added; empty = the python of WTF's `ai/.venv`.
+    pub command: Vec<String>,
+    /// Where it keeps the index; "" = its default, WTF's data folder.
+    pub index_dir: String,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        AiConfig {
+            service: "http://127.0.0.1:8485".into(),
+            start: true,
+            command: Vec::new(),
+            index_dir: String::new(),
         }
     }
 }
@@ -350,6 +384,7 @@ mod tests {
             ("GIF for chat", "{name}_chat.gif", "_transcodes")
         );
         assert_eq!((c.open_with[0].name.as_str(), c.tasks.start_frame), ("Nuke", 1001));
+        assert_eq!(c.ai, AiConfig::default());
     }
 
     #[test]

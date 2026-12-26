@@ -4,3 +4,8 @@
 /crates/wtf-app/gen
 /ui/.vite
 /.cargo-docker
+/ai/.venv
+/ai/*.egg-info
+__pycache__/
+/ai/.pytest_cache
+/ai/.ruff_cache

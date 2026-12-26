@@ -121,6 +121,19 @@ Footage → Files to leave room for wider scope).
     Ctrl+T; App.jsx `takes` mirrors `recipe::takes` for the menu.
     `tools.oiiotool` is found (optional) for the EXR tasks to come.
 
+  - `ai` (Stage 2): the AI backend's client. `wtf-ai` (Python, `ai/`,
+    FastAPI, uv, torch pinned like FUK/DAMMIT, cuss pinned by git SHA)
+    embeds, transcribes and searches; WTF does all media reading and hands
+    it plain inputs. `Ai::ensure` starts it when local and `[ai] start`
+    (`[ai] command`, else `backend_python()`: `WTF_AI_DIR`, `ai/` beside or
+    above the exe, this checkout's `ai/.venv`), adding `--port`,
+    `--parent-pid` (it stops itself when WTF is gone) and `--index-dir`;
+    output to `<cache>/ai.log`, a failed start says its tail. A remote
+    service is never started or stopped. `/health` carries `api`
+    (`ai::API` must match). The app stops its child on `RunEvent::Exit`.
+    Footer chip (`AiStatus.jsx`, `useAi`): none / off (click starts) /
+    starting / ready. Index keys will be canonical (server) paths so the
+    index can move to a shared server later.
   - `service` (M5): the thumbd client (ureq, plain HTTP, no connection
     reuse: tiny_http doesn't set TCP_NODELAY, and a reused connection
     waited 40 ms per answer). `Fetch::{Got, Failed, Here}`: `Failed` is
@@ -431,6 +444,16 @@ Footage → Files to leave room for wider scope).
   pixels come through. The `drag` crate's GTK side can't offer
   text/plain, so dragging the text instead would need our own GTK drag
   source.
+- Stage 2 (Brad, 2026-12-25): semantic search with transcription folded
+  in (speaker labels, search what's said, transcript in the large view,
+  subtitle files out). A Python backend like DAMMIT's, index local to the
+  workstation but designed to be shared later on bigger setups (canonical
+  paths, self-contained index folder, configurable URL). On demand, from
+  selections and folders, through the Tasks queue. Models checked for
+  commercial use: SigLIP 2 (Apache-2.0), Whisper large-v3-turbo (MIT),
+  bge-m3 (MIT), pyannote community-1 (CC-BY-4.0, gated). PRs: backend +
+  plumbing; image search + find similar; transcription + transcript panel
+  + subtitles; search what's said.
 - Tasks (Brad, 2026-12-25): first release is transcode presets +
   sequence ↔ movie, proxies (Resolve-style `Proxy/`), burn-ins +
   watermark, baking the view as an option on all, and user `[[task]]`

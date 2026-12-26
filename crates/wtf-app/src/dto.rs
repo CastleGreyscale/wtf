@@ -1182,6 +1182,58 @@ pub struct TaskPreviewDto {
     pub replaces: bool,
 }
 
+// ── AI backend ─────────────────────────────────────────────────────────
+
+/// The AI backend for the footer: "ready", "starting", "off" (with why),
+/// or "none" when config.toml names no backend.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct AiStatusDto {
+    pub state: &'static str,
+    pub reason: Option<String>,
+    pub version: Option<String>,
+    pub gpu: Option<String>,
+    pub models: Vec<AiModelDto>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct AiModelDto {
+    key: String,
+    purpose: String,
+    licence: String,
+    gated: bool,
+    present: bool,
+}
+
+impl AiStatusDto {
+    pub fn of(status: wtf_core::ai::Status, config: &wtf_core::config::AiConfig) -> Self {
+        use wtf_core::ai::Status;
+        let empty =
+            |state, reason| AiStatusDto { state, reason, version: None, gpu: None, models: Vec::new() };
+        match status {
+            _ if config.service.trim().is_empty() => empty("none", None),
+            Status::Starting => empty("starting", None),
+            Status::Off(why) => empty("off", Some(why)),
+            Status::Ready(h) => AiStatusDto {
+                state: "ready",
+                reason: None,
+                version: Some(h.version),
+                gpu: h.gpu,
+                models: h
+                    .models
+                    .into_iter()
+                    .map(|m| AiModelDto {
+                        key: m.key,
+                        purpose: m.purpose,
+                        licence: m.licence,
+                        gated: m.gated,
+                        present: m.present,
+                    })
+                    .collect(),
+            },
+        }
+    }
+}
+
 /// A task job as the UI sees it.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -1819,5 +1871,39 @@ mod tests {
             json!({ "args": "{input} {out}", "output": "{name}.gif", "types": ["video"] })
         );
         assert_eq!((&p["codecs"], &p["stills"]), (&json!([]), &json!(false)));
+    }
+
+    #[test]
+    fn ai_status_for_the_footer() {
+        use wtf_core::ai::{Health, ModelState, Status};
+        use wtf_core::config::AiConfig;
+        let on = AiConfig::default();
+        let none = AiConfig { service: String::new(), ..AiConfig::default() };
+        let v = |s, c| serde_json::to_value(AiStatusDto::of(s, c)).unwrap();
+        assert_eq!(v(Status::Off("no".into()), &none)["state"], "none");
+        assert_eq!(
+            v(Status::Off("not set up".into()), &on),
+            json!({ "state": "off", "reason": "not set up",
+            "version": null, "gpu": null, "models": [] })
+        );
+        let h = Health {
+            version: "0.1.0".into(),
+            api: 1,
+            gpu: Some("RTX 4090".into()),
+            index_dir: "/i".into(),
+            models: vec![ModelState {
+                key: "whisper".into(),
+                repo: "openai/whisper-large-v3-turbo".into(),
+                purpose: "Transcription".into(),
+                licence: "MIT".into(),
+                gated: false,
+                present: true,
+            }],
+        };
+        let r = v(Status::Ready(h), &on);
+        assert_eq!(
+            (&r["state"], &r["gpu"], &r["models"][0]["present"]),
+            (&json!("ready"), &json!("RTX 4090"), &json!(true))
+        );
     }
 }

@@ -18,6 +18,23 @@ WTF is MIT OR Apache-2.0 (see `LICENSE-MIT`, `LICENSE-APACHE`). It bundles or li
 | [ureq](https://github.com/algesten/ureq) (no TLS) | MIT OR Apache-2.0 | asking thumbd for thumbnails and metadata |
 | [tiny_http](https://github.com/tiny-http/tiny-http) | MIT OR Apache-2.0 | thumbd's HTTP server (`crates/thumbd`) |
 
+The AI backend (`ai/`, optional) is Python, installed by uv from `ai/uv.lock`:
+[FastAPI](https://fastapi.tiangolo.com) (MIT), [uvicorn](https://www.uvicorn.org)
+(BSD-3-Clause), [PyTorch](https://pytorch.org) (BSD-3-Clause),
+[NumPy](https://numpy.org) (BSD-3-Clause),
+[huggingface_hub](https://github.com/huggingface/huggingface_hub) (Apache-2.0),
+[psutil](https://github.com/giampaolo/psutil) (BSD-3-Clause),
+[platformdirs](https://github.com/tox-dev/platformdirs) (MIT) and
+[cuss](https://github.com/CastleGreyscale/cuss) (MIT OR Apache-2.0). It
+downloads these models on request (`wtf-ai models get`); none ships with WTF:
+
+| Model | Licence | Used for |
+|---|---|---|
+| [google/siglip2-so400m-patch16-384](https://huggingface.co/google/siglip2-so400m-patch16-384) | Apache-2.0 | image search |
+| [openai/whisper-large-v3-turbo](https://huggingface.co/openai/whisper-large-v3-turbo) | MIT | transcription |
+| [BAAI/bge-m3](https://huggingface.co/BAAI/bge-m3) | MIT | searching what's said |
+| [pyannote/speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) | CC-BY-4.0 (pipeline by Hervé Bredin and pyannoteAI; speaker embedding from WeSpeaker; PLDA from BUT Speech@FIT) | speaker labels |
+
 ffmpeg and ffprobe aren't bundled or linked: WTF and thumbd run whichever
 copies they find (see the README), as separate programs.
 

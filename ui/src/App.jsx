@@ -16,6 +16,7 @@ import Toasts, { useToasts } from './components/Toasts.jsx';
 import Transfers, { usePulls, useTasks } from './components/Transfers.jsx';
 import PullDialog from './components/PullDialog.jsx';
 import TaskDialog from './components/TaskDialog.jsx';
+import AiStatus, { useAi } from './components/AiStatus.jsx';
 import Viewer from './components/Viewer.jsx';
 
 const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
@@ -166,6 +167,7 @@ export default function App() {
     api.taskPresets().then(setPresets, () => {});
   }, []);
   const { jobs: taskJobs, clear: clearTasks } = useTasks();
+  const ai = useAi();
   const forAnyTask = (item) => presets.some((p) => takes(p, item));
 
   useEffect(() => hold(renaming != null), [renaming, hold]);
@@ -799,6 +801,7 @@ export default function App() {
         )}
       </div>
       <Footer status={status} count={items.current.length} storage={cwd?.storage}>
+        <AiStatus ai={ai} onError={(e) => toast(e, 9000)} />
         <Transfers
           jobs={jobs}
           tasks={taskJobs}

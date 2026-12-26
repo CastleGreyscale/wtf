@@ -478,7 +478,7 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 
 /* The transfers button in the footer, and the panel it opens above it. */
 .wtf-transfers { position: relative; flex: none; }
-.wtf-transfers-btn {
+.wtf-transfers-btn, .wtf-ai {
   display: flex;
   align-items: center;
   gap: var(--spacing-xs);
@@ -492,9 +492,13 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   white-space: nowrap;
   cursor: pointer;
 }
-.wtf-transfers-btn:hover { background: var(--color-surface-hover); }
+.wtf-transfers-btn:hover, .wtf-ai:hover:enabled { background: var(--color-surface-hover); }
 .wtf-transfers-btn.busy { border-color: var(--color-accent-strong); color: var(--color-accent); }
 .wtf-transfers-btn.failed { border-color: var(--color-error-500); color: var(--color-error-400); }
+.wtf-ai.off { color: var(--color-text-muted); border-color: var(--color-border); }
+.wtf-ai.ready svg { color: var(--color-accent); }
+.wtf-ai:disabled { cursor: default; }
+.wtf-ai .wtf-spinner { width: 10px; height: 10px; }
 .wtf-transfers-panel {
   position: absolute;
   right: 0;

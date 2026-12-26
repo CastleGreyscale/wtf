@@ -1,0 +1,83 @@
+[project]
+name = "wtf-ai"
+dynamic = ["version"]
+description = "WTF's AI backend: semantic search and transcription (part of CUSS)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # The API WTF talks to, on localhost (see wtf_ai/server.py).
+    "fastapi>=0.128.0",
+    "uvicorn>=0.40.0",
+    # Model downloads into cuss.toml's models_dir.
+    "huggingface-hub>=0.34.0",
+    # Is WTF, which started us, still there? (os.kill(pid, 0) would kill it on Windows.)
+    "psutil>=5.9",
+    "platformdirs>=4.0",
+    # Vectors. <2 matches FUK and DAMMIT (DiffSynth is still built against 1.x),
+    # so one uv cache serves the three.
+    "numpy>=1.26.0,<2.0.0",
+    # Shared CUSS plumbing: paths, cuss.toml, doctor, CLI output. Pinned at the
+    # same commit FUK and DAMMIT vendor; bump them together.
+    "cuss",
+]
+
+[project.scripts]
+wtf-ai = "wtf_ai.cli:main"
+
+[project.optional-dependencies]
+# CUDA builds of torch, the same pins as FUK and DAMMIT, so uv's cache serves
+# all three. Exactly one is chosen at install time; PyPI's torch is CPU-only on
+# Windows. Without either, wtf-ai serves /health and the doctor says why the
+# AI features are off.
+cu132 = ["torch==2.13.0"]
+cu126 = ["torch==2.13.0"]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.14.0",
+    "httpx>=0.27",
+]
+
+[build-system]
+requires = ["setuptools>=77.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.dynamic]
+version = { attr = "wtf_ai.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["wtf_ai*"]
+
+[tool.uv]
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+]
+conflicts = [[{ extra = "cu132" }, { extra = "cu126" }]]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu132", extra = "cu132" },
+    { index = "pytorch-cu126", extra = "cu126" },
+]
+cuss = { git = "https://github.com/CastleGreyscale/cuss.git", rev = "191cf64eae09a7a306bf17dea3eccf349b7a957f" }
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "RUF"]
+# B008: FastAPI's Query() defaults are the framework idiom.
+ignore = ["B008"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

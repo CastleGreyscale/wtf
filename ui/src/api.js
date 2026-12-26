@@ -218,6 +218,13 @@ export async function onTask(handler) {
   return listen('task', (e) => handler(e.payload));
 }
 
+// ── AI backend (search and transcripts) ──────────────────────────────
+
+/** { state: 'none'|'off'|'starting'|'ready', reason, version, gpu, models }, not started. */
+export const aiStatus = () => call('ai_status');
+/** Start it if it's ours to start: resolves to its status once it answers. */
+export const aiStart = () => call('ai_start');
+
 export const pullJobs = () => call('pull_jobs');
 /** action: 'pause' | 'resume' | 'cancel' (with id), or 'clear' (finished ones). */
 export const pullControl = (action, id = null) => call('pull_control', { action, id });

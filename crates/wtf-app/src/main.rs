@@ -22,8 +22,8 @@ use wtf_core::tasks::{self, Tasker};
 use wtf_core::{Config, Core, Ops, RequestId, Target, ThumbSize, paths, places};
 
 use dto::{
-    ChoiceDto, JobDto, NukeDto, NukeItemDto, Opened, OutcomeDto, PlaceDto, PlayDto, PresetDto, ProjectDto,
-    PullJobDto, ScrubDto, SpecDto, TargetDto, TaskJobDto, TaskPreviewDto, UiEvent, path_str,
+    AiStatusDto, ChoiceDto, JobDto, NukeDto, NukeItemDto, Opened, OutcomeDto, PlaceDto, PlayDto, PresetDto,
+    ProjectDto, PullJobDto, ScrubDto, SpecDto, TargetDto, TaskJobDto, TaskPreviewDto, UiEvent, path_str,
 };
 
 /// The listing the UI is looking at. Events for any other request are from a
@@ -510,6 +510,36 @@ fn pull_control(action: String, id: Option<u64>, pulls: State<'_, Pulls>) -> Res
     Ok(())
 }
 
+// ── AI backend ──────────────────────────────────────────────────────────
+
+/// The AI backend (search and transcripts): started on demand, stopped on
+/// the way out (see `wtf_core::ai`).
+struct AiState(Arc<wtf_core::ai::Ai>);
+
+/// The AI backend now, without starting it.
+#[tauri::command]
+async fn ai_status(ai: State<'_, AiState>) -> Result<AiStatusDto, String> {
+    let ai = ai.0.clone();
+    blocking(move || {
+        let config = config_now().ai;
+        Ok(AiStatusDto::of(ai.status(&config), &config))
+    })
+    .await
+}
+
+/// Start the AI backend if it's ours to start; resolves once it answers
+/// (torch takes a few seconds), or with why it can't.
+#[tauri::command]
+async fn ai_start(ai: State<'_, AiState>) -> Result<AiStatusDto, String> {
+    let ai = ai.0.clone();
+    blocking(move || {
+        let config = config_now().ai;
+        let health = ai.ensure(&config)?;
+        Ok(AiStatusDto::of(wtf_core::ai::Status::Ready(health), &config))
+    })
+    .await
+}
+
 // ── Tasks ───────────────────────────────────────────────────────────────
 
 /// The task queue (transcodes and the like). Its jobs report through the
@@ -709,6 +739,7 @@ fn main() {
             })));
             Ok(())
         })
+        .manage(AiState(Arc::new(wtf_core::ai::Ai::new(paths::cache_dir().join("ai.log")))))
         .manage(App {
             audio: Arc::new(audio::Audio::start(core.thumbnailer().tools.clone())),
             core,
@@ -757,8 +788,17 @@ fn main() {
             task_run,
             task_jobs,
             task_control,
-            pulled
+            pulled,
+            ai_status,
+            ai_start
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running WTF");
+        .build(tauri::generate_context!())
+        .expect("error while running WTF")
+        .run(|app, event| {
+            // The backend started here goes with us (it also watches for
+            // that itself, in case WTF dies instead).
+            if let tauri::RunEvent::Exit = event {
+                app.state::<AiState>().0.stop();
+            }
+        });
 }
