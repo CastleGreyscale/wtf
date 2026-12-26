@@ -30,6 +30,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from wtf_ai import API, __version__
@@ -37,7 +38,7 @@ from wtf_ai import embed as siglip
 from wtf_ai.index import Index
 from wtf_ai.models import MODELS
 from wtf_ai.search import Searcher
-from wtf_ai.transcribe import Line, Transcriber, names, read_wav, render
+from wtf_ai.transcribe import Line, Transcriber, free_gpu, names, read_wav, render
 
 WHISPER = "whisper-large-v3-turbo"
 # A two-hour interview as 16 kHz 16-bit mono is 230 MB.
@@ -121,6 +122,16 @@ def create_app(
     transcriber: Transcriber | None = None,
 ) -> FastAPI:
     app = FastAPI(title="wtf-ai", version=__version__)
+
+    # Say what went wrong (WTF shows `detail`), not "Internal Server Error".
+    @app.exception_handler(Exception)
+    async def failed(_request: Request, e: Exception) -> JSONResponse:
+        if type(e).__name__ == "OutOfMemoryError":
+            free_gpu()
+            return JSONResponse(
+                {"detail": "the GPU ran out of memory: is something else using it?"}, 503
+            )
+        return JSONResponse({"detail": f"{type(e).__name__}: {e}"}, 500)
     index = Index(index_dir)
     images = embedder or siglip.Embedder()
     speech = transcriber or Transcriber()

@@ -232,3 +232,28 @@ def test_language_given_and_no_speakers(client, speech):
     # Asked for speakers now: made again.
     check = {"items": [{"path": "/a.mov", "key": "1"}], "speakers": True}
     assert client.post("/transcripts/check", json=check).json()["todo"] == ["/a.mov"]
+
+
+class OutOfMemoryError(RuntimeError):
+    """Named like torch's, which the server knows by name."""
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "says"),
+    [
+        (OutOfMemoryError("CUDA out of memory"), 503, "the GPU ran out of memory"),
+        (KeyError("chunks"), 500, "KeyError: 'chunks'"),
+    ],
+)
+def test_a_failed_run_says_why(tmp_path, speech, error, status, says):
+    from wtf_ai.server import create_app
+
+    def boom(*_a):
+        raise error
+
+    speech.run = boom
+    app = create_app(tmp_path / "index", transcriber=speech)
+    c = TestClient(app, raise_server_exceptions=False)
+    r = post_wav(c)
+    assert r.status_code == status
+    assert says in r.json()["detail"]

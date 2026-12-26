@@ -15,3 +15,7 @@ API = 1
 # pyannote.audio sends usage metrics to pyannoteAI unless told not to: off,
 # before anything imports it. (An explicit PYANNOTE_METRICS_ENABLED wins.)
 _os.environ.setdefault("PYANNOTE_METRICS_ENABLED", "false")
+
+# Long clips make tensors of many sizes: grow segments rather than strand
+# reserved memory between them.
+_os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")

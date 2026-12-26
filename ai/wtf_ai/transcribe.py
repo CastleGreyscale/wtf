@@ -246,6 +246,10 @@ class Transcriber:
         dtype = torch.float16 if cuda else torch.float32
         model = WhisperForConditionalGeneration.from_pretrained(m.path(), dtype=dtype)
         model = model.to("cuda" if cuda else "cpu").eval()
+        # Word times turn on output_attentions, which would keep every
+        # encoder layer's attention (32 of 20 x 1500 x 1500 a chunk: ~22 GB
+        # at batch 8). The times only need the decoder's cross-attention.
+        model.get_encoder().register_forward_pre_hook(_no_attentions, with_kwargs=True)
         proc = AutoProcessor.from_pretrained(m.path())
         self._whisper = (model, proc)
         self._pipe = pipeline(
@@ -284,32 +288,48 @@ class Transcriber:
     def run(self, audio: np.ndarray, language: str | None, speakers: bool) -> dict:
         """Words, speakers and lines for `audio` (16 kHz float32)."""
         with self._lock:
-            self._load_whisper()
-            lang = language or self.language(audio)
-            out = self._pipe(
-                audio.copy(),
-                return_timestamps="word",
-                chunk_length_s=30,
-                batch_size=8,
-                generate_kwargs={"language": lang, "task": "transcribe"},
-            )
-            words = words_from(out.get("chunks") or [])
-            diarized = False
-            if speakers and self.can_label() and len(audio) > RATE:
-                import torch
+            try:
+                return self._run(audio, language, speakers)
+            finally:
+                free_gpu()
 
-                self._load_diarizer()
-                d = self._diarizer({"waveform": torch.from_numpy(audio)[None], "sample_rate": RATE})
-                ann = getattr(d, "exclusive_speaker_diarization", d)
-                turns = [(t.start, t.end, str(who)) for t, who in ann]
-                assign(words, turns)
-                diarized = True
-            self._free()
+    def _run(self, audio: np.ndarray, language: str | None, speakers: bool) -> dict:
+        self._load_whisper()
+        lang = language or self.language(audio)
+        out = self._pipe(
+            audio.copy(),
+            return_timestamps="word",
+            chunk_length_s=30,
+            batch_size=8,
+            generate_kwargs={"language": lang, "task": "transcribe"},
+        )
+        words = words_from(out.get("chunks") or [])
+        diarized = False
+        if speakers and self.can_label() and len(audio) > RATE:
+            import torch
+
+            self._load_diarizer()
+            d = self._diarizer({"waveform": torch.from_numpy(audio)[None], "sample_rate": RATE})
+            ann = getattr(d, "exclusive_speaker_diarization", d)
+            turns = [(t.start, t.end, str(who)) for t, who in ann]
+            assign(words, turns)
+            diarized = True
         return {"language": lang, "diarized": diarized, "lines": lines(words)}
 
-    @staticmethod
-    def _free() -> None:
-        import torch
 
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+def _no_attentions(_module, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
+    return args, {**kwargs, "output_attentions": False}
+
+
+def free_gpu() -> None:
+    """Give back what a run (or a failed one: its traceback's frames hold
+    tensors in a cycle until the collector runs) left on the GPU."""
+    import gc
+
+    gc.collect()
+    try:
+        import torch
+    except ImportError:
+        return
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
