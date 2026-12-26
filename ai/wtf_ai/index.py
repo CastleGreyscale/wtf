@@ -6,6 +6,11 @@
             item is looked at again.
     frames  an item's vectors, one per frame looked at, with the time into
             it (seconds; None for a still), per model, as fp16 blobs.
+    transcripts  an item's transcript: its own content key (the item's may
+            move on with its frames), language, whether speakers were told
+            apart.
+    lines   the transcript's lines: start, end, speaker, text.
+    speakers  names given to an item's speakers in WTF.
 
 Vectors live in SQLite rather than shard files: replacing an item is one
 delete and one insert, nothing is left orphaned, and the index is a single
@@ -41,6 +46,29 @@ CREATE TABLE IF NOT EXISTS frames (
     vec BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS frames_item ON frames(item, model);
+CREATE TABLE IF NOT EXISTS transcripts (
+    item INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    language TEXT NOT NULL,
+    diarized INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    made REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lines (
+    id INTEGER PRIMARY KEY,
+    item INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    start REAL NOT NULL,
+    end REAL NOT NULL,
+    speaker TEXT,
+    text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS lines_item ON lines(item, start);
+CREATE TABLE IF NOT EXISTS speakers (
+    item INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (item, label)
+);
 """
 
 
@@ -145,10 +173,106 @@ class Index:
             return None
         return np.stack([np.frombuffer(b, dtype=np.float16) for (b,) in rows])
 
+    # ── Transcripts ──────────────────────────────────────────────────────
+
+    def _item(self, path: str, kind: str, key: str) -> int:
+        """`path`'s row, made if it has none (an existing one keeps its key:
+        that's its frames')."""
+        self._db.execute(
+            "INSERT INTO items (path, kind, key, indexed) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(path) DO NOTHING",
+            (path, kind, key, time.time()),
+        )
+        (item,) = self._db.execute("SELECT id FROM items WHERE path = ?", (path,)).fetchone()
+        return item
+
+    def transcript_todo(
+        self, items: list[tuple[str, str]], language: str | None, speakers: bool
+    ) -> list[str]:
+        """Of `items` (path, key), those with no transcript as they are now,
+        or one in another language than asked, or without the speakers
+        asked for."""
+        with self._lock:
+            have = {
+                p: (k, lang, bool(d))
+                for p, k, lang, d in self._db.execute(
+                    "SELECT items.path, t.key, t.language, t.diarized "
+                    "FROM transcripts t JOIN items ON items.id = t.item"
+                )
+            }
+        todo = []
+        for p, k in items:
+            h = have.get(p)
+            if (
+                h is None
+                or h[0] != k
+                or (language and h[1] != language)
+                or (speakers and not h[2])
+            ):
+                todo.append(p)
+        return todo
+
+    def put_transcript(
+        self, path: str, kind: str, key: str, model: str, language: str, diarized: bool,
+        lines: list,
+    ) -> None:
+        """`path`'s transcript, replacing what it had. Names given to its
+        speakers stay (the same voice usually gets the same label again)."""
+        with self._lock, self._db:
+            item = self._item(path, kind, key)
+            self._db.execute(
+                "INSERT OR REPLACE INTO transcripts VALUES (?, ?, ?, ?, ?, ?)",
+                (item, key, language, int(diarized), model, time.time()),
+            )
+            self._db.execute("DELETE FROM lines WHERE item = ?", (item,))
+            self._db.executemany(
+                "INSERT INTO lines (item, start, end, speaker, text) VALUES (?, ?, ?, ?, ?)",
+                [(item, ln.start, ln.end, ln.speaker, ln.text) for ln in lines],
+            )
+
+    def transcript(self, path: str) -> dict | None:
+        """`path`'s transcript: language, diarized, lines, and the names
+        given to its speakers; None if it has none."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT t.item, t.language, t.diarized FROM transcripts t "
+                "JOIN items ON items.id = t.item WHERE items.path = ?",
+                (path,),
+            ).fetchone()
+            if row is None:
+                return None
+            item, language, diarized = row
+            lines = self._db.execute(
+                "SELECT start, end, text, speaker FROM lines WHERE item = ? ORDER BY start, id",
+                (item,),
+            ).fetchall()
+            given = dict(
+                self._db.execute("SELECT label, name FROM speakers WHERE item = ?", (item,))
+            )
+        return {"language": language, "diarized": bool(diarized), "lines": lines, "given": given}
+
+    def name_speaker(self, path: str, label: str, name: str) -> bool:
+        """Call `path`'s speaker `label` `name` (empty: its default again)."""
+        with self._lock, self._db:
+            row = self._db.execute("SELECT id FROM items WHERE path = ?", (path,)).fetchone()
+            if row is None:
+                return False
+            if name.strip():
+                self._db.execute(
+                    "INSERT OR REPLACE INTO speakers VALUES (?, ?, ?)",
+                    (row[0], label, name.strip()),
+                )
+            else:
+                self._db.execute(
+                    "DELETE FROM speakers WHERE item = ? AND label = ?", (row[0], label)
+                )
+            return True
+
     def stats(self) -> dict:
         with self._lock:
             (items,) = self._db.execute("SELECT COUNT(*) FROM items").fetchone()
             by_model = dict(
                 self._db.execute("SELECT model, COUNT(*) FROM frames GROUP BY model").fetchall()
             )
-        return {"items": items, "frames": by_model}
+            (transcripts,) = self._db.execute("SELECT COUNT(*) FROM transcripts").fetchone()
+        return {"items": items, "frames": by_model, "transcripts": transcripts}

@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 
-/** Keep a panel of size `r` at (x, y) on screen, flipping to `alt` (x or y) near an edge. */
-function place(x, y, r, altX = x - r.width, altY = y - r.height) {
+/**
+ * Keep a panel of size `r` at (x, y) on screen, flipping near an edge: to
+ * `altX`, and to end at `bottom` (a submenu: level with its item) or above y.
+ */
+function place(x, y, r, altX = x - r.width, bottom = y) {
   return {
     left: x + r.width > window.innerWidth - 4 ? Math.max(4, altX) : x,
-    top: y + r.height > window.innerHeight - 4 ? Math.max(4, altY) : y,
+    top: y + r.height > window.innerHeight - 4 ? Math.max(4, Math.min(bottom, window.innerHeight - 4) - r.height) : y,
   };
 }
 
@@ -25,7 +28,7 @@ function Panel({ entries, at, onChoose, onBack, autoFocus }) {
 
   useLayoutEffect(() => {
     const r = ref.current.getBoundingClientRect();
-    setPos(place(at.x, at.y, r, at.altX, at.altY));
+    setPos(place(at.x, at.y, r, at.altX, at.bottom));
     ref.current.focus();
   }, [at]);
 
@@ -36,7 +39,7 @@ function Panel({ entries, at, onChoose, onBack, autoFocus }) {
 
   const openSub = (i, focus) => {
     const r = buttons.current[i].getBoundingClientRect();
-    setSub({ index: i, focus, at: { x: r.right - 2, y: r.top - 4, altX: r.left - 2 - 220, altY: r.bottom } });
+    setSub({ index: i, focus, at: { x: r.right - 2, y: r.top - 4, altX: r.left - 2 - 220, bottom: r.bottom + 4 } });
   };
 
   const choose = (i) => {

@@ -8,8 +8,9 @@
 //!   pictures (EXR): one ffmpeg decodes to float, the viewer's own
 //!   `Transform` makes display values here, and a second ffmpeg encodes,
 //!   so the file looks as the large view does, highlights and all.
-//!   `Run::Work` is WTF's own code (indexing for search), which makes no
-//!   file (`Output::None`): it reports progress and checks for cancel.
+//!   `Run::Work` is WTF's own code (indexing for search, subtitles): it
+//!   reports progress and checks for cancel, and makes either no file
+//!   (`Output::None`) or one, written to `Progress::part`.
 //! - **No half files.** ffmpeg writes `.<name>.wtfpart.<ext>` beside the
 //!   output (a folder of frames: `.<name>.wtfpart/`), renamed once it's
 //!   finished; a failed or cancelled job's part is removed.
@@ -212,9 +213,16 @@ pub struct Progress<'a> {
     inner: &'a Inner,
     id: JobId,
     last: Mutex<Instant>,
+    part: Option<&'a Path>,
 }
 
 impl Progress<'_> {
+    /// Where a job with an output writes it (renamed to the output once
+    /// the job is done); None for `Output::None`.
+    pub fn part(&self) -> Option<&Path> {
+        self.part
+    }
+
     /// `n` of the job's `frames` done (in its unit).
     pub fn done(&self, n: u64) {
         self.inner.advance(self.id, n, &mut lock(&self.last));
@@ -516,8 +524,8 @@ impl Inner {
                 }
             };
             self.emit(id);
-            let result = if let Run::Work(w) = &job.run {
-                self.work_fn(id, w)
+            let result = if let (Run::Work(w), Output::None) = (&job.run, &job.kind) {
+                self.work_fn(id, w, None)
             } else {
                 let part = part_path(&job.output, &job.kind);
                 let result = self.run(id, &job, &part);
@@ -591,8 +599,8 @@ impl Inner {
         }
     }
 
-    fn work_fn(&self, id: JobId, w: &Work) -> Result<(), Halt> {
-        let progress = Progress { inner: self, id, last: Mutex::new(Instant::now()) };
+    fn work_fn(&self, id: JobId, w: &Work, part: Option<&Path>) -> Result<(), Halt> {
+        let progress = Progress { inner: self, id, last: Mutex::new(Instant::now()), part };
         let result = (w.run)(&progress);
         if self.cancelled(id) {
             return Err(Halt::Cancelled);
@@ -623,7 +631,7 @@ impl Inner {
                 Ok(())
             }
             Run::Piped { decode, encode, w, h, pix } => self.piped(id, decode, encode, (*w, *h), *pix, &out),
-            Run::Work(w) => self.work_fn(id, w),
+            Run::Work(w) => self.work_fn(id, w, Some(&out)),
         }
     }
 
@@ -1235,5 +1243,35 @@ mod tests {
         }
         t.cancel(id);
         assert_eq!(wait_for(&t, id).status, Status::Cancelled);
+    }
+
+    #[test]
+    fn work_jobs_can_make_a_file() {
+        let (t, _) = tasker();
+        let dir = std::env::temp_dir().join(format!("wtf-work-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let output = dir.join("clip.srt");
+        std::fs::write(&output, "taken").unwrap();
+        let job = |fail: bool| Job {
+            kind: Output::File,
+            output: output.clone(),
+            run: Run::Work(Work::new("items", move |p| {
+                let part = p.part().expect("a part file");
+                assert!(part.file_name().unwrap().to_string_lossy().contains(".wtfpart"));
+                std::fs::write(part, "1\n00:00:00,000 --> 00:00:01,000\nHi\n").unwrap();
+                if fail { Err("no".into()) } else { Ok(()) }
+            })),
+            ..work_job(Work::new("items", |_| Ok(())))
+        };
+        let id = t.add(job(false)).unwrap();
+        let v = wait_for(&t, id);
+        // Never over a file that's there: " (2)".
+        assert_eq!((v.status, v.output.clone()), (Status::Done, dir.join("clip (2).srt")));
+        assert!(std::fs::read_to_string(&v.output).unwrap().contains("Hi"));
+        let id = t.add(job(true)).unwrap();
+        let v = wait_for(&t, id);
+        assert_eq!(v.status, Status::Failed);
+        assert!(!v.output.exists() && !part_path(&v.output, &Output::File).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

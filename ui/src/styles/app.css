@@ -641,7 +641,7 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 /* The task dialog: radio rows that read as choices, not form controls. */
 .wtf-modal-back:has(.wtf-task) { padding-top: 8vh; }
 /* Seven tasks and their settings: scrolls in a short window. */
-.wtf-task { max-height: calc(100vh - 2 * var(--spacing-xl)); overflow-y: auto; }
+.wtf-task { max-height: calc(92vh - var(--spacing-xl)); overflow-y: auto; }
 .wtf-task-group { margin: 0 0 var(--spacing-md); padding: 0; border: 0; min-width: 0; }
 .wtf-task-group legend { padding: 0; }
 .wtf-task input[type=radio] { accent-color: var(--color-accent-strong); margin: 0; flex: none; }
@@ -746,9 +746,15 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   flex-direction: column;
   background: var(--color-well);
 }
+.wtf-viewer-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
 .wtf-viewer-stage {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
   /* The well, not black: true black in a frame stays visible. */
@@ -907,3 +913,58 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   color: var(--color-accent);
   font-size: var(--font-size-xs);
 }
+
+/* The large view's transcript */
+.wtf-tx {
+  flex: none;
+  width: 340px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--color-border);
+  background: var(--color-panel, var(--color-well));
+}
+.wtf-tx-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+.wtf-tx-head .dim { font-weight: 400; font-size: var(--font-size-xs); }
+.wtf-tx-lines { flex: 1; min-height: 0; overflow-y: auto; padding: var(--spacing-xs-sm) 0; }
+.wtf-tx-line {
+  padding: var(--spacing-2xs) var(--spacing-md);
+  border-left: 2px solid transparent;
+  cursor: pointer;
+}
+.wtf-tx-line.turn { margin-top: var(--spacing-sm); }
+.wtf-tx-line:hover { background: var(--color-hover, rgba(255, 255, 255, 0.04)); }
+.wtf-tx-line.now { border-left-color: var(--color-accent); background: rgba(255, 255, 255, 0.06); }
+.wtf-tx-meta { display: flex; align-items: baseline; gap: var(--spacing-sm); font-size: var(--font-size-xs); }
+.wtf-tx-text { font-size: var(--font-size-sm); line-height: 1.45; color: var(--color-text-secondary); user-select: text; }
+.wtf-tx-line.now .wtf-tx-text { color: var(--color-text); }
+.wtf-tx-who {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-accent);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  cursor: text;
+}
+.wtf-tx-who:hover { text-decoration: underline; }
+.wtf-tx-rename {
+  width: 140px;
+  padding: 0 var(--spacing-2xs);
+  background: var(--input-bg);
+  border: 1px solid var(--color-accent-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+  outline: none;
+}
+.wtf-viewer-txbtn { cursor: pointer; background: none; border-color: var(--input-border); color: var(--color-text-secondary); }
+.wtf-viewer-txbtn.on { border-color: var(--color-accent-strong); color: var(--color-accent); }
+.wtf-viewer-txbtn:disabled { cursor: default; opacity: 0.6; }

@@ -13,6 +13,7 @@
 
 pub mod names;
 pub mod search;
+pub mod transcribe;
 
 use std::io::{Read, Seek, SeekFrom};
 use std::net::TcpStream;
@@ -36,6 +37,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Embedding a batch of frames, or the first search loading the model.
 const WORK_TIMEOUT: Duration = Duration::from_secs(300);
+/// Transcribing: a long interview, the first time (models to load).
+const LONG_TIMEOUT: Duration = Duration::from_secs(4 * 3600);
 /// How much of `ai.log` a failed start shows.
 const LOG_TAIL: u64 = 1200;
 
@@ -106,32 +109,56 @@ impl Ai {
         body: &serde_json::Value,
     ) -> Result<T, String> {
         let base = base(config)?;
-        let mut resp = self
+        let resp = self
             .work
             .post(format!("{base}{route}"))
             .header("content-type", "application/json")
             .send(body.to_string())
             .map_err(|e| unreachable(base, &e))?;
-        let status = resp.status();
-        let text = resp
-            .body_mut()
-            .with_config()
-            .limit(64 << 20)
-            .read_to_string()
-            .map_err(|e| format!("{base}: {e}"))?;
-        if !status.is_success() {
-            #[derive(Deserialize)]
-            struct Detail {
-                detail: serde_json::Value,
-            }
-            let why = match serde_json::from_str::<Detail>(&text) {
-                Ok(Detail { detail: serde_json::Value::String(s) }) => s,
-                Ok(Detail { detail }) => detail.to_string(),
-                Err(_) => text.trim().chars().take(300).collect(),
-            };
-            return Err(format!("The AI backend: {why}"));
+        answer(base, route, resp)
+    }
+
+    /// GET `route` with `query`; None when the backend says 404 (it has no
+    /// such thing).
+    pub fn get<T: DeserializeOwned>(
+        &self,
+        config: &AiConfig,
+        route: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Option<T>, String> {
+        let base = base(config)?;
+        let mut req = self.work.get(format!("{base}{route}"));
+        for (k, v) in query {
+            req = req.query(*k, *v);
         }
-        serde_json::from_str(&text).map_err(|e| format!("{base}{route}: {e}"))
+        let resp = req.call().map_err(|e| unreachable(base, &e))?;
+        if resp.status() == 404 {
+            return Ok(None);
+        }
+        answer(base, route, resp).map(Some)
+    }
+
+    /// POST a WAV to `route` with `query`, waiting as long as it takes.
+    pub fn post_wav<T: DeserializeOwned>(
+        &self,
+        config: &AiConfig,
+        route: &str,
+        query: &[(&str, &str)],
+        wav: &[u8],
+    ) -> Result<T, String> {
+        let base = base(config)?;
+        let mut req = self.work.post(format!("{base}{route}"));
+        for (k, v) in query {
+            req = req.query(*k, *v);
+        }
+        let resp = req
+            .header("content-type", "audio/wav")
+            .config()
+            .timeout_global(Some(LONG_TIMEOUT))
+            .build()
+            .send(wav)
+            .map_err(|e| unreachable(base, &e))?;
+        answer(base, route, resp)
     }
 
     /// Its `/health`, or why not.
@@ -283,6 +310,30 @@ impl Drop for Ai {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// A backend answer: its JSON, or what it said went wrong.
+fn answer<T: DeserializeOwned>(
+    base: &str,
+    route: &str,
+    mut resp: ureq::http::Response<ureq::Body>,
+) -> Result<T, String> {
+    let status = resp.status();
+    let text =
+        resp.body_mut().with_config().limit(64 << 20).read_to_string().map_err(|e| format!("{base}: {e}"))?;
+    if !status.is_success() {
+        #[derive(Deserialize)]
+        struct Detail {
+            detail: serde_json::Value,
+        }
+        let why = match serde_json::from_str::<Detail>(&text) {
+            Ok(Detail { detail: serde_json::Value::String(s) }) => s,
+            Ok(Detail { detail }) => detail.to_string(),
+            Err(_) => text.trim().chars().take(300).collect(),
+        };
+        return Err(format!("The AI backend: {why}"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("{base}{route}: {e}"))
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

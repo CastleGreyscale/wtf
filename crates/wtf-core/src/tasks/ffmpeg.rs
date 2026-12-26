@@ -886,6 +886,20 @@ pub fn media_in(targets: Vec<Target>, most: usize, config: &Config) -> Result<Ve
     expand_with(targets, &made, &keep, most)
 }
 
+/// The videos and sound files in `targets` (folders walked as
+/// `targets_for` does), at most `most`: what transcribing looks at.
+pub fn sound_in(targets: Vec<Target>, most: usize, config: &Config) -> Result<Vec<Target>, String> {
+    let made = |name: &str| made_here(name, config);
+    let keep = |t: &Target| match t {
+        Target::Sequence { .. } => false,
+        Target::Path(p) => matches!(
+            media_class(&p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()),
+            MediaClass::Video | MediaClass::Audio
+        ),
+    };
+    expand_with(targets, &made, &keep, most)
+}
+
 /// What `preset` takes from a folder: sequences and videos, and pictures
 /// for one that takes stills.
 fn takes(preset: Option<&Preset>) -> impl Fn(&Target) -> bool {

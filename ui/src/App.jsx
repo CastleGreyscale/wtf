@@ -26,6 +26,8 @@ const RESULTS_RO = "Search results: right-click → Show in folder to change it 
 const same = (a, b) => (typeof a === 'string' || typeof b === 'string' ? a === b : JSON.stringify(a) === JSON.stringify(b));
 /** What find similar and indexing look at: pictures, videos, sequences. */
 const forSearch = (item) => item.kind === 'seq' || item.media === 'video' || item.media === 'image';
+/** What transcribing takes: videos and sound files. */
+const forSound = (item) => item.kind === 'file' && (item.media === 'video' || item.media === 'audio');
 const NO_AI = "The AI backend isn't set up: see the footer's AI button";
 // How long an operation's "select what it made" waits for the listing that
 // shows it, before giving up (a folder whose watch is slow, say).
@@ -46,6 +48,7 @@ const forTask = (item) => item.kind === 'seq' || item.kind === 'dir' || item.med
  * its types: extensions, or video / image / audio / sequence / *.
  */
 const takes = (p, item) => {
+  if (p.subtitles) return item.kind === 'dir' || (item.kind === 'file' && (item.media === 'video' || item.media === 'audio'));
   if (!p.recipe) return forTask(item);
   if (item.kind === 'dir') return true;
   const seq = item.kind === 'seq';
@@ -253,6 +256,15 @@ export default function App() {
     pendingSelect.current = { names: new Set([item.name]), at: Date.now() };
     relist();
   };
+  const transcribeItems = async (picked) => {
+    try {
+      await api.aiTranscribe(picked);
+      const what = picked.length === 1 ? picked[0].name : plural(picked.length, 'item');
+      toast(`Transcribing ${what}: see the footer's tasks`, 3000);
+    } catch (e) {
+      toast(String(e), 7000);
+    }
+  };
   const indexItems = async (picked) => {
     try {
       await api.aiIndex(picked);
@@ -392,11 +404,19 @@ export default function App() {
       onClick: () => indexItems(picked.filter((i) => forSearch(i) || i.kind === 'dir')),
       ...(indexOff ? { disabled: true, title: indexOff } : {}),
     };
+    const soundOff = ai.status?.state === 'none' ? NO_AI
+      : picked.some((i) => forSound(i) || i.kind === 'dir') ? null : 'Transcribing takes videos, sound files and folders';
+    const transcribe = {
+      label: 'Transcribe',
+      onClick: () => transcribeItems(picked.filter((i) => forSound(i) || i.kind === 'dir')),
+      ...(soundOff ? { disabled: true, title: soundOff } : {}),
+    };
     return [
       ...presets.filter((p) => !p.recipe).map(entry),
       ...(mine.length ? ['-', ...mine.map(entry)] : []),
       '-',
       index,
+      transcribe,
     ];
   };
 
@@ -626,7 +646,7 @@ export default function App() {
       {
         label: 'Tasks',
         keys: 'Ctrl+T',
-        ...(pickedItems().some((i) => forAnyTask(i) || forSearch(i))
+        ...(pickedItems().some((i) => forAnyTask(i) || forSearch(i) || forSound(i))
           ? { submenu: taskEntries() }
           : { disabled: true, title: NO_TASK }),
       },
@@ -858,6 +878,8 @@ export default function App() {
             placeholder={[preview, thumb].find((p) => p?.state === 'ok')?.url ?? null}
             neighbours={neighbours}
             at={cwd?.results?.hits.get(selected)?.t ?? null}
+            transcripts={!ai.status || ai.status.state === 'none' ? false : ai.status.state === 'ready' ? 'auto' : 'ask'}
+            onAiStarted={ai.check}
             onStep={stepItem}
             onClose={closeViewer}
             onColour={refresh}

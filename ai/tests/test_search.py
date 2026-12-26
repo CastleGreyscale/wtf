@@ -102,7 +102,9 @@ def test_search_within_folders_and_kinds(client):
 def test_reindexing_replaces_an_items_frames(client):
     put(client, "/a.mov", "red", "red")
     put(client, "/a.mov", "green", key="2")
-    assert client.get("/index/stats").json() == {"items": 1, "frames": {"siglip2": 1}}
+    assert client.get("/index/stats").json() == {
+        "items": 1, "frames": {"siglip2": 1}, "transcripts": 0
+    }
     hits = client.post("/search", json={"q": "green"}).json()["hits"]
     assert hits[0]["path"] == "/a.mov" and hits[0]["score"] > 0.9
 

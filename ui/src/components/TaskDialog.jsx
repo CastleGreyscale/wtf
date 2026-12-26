@@ -12,6 +12,23 @@ const SIZES = [
 ];
 const memoryKey = (id) => `wtf.task.${id}`;
 const BURN_KEY = 'wtf.task.burn';
+/** What Transcribe can be told the speech is in ('' = Whisper finds out). */
+const LANGUAGES = [
+  ['', 'Language: detect'],
+  ['en', 'English'],
+  ['es', 'Spanish'],
+  ['fr', 'French'],
+  ['de', 'German'],
+  ['it', 'Italian'],
+  ['pt', 'Portuguese'],
+  ['nl', 'Dutch'],
+  ['ja', 'Japanese'],
+  ['ko', 'Korean'],
+  ['zh', 'Chinese'],
+  ['ru', 'Russian'],
+  ['ar', 'Arabic'],
+  ['hi', 'Hindi'],
+];
 const SLOT_NAMES = ['Top left', 'Top centre', 'Top right', 'Bottom left', 'Bottom centre', 'Bottom right'];
 const TOKENS = ['shot', 'version', 'name', 'file', 'frame', 'timecode', 'range', 'fps', 'res', 'colour', 'codec', 'date', 'project', 'user'];
 const BURN_DEFAULT = {
@@ -76,6 +93,8 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
       place,
       sub: m.sub ?? p.folder,
       dir: m.dir ?? '',
+      language: m.language ?? '',
+      speakers: m.speakers ?? true,
     };
   }
 
@@ -104,6 +123,7 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
     folder: opts.place === 'beside' ? opts.sub : opts.place === 'folder' ? opts.dir : null,
     project: project?.root ?? null,
     burn: burning ? { ...texts, date: today(), project: project?.name ?? '' } : null,
+    ...(preset.subtitles ? { language: opts.language || null, speakers: opts.speakers } : {}),
   };
   const specKey = JSON.stringify(spec);
 
@@ -184,6 +204,27 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
             </div>
             <div className="wtf-modal-note">
               Makes <span className="mono">{recipe.output || '(no output name)'}</span>, for {recipe.types.join(', ')}. Change it in config.toml.
+            </div>
+          </fieldset>
+        ) : preset.subtitles ? (
+          <fieldset className="wtf-task-group">
+            <legend className="wtf-modal-label">Subtitles</legend>
+            <div className="wtf-task-row">
+              <select className="wtf-modal-input" value={codec?.id ?? ''} onChange={set('codec')} aria-label="Format">
+                {preset.codecs.map((c) => (
+                  <option key={c.id} value={c.id}>{c.label} · .{c.ext}</option>
+                ))}
+              </select>
+              <select className="wtf-modal-input" value={opts.language} onChange={set('language')} aria-label="Language">
+                {LANGUAGES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </select>
+            </div>
+            <label className="wtf-task-check">
+              <input type="checkbox" checked={opts.speakers} onChange={(e) => setOpts((o) => ({ ...o, speakers: e.target.checked }))} />
+              Speaker labels
+            </label>
+            <div className="wtf-modal-note">
+              From the transcript, transcribed first where there isn't one yet. The language and speaker labels apply when it transcribes.
             </div>
           </fieldset>
         ) : (
