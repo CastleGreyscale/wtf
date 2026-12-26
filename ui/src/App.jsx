@@ -48,6 +48,7 @@ const forTask = (item) => item.kind === 'seq' || item.kind === 'dir' || item.med
  * its types: extensions, or video / image / audio / sequence / *.
  */
 const takes = (p, item) => {
+  if (p.fuk) return forFuk(p.fuk.task, item);
   if (p.subtitles) return item.kind === 'dir' || (item.kind === 'file' && (item.media === 'video' || item.media === 'audio'));
   if (!p.recipe) return forTask(item);
   if (item.kind === 'dir') return true;
@@ -59,6 +60,12 @@ const takes = (p, item) => {
           : (item.ext ?? '').toLowerCase() === t);
 };
 const NO_TASK = 'Tasks take videos, image sequences, pictures and folders';
+/** What FUK's SDR → HDR refuses: pictures already float. */
+const NOT_SDR = ['exr', 'hdr', 'dpx'];
+/** FUK's tasks: Upres takes movies; SDR → HDR movies and 8-bit stills (and folders). */
+const forFuk = (task, item) => item.kind === 'dir' || (item.kind === 'file' && (item.media === 'video'
+  || (task === 'hdr' && item.media === 'image' && !NOT_SDR.includes((item.ext ?? '').toLowerCase()))));
+const FUK_TAKES = { hdr: 'SDR → HDR takes movies, 8-bit stills and folders', upres: 'Upres takes movies and folders' };
 const LAST_TASK = 'wtf.task.last';
 /** `dir` is `root` or somewhere under it. */
 const within = (dir, root) => !!dir && !!root && dir.startsWith(root)
@@ -393,9 +400,12 @@ export default function App() {
     const entry = (p) => ({
       label: p.label,
       onClick: () => openTasks(p.id),
-      ...(pickedItems().some((i) => takes(p, i)) ? {} : { disabled: true, title: p.recipe ? `Takes ${p.recipe.types.join(', ')}` : NO_TASK }),
+      ...(p.fuk?.off ? { disabled: true, title: p.fuk.off }
+        : pickedItems().some((i) => takes(p, i)) ? {}
+          : { disabled: true, title: p.recipe ? `Takes ${p.recipe.types.join(', ')}` : p.fuk ? FUK_TAKES[p.fuk.task] : NO_TASK }),
     });
     const mine = presets.filter((p) => p.recipe);
+    const fuk = presets.filter((p) => p.fuk);
     const picked = pickedItems();
     const indexOff = ai.status?.state === 'none' ? NO_AI
       : picked.some((i) => forSearch(i) || i.kind === 'dir') ? null : 'Indexing takes pictures, videos, sequences and folders';
@@ -412,7 +422,8 @@ export default function App() {
       ...(soundOff ? { disabled: true, title: soundOff } : {}),
     };
     return [
-      ...presets.filter((p) => !p.recipe).map(entry),
+      ...presets.filter((p) => !p.recipe && !p.fuk).map(entry),
+      ...(fuk.length ? ['-', ...fuk.map(entry)] : []),
       ...(mine.length ? ['-', ...mine.map(entry)] : []),
       '-',
       index,
@@ -426,14 +437,22 @@ export default function App() {
     const list = asked ? presets : await api.taskPresets().then((l) => { setPresets(l); return l; }, () => presets);
     const preset = asked ?? localStorage.getItem(LAST_TASK);
     const named = list.find((p) => p.id === asked);
-    const picked = pickedItems().filter((i) => (named ? takes(named, i) : list.some((p) => takes(p, i))));
+    if (named?.fuk?.off) {
+      toast(named.fuk.off, 5000);
+      return;
+    }
+    // FUK's when it's off: not to be opened on.
+    const usable = (p) => !p.fuk?.off;
+    const picked = pickedItems().filter((i) => (named ? takes(named, i) : list.some((p) => usable(p) && takes(p, i))));
     if (!picked.length || !list.length) {
-      if (pickedItems().length) toast(named?.recipe ? `${named.label} takes ${named.recipe.types.join(', ')}` : NO_TASK);
+      if (pickedItems().length) {
+        toast(named?.recipe ? `${named.label} takes ${named.recipe.types.join(', ')}` : named?.fuk ? FUK_TAKES[named.fuk.task] : NO_TASK);
+      }
       return;
     }
     // Only pictures: a task that takes them (Frames), not one that'd refuse them all.
     const stills = picked.every((i) => i.kind === 'file' && i.media === 'image');
-    const fits = (p) => p && picked.some((i) => takes(p, i)) && (asked || p.recipe || !stills || p.stills);
+    const fits = (p) => p && usable(p) && picked.some((i) => takes(p, i)) && (asked || p.recipe || !stills || p.stills);
     const chosen = list.find((p) => p.id === preset);
     const id = fits(chosen) ? chosen.id : (list.find(fits) ?? list[0]).id;
     setTaskDialog({ items: picked, preset: id });

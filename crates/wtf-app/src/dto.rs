@@ -1024,6 +1024,30 @@ pub struct PresetDto {
     /// Subtitles: its "codecs" are file formats, it takes videos and sound
     /// files, and it has a language and speakers instead of size and colour.
     subtitles: bool,
+    /// One of FUK's (`wtf_core::fuk`): its "codecs" are EXR colour spaces
+    /// (SDR → HDR) or movie / frames (Upres).
+    fuk: Option<FukDto>,
+}
+
+/// A FUK task's own settings, and whether it can run now.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FukDto {
+    /// "hdr" | "upres"
+    task: &'static str,
+    /// Why it can't run now (FUK isn't running...); None: it can.
+    off: Option<String>,
+    /// Upres: the upscalers this FUK has.
+    models: Vec<ModelDto>,
+    scales: Vec<u32>,
+    /// What's worth knowing (SeedVR2 not downloaded...).
+    hint: Option<String>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct ModelDto {
+    id: &'static str,
+    label: &'static str,
 }
 
 impl PresetDto {
@@ -1045,6 +1069,77 @@ impl PresetDto {
             keep_name: false,
             recipe: None,
             subtitles: true,
+            fuk: None,
+        }
+    }
+
+    /// SDR → HDR in FUK, as the dialog lists it, given how FUK is.
+    pub fn fuk_hdr(state: &wtf_core::fuk::State) -> PresetDto {
+        use wtf_core::fuk::{HDR, State};
+        const SPACES: [(&str, &str); 3] =
+            [("acescg", "ACEScg"), ("srgb_linear", "Linear Rec.709"), ("acescct", "ACEScct")];
+        let (off, spaces) = match state {
+            State::Off(why) => (Some(why.clone()), Vec::new()),
+            State::Ready(c) => match &c.hdr {
+                Ok(spaces) => (None, spaces.clone()),
+                Err(why) => (Some(why.clone()), Vec::new()),
+            },
+        };
+        PresetDto {
+            id: HDR.into(),
+            label: "SDR → HDR (FUK)".into(),
+            note: "An 8-bit movie or still made HDR by FUK: EXR frames and an HLG master".into(),
+            shown: false,
+            folder: String::new(),
+            stills: true,
+            codecs: SPACES
+                .iter()
+                .filter(|(id, _)| spaces.is_empty() || spaces.iter().any(|s| s == id))
+                .map(|&(id, label)| CodecDto { id, label, ext: "exr", kind: "frames", display: false })
+                .collect(),
+            size: "original",
+            keep_name: false,
+            recipe: None,
+            subtitles: false,
+            fuk: Some(FukDto { task: "hdr", off, models: Vec::new(), scales: Vec::new(), hint: None }),
+        }
+    }
+
+    /// Upres in FUK.
+    pub fn fuk_upres(state: &wtf_core::fuk::State) -> PresetDto {
+        use wtf_core::fuk::{State, UPRES};
+        const MODELS: [(&str, &str); 2] = [("realesrgan", "Real-ESRGAN"), ("seedvr2", "SeedVR2")];
+        let (off, models, hint) = match state {
+            State::Off(why) => (Some(why.clone()), vec![MODELS[0]], None),
+            State::Ready(c) => {
+                let models: Vec<_> =
+                    MODELS.into_iter().filter(|(id, _)| c.upscalers.iter().any(|m| m == id)).collect();
+                let off = models.is_empty().then(|| "This FUK has no video upscaler".to_owned());
+                (off, models, c.seedvr2_off.clone())
+            }
+        };
+        PresetDto {
+            id: UPRES.into(),
+            label: "Upres (FUK)".into(),
+            note: "A movie made ×2 or ×4 the size by FUK".into(),
+            shown: false,
+            folder: String::new(),
+            stills: false,
+            codecs: vec![
+                CodecDto { id: "mp4", label: "Movie", ext: "mp4", kind: "movie", display: false },
+                CodecDto { id: "png", label: "PNG frames", ext: "png", kind: "frames", display: false },
+            ],
+            size: "original",
+            keep_name: false,
+            recipe: None,
+            subtitles: false,
+            fuk: Some(FukDto {
+                task: "upres",
+                off,
+                models: models.into_iter().map(|(id, label)| ModelDto { id, label }).collect(),
+                scales: vec![2, 4],
+                hint,
+            }),
         }
     }
 }
@@ -1080,6 +1175,7 @@ impl From<&wtf_core::config::Recipe> for PresetDto {
                 types,
             }),
             subtitles: false,
+            fuk: None,
         }
     }
 }
@@ -1123,6 +1219,7 @@ impl From<&wtf_core::tasks::ffmpeg::Preset> for PresetDto {
             keep_name: p.keep_name,
             recipe: None,
             subtitles: false,
+            fuk: None,
         }
     }
 }
@@ -1150,6 +1247,14 @@ pub struct SpecDto {
     language: Option<String>,
     #[serde(default = "yes")]
     speakers: bool,
+    /// FUK's Upres: the upscaler and the factor.
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    scale: Option<u32>,
+    /// FUK's SDR → HDR: twice the frames, steadier.
+    #[serde(default)]
+    high_quality: bool,
 }
 
 fn yes() -> bool {
@@ -1189,6 +1294,33 @@ impl SpecDto {
     /// Is it the subtitles task (not ffmpeg's)?
     pub fn is_subtitles(&self) -> bool {
         self.preset == wtf_core::ai::transcribe::SUBTITLES
+    }
+
+    /// Is it one of FUK's?
+    pub fn is_fuk(&self) -> bool {
+        self.preset == wtf_core::fuk::HDR || self.preset == wtf_core::fuk::UPRES
+    }
+
+    /// Is it FUK's SDR → HDR (else its Upres)?
+    pub fn is_hdr(&self) -> bool {
+        self.preset == wtf_core::fuk::HDR
+    }
+
+    /// SDR → HDR's settings.
+    pub fn hdr_opts(&self) -> wtf_core::fuk::HdrOpts {
+        wtf_core::fuk::HdrOpts {
+            colorspace: self.codec.clone().unwrap_or_else(|| "acescg".into()),
+            high_quality: self.high_quality,
+        }
+    }
+
+    /// Upres's settings.
+    pub fn upres_opts(&self) -> wtf_core::fuk::UpresOpts {
+        wtf_core::fuk::UpresOpts {
+            model: self.model.clone().unwrap_or_else(|| "realesrgan".into()),
+            scale: self.scale.unwrap_or(2),
+            frames: self.codec.as_deref() == Some("png"),
+        }
     }
 
     /// The format (or codec) asked for.

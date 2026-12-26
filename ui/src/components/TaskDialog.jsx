@@ -95,6 +95,9 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
       dir: m.dir ?? '',
       language: m.language ?? '',
       speakers: m.speakers ?? true,
+      model: p.fuk?.models.some((x) => x.id === m.model) ? m.model : p.fuk?.models[0]?.id ?? null,
+      scale: p.fuk?.scales.includes(m.scale) ? m.scale : p.fuk?.scales[0] ?? null,
+      highQuality: m.highQuality ?? false,
     };
   }
 
@@ -124,6 +127,8 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
     project: project?.root ?? null,
     burn: burning ? { ...texts, date: today(), project: project?.name ?? '' } : null,
     ...(preset.subtitles ? { language: opts.language || null, speakers: opts.speakers } : {}),
+    ...(preset.fuk?.task === 'upres' ? { model: opts.model, scale: opts.scale } : {}),
+    ...(preset.fuk?.task === 'hdr' ? { highQuality: opts.highQuality } : {}),
   };
   const specKey = JSON.stringify(spec);
 
@@ -185,11 +190,12 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
           {presets.map((p, i) => (
             <Fragment key={p.id}>
               {p.recipe && !presets[i - 1]?.recipe && <div className="wtf-task-mine">Yours, from config.toml</div>}
-              <label className={`wtf-task-choice${p.id === preset.id ? ' on' : ''}`}>
-                <input type="radio" name="preset" checked={p.id === preset.id} onChange={() => pick(p.id)} />
+              {p.fuk && !presets[i - 1]?.fuk && <div className="wtf-task-mine">Run in FUK</div>}
+              <label className={`wtf-task-choice${p.id === preset.id ? ' on' : ''}${p.fuk?.off ? ' off' : ''}`} title={p.fuk?.off ?? undefined}>
+                <input type="radio" name="preset" checked={p.id === preset.id} disabled={!!p.fuk?.off} onChange={() => pick(p.id)} />
                 <span>
                   <span className="wtf-task-choice-label">{p.label}</span>
-                  <span className="wtf-task-choice-note">{p.note}</span>
+                  <span className="wtf-task-choice-note">{p.fuk?.off ?? p.note}</span>
                 </span>
               </label>
             </Fragment>
@@ -204,6 +210,48 @@ export default function TaskDialog({ items, presets, initial, project, readOnly,
             </div>
             <div className="wtf-modal-note">
               Makes <span className="mono">{recipe.output || '(no output name)'}</span>, for {recipe.types.join(', ')}. Change it in config.toml.
+            </div>
+          </fieldset>
+        ) : preset.fuk?.task === 'hdr' ? (
+          <fieldset className="wtf-task-group">
+            <legend className="wtf-modal-label">SDR → HDR</legend>
+            <div className="wtf-task-row">
+              <select className="wtf-modal-input" value={codec?.id ?? ''} onChange={set('codec')} aria-label="EXR colour space">
+                {preset.codecs.map((c) => (
+                  <option key={c.id} value={c.id}>EXR · {c.label}</option>
+                ))}
+              </select>
+            </div>
+            <label className="wtf-task-check">
+              <input type="checkbox" checked={opts.highQuality} onChange={(e) => setOpts((o) => ({ ...o, highQuality: e.target.checked }))} />
+              High quality (steadier, about twice as long)
+            </label>
+            <div className="wtf-modal-note">
+              A movie makes a folder of EXR frames and an HLG master beside it; a still, one EXR. FUK keeps its own copy in its history.
+            </div>
+          </fieldset>
+        ) : preset.fuk?.task === 'upres' ? (
+          <fieldset className="wtf-task-group">
+            <legend className="wtf-modal-label">Upres</legend>
+            <div className="wtf-task-row">
+              <select className="wtf-modal-input" value={opts.model ?? ''} onChange={set('model')} aria-label="Upscaler">
+                {preset.fuk.models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+              </select>
+              {preset.fuk.scales.map((n) => (
+                <label key={n} className={`wtf-task-pill${opts.scale === n ? ' on' : ''}`}>
+                  <input type="radio" name="scale" checked={opts.scale === n} onChange={() => setOpts((o) => ({ ...o, scale: n }))} />
+                  ×{n}
+                </label>
+              ))}
+              <select className="wtf-modal-input" value={codec?.id ?? ''} onChange={set('codec')} aria-label="Output">
+                {preset.codecs.map((c) => <option key={c.id} value={c.id}>{c.label} · {c.kind === 'frames' ? `.${c.ext} frames` : `.${c.ext}`}</option>)}
+              </select>
+            </div>
+            <div className="wtf-modal-note">
+              {opts.model === 'seedvr2'
+                ? 'SeedVR2 restores the whole clip at once: steadier than frame by frame, and slower. FUK caps its longest side at 1920.'
+                : 'Real-ESRGAN works frame by frame: quick, and it can flicker on generated footage.'}
+              {preset.fuk.hint ? ` ${preset.fuk.hint}.` : ''}
             </div>
           </fieldset>
         ) : preset.subtitles ? (

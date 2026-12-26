@@ -682,16 +682,26 @@ async fn ai_search(
 /// `task` app event, as pulls do.
 struct Tasks(Tasker);
 
-/// The built-in tasks, in the menu's order, then config.toml's `[[task]]`s.
+/// FUK, for its tasks (SDR → HDR, Upres): asked, never started.
+struct FukState(Arc<wtf_core::fuk::Fuk>);
+
+/// The built-in tasks, in the menu's order, then FUK's (each saying why it
+/// can't run, when FUK isn't there), then config.toml's `[[task]]`s.
 #[tauri::command]
-fn task_presets() -> Vec<PresetDto> {
-    let config = config_now();
-    tasks::ffmpeg::PRESETS
-        .iter()
-        .map(PresetDto::from)
-        .chain(std::iter::once(PresetDto::subtitles()))
-        .chain(tasks::recipe::listed(&config).into_iter().map(PresetDto::from))
-        .collect()
+async fn task_presets(fuk: State<'_, FukState>) -> Result<Vec<PresetDto>, String> {
+    let fuk = fuk.0.clone();
+    // Asking FUK is a request on this machine: off the IPC thread.
+    blocking(move || {
+        let config = config_now();
+        let state = fuk.state();
+        Ok(tasks::ffmpeg::PRESETS
+            .iter()
+            .map(PresetDto::from)
+            .chain([PresetDto::subtitles(), PresetDto::fuk_hdr(&state), PresetDto::fuk_upres(&state)])
+            .chain(tasks::recipe::listed(&config).into_iter().map(PresetDto::from))
+            .collect())
+    })
+    .await
 }
 
 /// What running `spec` on `targets` would make: each one's output, or why
@@ -704,7 +714,12 @@ async fn task_preview(
     app: State<'_, App>,
     queue: State<'_, Tasks>,
     ai: State<'_, AiState>,
+    fuk: State<'_, FukState>,
 ) -> Result<Vec<TaskPreviewDto>, String> {
+    if spec.is_fuk() {
+        let (fuk, taken) = (fuk.0.clone(), queue.0.reserved());
+        return blocking(move || fuk_jobs(targets, spec, fuk, taken).map(|(rows, _)| rows)).await;
+    }
     if spec.is_subtitles() {
         let ix = indexer(&app, &ai);
         let taken = queue.0.reserved();
@@ -766,11 +781,17 @@ async fn task_run(
     app: State<'_, App>,
     queue: State<'_, Tasks>,
     ai: State<'_, AiState>,
+    fuk: State<'_, FukState>,
 ) -> Result<(usize, Vec<String>, usize), String> {
-    if spec.is_subtitles() {
-        let ix = indexer(&app, &ai);
+    if spec.is_subtitles() || spec.is_fuk() {
         let taken = queue.0.reserved();
-        let (_, jobs) = blocking(move || subtitle_jobs(targets, spec, ix, taken)).await?;
+        let (_, jobs) = if spec.is_fuk() {
+            let fuk = fuk.0.clone();
+            blocking(move || fuk_jobs(targets, spec, fuk, taken)).await?
+        } else {
+            let ix = indexer(&app, &ai);
+            blocking(move || subtitle_jobs(targets, spec, ix, taken)).await?
+        };
         let (mut queued, mut errors) = (0, Vec::new());
         for job in jobs {
             match job.and_then(|j| queue.0.add(j)) {
@@ -854,6 +875,52 @@ fn subtitle_jobs(
                 jobs.push(Err(e));
             }
         }
+    }
+    Ok((rows, jobs))
+}
+
+/// FUK's jobs (SDR → HDR, Upres) for `targets` (folders: what in them the
+/// task takes), with the dialog's rows. None if FUK can't run it now.
+fn fuk_jobs(
+    targets: Vec<TargetDto>,
+    spec: SpecDto,
+    fuk: Arc<wtf_core::fuk::Fuk>,
+    mut taken: Vec<PathBuf>,
+) -> Result<Planned, String> {
+    use wtf_core::fuk::{self, State};
+    let config = config_now();
+    let hdr = spec.is_hdr();
+    match fuk.state() {
+        State::Off(why) => return Err(why),
+        State::Ready(c) if hdr => c.hdr.map(|_| ())?,
+        State::Ready(_) => {}
+    }
+    let (hdr_opts, upres_opts) = (spec.hdr_opts(), spec.upres_opts());
+    let place = spec.spec()?.place;
+    let keep = |t: &Target| if hdr { fuk::hdr_takes(t).is_ok() } else { fuk::upres_takes(t).is_ok() };
+    let targets = tasks::ffmpeg::kept_in(
+        targets.into_iter().map(Target::from).collect(),
+        tasks::ffmpeg::MOST,
+        &config,
+        &keep,
+    )?;
+    let (mut rows, mut jobs) = (Vec::new(), Vec::new());
+    for t in targets {
+        let job = if hdr {
+            fuk::hdr_job(&t, &place, hdr_opts.clone(), fuk.clone(), &config)
+        } else {
+            fuk::upres_job(&t, &place, upres_opts.clone(), fuk.clone(), &config)
+        };
+        let (output, error) = match &job {
+            Ok(job) => {
+                let out = tasks::unique(&job.output, &taken);
+                taken.push(out.clone());
+                (Some(path_str(&out)), None)
+            }
+            Err(e) => (None, Some(e.clone())),
+        };
+        rows.push(TaskPreviewDto { name: t.display_name(), output, error, skip: false, replaces: false });
+        jobs.push(job);
     }
     Ok((rows, jobs))
 }
@@ -944,6 +1011,7 @@ fn main() {
             Ok(())
         })
         .manage(AiState(Arc::new(wtf_core::ai::Ai::new(paths::cache_dir().join("ai.log")))))
+        .manage(FukState(Arc::new(wtf_core::fuk::Fuk::new())))
         .manage(App {
             audio: Arc::new(audio::Audio::start(core.thumbnailer().tools.clone())),
             core,

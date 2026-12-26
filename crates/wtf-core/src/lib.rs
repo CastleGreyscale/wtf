@@ -6,6 +6,7 @@ pub mod ai;
 pub mod color;
 pub mod config;
 pub mod engine;
+pub mod fuk;
 pub mod group;
 pub mod item;
 pub mod launch;

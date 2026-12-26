@@ -97,6 +97,7 @@ function taskLine(j) {
   switch (j.status) {
     case 'queued': return `${j.task} · waiting`;
     case 'running':
+      if (j.unit === 'percent') return `${j.task} · ${j.framesDone}%`;
       if (j.unit === 'items') return j.frames ? `${j.task} · ${j.framesDone} of ${j.frames} items` : `${j.task} · finding what to look at…`;
       return j.frames ? `${j.task} · frame ${j.framesDone} of ${j.frames}` : `${j.task} · ${j.framesDone} frames`;
     case 'done': return `${j.task} · done`;

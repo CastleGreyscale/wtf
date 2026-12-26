@@ -900,6 +900,18 @@ pub fn sound_in(targets: Vec<Target>, most: usize, config: &Config) -> Result<Ve
     expand_with(targets, &made, &keep, most)
 }
 
+/// What `keep` keeps in `targets` (folders walked as `targets_for` does),
+/// at most `most`: what FUK's tasks look at.
+pub fn kept_in(
+    targets: Vec<Target>,
+    most: usize,
+    config: &Config,
+    keep: &dyn Fn(&Target) -> bool,
+) -> Result<Vec<Target>, String> {
+    let made = |name: &str| made_here(name, config);
+    expand_with(targets, &made, keep, most)
+}
+
 /// What `preset` takes from a folder: sequences and videos, and pictures
 /// for one that takes stills.
 fn takes(preset: Option<&Preset>) -> impl Fn(&Target) -> bool {

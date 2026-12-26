@@ -167,6 +167,9 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     sequence with gaps is refused (ffmpeg would stop at the first one),
     and `{cube}` is only for an item whose input colour is set (not EXR).
 
+    **In FUK**: SDR → HDR and Upres run in FUK, when it's running: see
+    "Sending work to FUK" below.
+
     ProRes here is ffmpeg's: Resolve and Nuke read it, but it isn't
     Apple's. Sizes: original, half, quarter, a width, or fitted inside HD
     or UHD (padded black to the full frame); the shape is always kept. A
@@ -363,6 +366,37 @@ search, once.
 
 The backend's own tests: `cd ai && uv run --extra dev pytest` (and
 `uv run --extra dev ruff check wtf_ai tests`).
+
+### Sending work to FUK (SDR → HDR, Upres; optional)
+
+The AI models that change pictures live in [FUK](https://github.com/CastleGreyscale/FUK),
+WTF's sister app; WTF doesn't carry copies of them. When FUK is running on this
+machine, **Tasks** offers two more entries, which send FUK the job and bring
+back what it made:
+
+- **SDR → HDR (FUK)**: an 8-bit movie or still made HDR with LTX's SDR-to-HDR
+  model. A movie makes a folder of EXR frames, `clip_hdr/clip_hdr.1001.exr`
+  on (`[tasks] start_frame`), and the HLG master beside it,
+  `clip_hdr_hlg.mp4`; a still makes `clip_hdr.exr`. Pick the EXR's colour
+  space (ACEScg, Linear Rec.709 or ACEScct), and **High quality** for steadier
+  results at about twice the time.
+- **Upres (FUK)**: a movie made ×2 or ×4 the size, as `clip_x2.mp4` or a
+  folder of PNG frames. Real-ESRGAN works frame by frame and is quick;
+  SeedVR2, when FUK has its weights, restores the whole clip at once, steadier
+  and slower, its longest side capped at 1920.
+
+They run in the footer's task list like any task: progress, cancel (which
+stops FUK too) and try again. Outputs go where you pick, as for any task,
+never over a file that's there and never on a server share. They're hard
+links to FUK's files when both are on one disk, else copies; FUK keeps its
+own copy in its history. WTF sends FUK one job at a time, since they share
+the GPU.
+
+WTF finds FUK on this machine at the port in cuss.toml (`[apps.fuk] port`,
+8000 unless `fuk setup` chose another), and never starts it. While FUK isn't
+running, the entries are greyed out and say so; while FUK is training a LoRA,
+a job says FUK's GPU is busy. FUK's own errors come through as FUK says them.
+The contract between the apps is in cuss's `docs/postprocess-api.md`.
 
 ## Files and settings
 
