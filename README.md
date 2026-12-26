@@ -344,6 +344,23 @@ nothing is written on a server share.
 pyannote.audio normally sends anonymous usage metrics to pyannoteAI; the
 backend turns that off (`PYANNOTE_METRICS_ENABLED=false`).
 
+#### Searching what's said
+
+The same search field finds what's said in transcribed clips, two ways: by its
+exact words ("compositing", a name), and by its meaning ("money problems"
+finds "we ran out of budget", in any of bge-m3's 100+ languages). These are
+ranked alongside what's in pictures, so a clip found by its words and their
+meaning comes before one found by either alone. A result found in speech
+shows the line it matched; selecting it shows the whole line and who said it.
+Double-clicking opens the clip at that line, with the transcript on it.
+
+The pill in the field picks what to look in: **Seen+said** (both), **Seen**
+(pictures only) or **Said** (transcripts only). Pick one when a search for a
+picture brings in speech you didn't want, or the other way round.
+
+Transcripts made before this get their meaning worked out on the first
+search, once.
+
 The backend's own tests: `cd ai && uv run --extra dev pytest` (and
 `uv run --extra dev ruff check wtf_ai tests`).
 

@@ -234,13 +234,14 @@ export const aiTranscript = (item) => call('ai_transcript', { target: targetOf(i
 export const aiSpeaker = (item, label, name) => call('ai_speaker', { target: targetOf(item), label, name });
 
 /**
- * Search the index, by words (`q`) or like an item (`like`), within a folder
+ * Search the index, by words (`q`, looking in pictures and what's said:
+ * `look` 'all' | 'seen' | 'said') or like an item (`like`), within a folder
  * (`within`) or everywhere: resolves to { req, name, within, storage, hits:
- * [{ slot, score, t }], missing }, its items streaming to `onEvent` as a
- * folder's do.
+ * [{ slot, score, t, line }], missing }, its items streaming to `onEvent` as
+ * a folder's do. `line` ({ start, end, text, speaker }): found in speech.
  */
-export async function aiSearch({ q = null, like = null, within = null }, onEvent) {
-  const search = { q, like: like ? targetOf(like) : null, within };
+export async function aiSearch({ q = null, like = null, within = null, look = 'all' }, onEvent) {
+  const search = { q, like: like ? targetOf(like) : null, within, look };
   if (mock) return (await mock).aiSearch(search, onEvent);
   const channel = new Channel();
   channel.onmessage = onEvent;

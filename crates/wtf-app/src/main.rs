@@ -619,13 +619,19 @@ async fn ai_search(
 ) -> Result<ResultsDto, String> {
     use wtf_core::ai::search;
     let ai = ai.0.clone();
-    let SearchDto { q, like, within: dir } = search;
+    let SearchDto { q, like, within: dir, look } = search;
     let within: Vec<PathBuf> = dir.iter().map(PathBuf::from).collect();
     let (name, hits, items) = blocking(move || {
         let config = config_now();
         let (name, hits) = match (q.as_deref().map(str::trim), like) {
             (Some(q), _) if !q.is_empty() => {
-                (format!("“{q}”"), search::search(&ai, &config, q, &within, SEARCH_LIMIT)?)
+                let look = look.as_deref().unwrap_or("all");
+                let name = match look {
+                    "seen" => format!("“{q}” in pictures"),
+                    "said" => format!("“{q}” in what's said"),
+                    _ => format!("“{q}”"),
+                };
+                (name, search::search(&ai, &config, q, look, &within, SEARCH_LIMIT)?)
             }
             (_, Some(like)) => {
                 let like = Target::from(like);
@@ -645,7 +651,7 @@ async fn ai_search(
     for ((_, hit), item) in hits.into_iter().zip(items) {
         match item {
             Some(item) => {
-                scores.push(dto::HitDto { slot: found.len(), score: hit.score, t: hit.t });
+                scores.push(dto::HitDto { slot: found.len(), score: hit.score, t: hit.t, line: hit.line });
                 found.push(item);
             }
             None => missing += 1,

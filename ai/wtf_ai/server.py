@@ -4,7 +4,9 @@
     POST /items/check   which of these (path, key) still need looking at
     POST /items/frames  an item's frames (JPEGs, base64): embedded and stored
     POST /items/forget  drop items from the index
-    POST /search        items matching words, best first, with the time matched
+    POST /search        items matching words, best first: in their pictures, in
+                        what's said (exact words and meaning), fused by rank;
+                        with the time matched, and the line for speech
     POST /similar       items looking like one already indexed
     GET  /index/stats   how much is indexed
     POST /transcripts/check  which of these still need transcribing
@@ -37,7 +39,10 @@ from wtf_ai import API, __version__
 from wtf_ai import embed as siglip
 from wtf_ai.index import Index
 from wtf_ai.models import MODELS
+from wtf_ai.said import Ranked, Said, allowed, fuse
+from wtf_ai.said import hits as said_hits
 from wtf_ai.search import Searcher
+from wtf_ai.sentences import Sentences
 from wtf_ai.transcribe import Line, Transcriber, free_gpu, names, read_wav, render
 
 WHISPER = "whisper-large-v3-turbo"
@@ -78,6 +83,8 @@ class Search(BaseModel):
     under: list[str] = []
     kinds: list[str] = []
     limit: int = Field(100, ge=1, le=2000)
+    # What to look in: pictures ("seen"), what's said, or both.
+    look: str = Field("all", pattern="^(all|seen|said)$")
 
 
 class TranscriptCheck(BaseModel):
@@ -120,6 +127,7 @@ def create_app(
     index_dir: Path,
     embedder: siglip.Embedder | None = None,
     transcriber: Transcriber | None = None,
+    sentences: Sentences | None = None,
 ) -> FastAPI:
     app = FastAPI(title="wtf-ai", version=__version__)
 
@@ -132,10 +140,13 @@ def create_app(
                 {"detail": "the GPU ran out of memory: is something else using it?"}, 503
             )
         return JSONResponse({"detail": f"{type(e).__name__}: {e}"}, 500)
+
     index = Index(index_dir)
     images = embedder or siglip.Embedder()
     speech = transcriber or Transcriber()
     searcher = Searcher(index, siglip.MODEL, siglip.DIMS)
+    meanings = sentences or Sentences()
+    said = Said(index, meanings)
     app.state.index = index
 
     @app.get("/health")
@@ -148,7 +159,9 @@ def create_app(
             "gpu": gpu["name"] if gpu else None,
             "index_dir": str(index_dir),
             "models": [m.status() for m in MODELS],
-            "loaded": ([siglip.MODEL] if images.loaded() else []) + speech.loaded(),
+            "loaded": ([siglip.MODEL] if images.loaded() else [])
+            + speech.loaded()
+            + (["bge-m3"] if meanings.loaded() else []),
         }
 
     @app.post("/items/check")
@@ -175,7 +188,20 @@ def create_app(
 
     @app.post("/search")
     def search(body: Search) -> dict:
-        hits = searcher.search(images.text(body.q), body.limit, body.under, body.kinds)
+        info = index.items()
+        ok = allowed(info, body.under, body.kinds)
+        pictures: list[Ranked] = []
+        if body.look != "said" and not searcher.empty():
+            ids = {path: item for item, (path, _) in info.items()}
+            pictures = [
+                Ranked(ids[h.path], h.score, None, h.t)
+                for h in searcher.search(images.text(body.q), body.limit, body.under, body.kinds)
+                if h.path in ids
+            ]
+        rankings = [pictures]
+        if body.look != "seen":
+            rankings += [said.words(body.q, body.limit, ok), said.meaning(body.q, body.limit, ok)]
+        hits = said_hits(index, info, fuse(rankings, body.limit))
         return {"hits": [h.to_dict() for h in hits]}
 
     @app.post("/similar")
@@ -217,6 +243,8 @@ def create_app(
         out = await run_in_threadpool(speech.run, audio, language or None, speakers)
         index.put_transcript(path, kind, key, WHISPER, out["language"], out["diarized"],
                              out["lines"])
+        # Its meaning now, so searching it is instant.
+        await run_in_threadpool(said.catch_up)
         talkers = {ln.speaker for ln in out["lines"] if ln.speaker is not None}
         return {"path": path, "language": out["language"], "diarized": out["diarized"],
                 "lines": len(out["lines"]), "speakers": len(talkers)}

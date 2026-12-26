@@ -103,6 +103,7 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-search-scope:hover { color: var(--color-text); }
 .wtf-search-scope.on { border-color: var(--color-accent-strong); color: var(--color-accent); }
 .wtf-cell-sub .where { color: var(--color-text-muted); }
+.wtf-cell-sub .said { color: var(--color-text-secondary); font-style: italic; }
 .wtf-path-icon { color: var(--color-text-muted); flex: none; }
 .wtf-chip {
   flex: none;

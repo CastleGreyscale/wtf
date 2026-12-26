@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::Ai;
@@ -44,12 +44,30 @@ const CHECK_BATCH: usize = 256;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Hit {
     pub path: String,
-    /// "image" | "video" | "sequence"
+    /// "image" | "video" | "sequence" | "audio"
     pub kind: String,
+    /// Fused by rank (1 / (60 + rank), summed over pictures, words and
+    /// meaning), so only the order means anything.
     pub score: f64,
     /// Seconds into a video, a sequence's frame number; None for a still.
     pub t: Option<f64>,
+    /// Found in what's said: the line.
+    #[serde(default)]
+    pub line: Option<HitLine>,
 }
+
+/// The line of a transcript a search found.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct HitLine {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+    /// Its speaker's name, as the transcript panel shows it.
+    pub speaker: Option<String>,
+}
+
+/// What a search by words looks in.
+pub const LOOKS: [&str; 3] = ["all", "seen", "said"];
 
 #[derive(Deserialize)]
 struct Hits {
@@ -236,17 +254,22 @@ fn under(names: &Names, within: &[PathBuf]) -> Vec<String> {
     within.iter().map(|d| names.canonical(d)).collect()
 }
 
-/// Items matching `q`, best first: (where it is here, the hit).
+/// Items matching `q`, best first: (where it is here, the hit). `look`, one
+/// of LOOKS: in pictures ("seen"), what's said, or both.
 pub fn search(
     ai: &Ai,
     config: &Config,
     q: &str,
+    look: &str,
     within: &[PathBuf],
     limit: usize,
 ) -> Result<Vec<(PathBuf, Hit)>, String> {
+    if !LOOKS.contains(&look) {
+        return Err(format!("Search in what? \"{look}\""));
+    }
     ai.ensure(&config.ai)?;
     let names = Names::here(&config.server);
-    let body = json!({"q": q, "under": under(&names, within), "limit": limit});
+    let body = json!({"q": q, "look": look, "under": under(&names, within), "limit": limit});
     let hits: Hits = ai.post(&config.ai, "/search", &body)?;
     Ok(hits.hits.into_iter().map(|h| (names.local(&h.path), h)).collect())
 }
@@ -368,7 +391,7 @@ mod tests {
         assert_eq!((v.status, v.error.as_deref(), v.frames, v.frames_done), (Status::Done, None, 4, 4));
 
         let top = |q: &str, within: &[PathBuf]| {
-            search(&ai, &config, q, within, 10)
+            search(&ai, &config, q, "all", within, 10)
                 .unwrap()
                 .into_iter()
                 .map(|(p, h)| {

@@ -247,7 +247,7 @@ export default function App() {
   }, [items, go, toast, ranked]);
 
   // ── Search ──────────────────────────────────────────────────────────
-  const search = (q, within) => go({ search: { q, within } });
+  const search = (q, within, look = 'all') => go({ search: { q, within, look } });
   const findSimilar = (item) => go({ search: { like: item, within: null } });
   /** A result in its own folder, selected there. */
   const showInFolder = async (item) => {
@@ -862,6 +862,7 @@ export default function App() {
           item={selectedItem}
           count={sel.picked.size}
           cwd={cwd}
+          hit={cwd?.results?.hits.get(selected) ?? null}
           status={status}
           meta={meta}
           preview={preview}

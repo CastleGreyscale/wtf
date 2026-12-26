@@ -175,14 +175,14 @@ if (typeof window !== 'undefined') window.mockChange = mockChange;
  * holds (with a made-up spread, so the order isn't alphabetical); like an
  * item, by sharing its type. Its answer is a listing of the hits.
  */
-export async function aiSearch({ q, like, within }, onEvent) {
+export async function aiSearch({ q, like, within, look = 'all' }, onEvent) {
   if (aiState.state !== 'ready') await aiStart();
   await new Promise((r) => setTimeout(r, 150));
   const words = (q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
   const likeItem = like && take(like).item;
   const hash = (str) => [...str].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 997, 7) / 997;
   const hits = [];
-  for (const item of indexed.values()) {
+  for (const item of look === 'said' && !like ? [] : indexed.values()) {
     if (within && !item.path.startsWith(`${within}/`)) continue;
     let score;
     if (likeItem) {
@@ -196,6 +196,26 @@ export async function aiSearch({ q, like, within }, onEvent) {
     }
     hits.push({ item, score });
   }
+  // What's said: a transcript line with one of the words (as said.py's
+  // words ranking, without the meaning).
+  if (!likeItem && look !== 'seen') {
+    const wanted = words.filter((w) => w.length >= 3);
+    for (const [path, tx] of transcripts) {
+      if (within && !path.startsWith(`${within}/`)) continue;
+      const line = tx.lines.find((l) => wanted.some((w) => l.text.toLowerCase().includes(w)));
+      if (!line) continue;
+      const dir = path.slice(0, path.lastIndexOf('/'));
+      const item = folderItems(dir).find((i) => i.path === path);
+      if (!item) continue;
+      const speaker = tx.speakers.find((sp) => sp.label === line.speaker)?.name ?? null;
+      const found = { start: line.start, end: line.end, text: line.text, speaker };
+      const there = hits.find((h) => h.item.path === path);
+      if (there) {
+        there.line = found;
+        there.score += 0.5;
+      } else hits.push({ item, score: 0.6, line: found });
+    }
+  }
   hits.sort((a, b) => b.score - a.score);
   const items = hits.map((h) => h.item);
   const r = ++req;
@@ -207,14 +227,15 @@ export async function aiSearch({ q, like, within }, onEvent) {
   }, 30);
   return {
     req: r,
-    name: likeItem ? `Like ${likeItem.name}` : `“${q}”`,
+    name: likeItem ? `Like ${likeItem.name}` : `“${q}”${look === 'seen' ? ' in pictures' : look === 'said' ? " in what's said" : ''}`,
     within,
     storage: { remote: false, fs: null, label: 'Local' },
     // Where it matched: a sequence's middle frame, 40% into a video.
     hits: hits.map((h, slot) => ({
       slot,
       score: h.score,
-      t: h.item.seq ? Math.round((h.item.seq.first + h.item.seq.last) / 2) : h.item.media === 'video' ? 4.2 : null,
+      t: h.line ? h.line.start : h.item.seq ? Math.round((h.item.seq.first + h.item.seq.last) / 2) : h.item.media === 'video' ? 4.2 : null,
+      line: h.line ?? null,
     })),
     missing: 0,
   };

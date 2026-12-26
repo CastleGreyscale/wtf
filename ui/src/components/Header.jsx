@@ -11,23 +11,40 @@ const folderName = (dir) => dir?.split(/[\\/]/).filter(Boolean).pop() ?? dir;
  * Search by words: everywhere indexed, or only in the open folder and
  * below ("Here"). Showing results, it holds their words and scope.
  */
+/** What a search by words looks in, as the pill cycles: label, tooltip. */
+const LOOKS = {
+  all: ['Seen+said', 'Pictures and what\'s said: click for pictures only'],
+  seen: ['Seen', 'Only what\'s in pictures: click for only what\'s said'],
+  said: ['Said', 'Only what\'s said in transcripts: click for both'],
+};
+const NEXT_LOOK = { all: 'seen', seen: 'said', said: 'all' };
+const LOOK_KEY = 'wtf.search.look';
+
 function SearchField({ cwd, onSearch, searchRef }) {
   const results = cwd?.results;
   const [q, setQ] = useState('');
   const [here, setHere] = useState(false);
+  const [look, setLook] = useState(() => (LOOKS[localStorage.getItem(LOOK_KEY)] ? localStorage.getItem(LOOK_KEY) : 'all'));
   useEffect(() => {
     if (results) {
       setQ(cwd.source?.search?.q ?? '');
       setHere(!!results.within);
+      const l = cwd.source?.search?.look;
+      if (LOOKS[l]) setLook(l);
     }
   }, [cwd, results]);
   const dir = results ? results.within : cwd?.dir;
+  const cycleLook = () => {
+    const next = NEXT_LOOK[look];
+    setLook(next);
+    localStorage.setItem(LOOK_KEY, next);
+  };
   return (
     <form
       className="wtf-search"
       onSubmit={(e) => {
         e.preventDefault();
-        if (q.trim()) onSearch(q.trim(), here && dir ? dir : null);
+        if (q.trim()) onSearch(q.trim(), here && dir ? dir : null, look);
       }}
     >
       <Search {...ICON} className="wtf-path-icon" />
@@ -36,14 +53,22 @@ function SearchField({ cwd, onSearch, searchRef }) {
         value={q}
         spellCheck={false}
         autoComplete="off"
-        placeholder="Search pictures"
+        placeholder={look === 'said' ? "Search what's said" : look === 'seen' ? 'Search pictures' : "Search pictures and what's said"}
         aria-label="Search"
-        title="Search what's in pictures, videos and sequences (Ctrl+F): index them first, Tasks → Index for search"
+        title={"Search what's in pictures (Tasks → Index for search) and what's said in transcripts (Tasks → Transcribe), by words or meaning (Ctrl+F)"}
         onChange={(e) => setQ(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Escape') e.currentTarget.blur();
         }}
       />
+      <button
+        type="button"
+        className={`wtf-search-scope wtf-search-look${look !== 'all' ? ' on' : ''}`}
+        title={LOOKS[look][1]}
+        onClick={cycleLook}
+      >
+        {LOOKS[look][0]}
+      </button>
       {dir && (
         <button
           type="button"

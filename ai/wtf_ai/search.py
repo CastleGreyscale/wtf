@@ -23,9 +23,14 @@ class Hit:
     kind: str
     score: float
     t: float | None
+    # Found in what's said: the line (start, end, text, speaker).
+    line: dict | None = None
 
     def to_dict(self) -> dict:
-        return {"path": self.path, "kind": self.kind, "score": round(self.score, 4), "t": self.t}
+        d = {"path": self.path, "kind": self.kind, "score": round(self.score, 4), "t": self.t}
+        if self.line is not None:
+            d["line"] = self.line
+        return d
 
 
 def under(path: str, prefixes: list[str]) -> bool:
@@ -61,6 +66,9 @@ class Searcher:
                 self._version = self.index.version
                 self._frames = self.index.frames(self.model, self.dims)
             return self._frames
+
+    def empty(self) -> bool:
+        return len(self._current().vecs) == 0
 
     def search(
         self,

@@ -507,6 +507,21 @@ mod tests {
         assert_eq!(t.speakers[0].name, "Speaker 1");
         assert!(transcript(&ai, &config, &Target::Path(media.join("silent.mp4"))).unwrap().is_none());
 
+        // Searching what's said: its words, then their meaning.
+        let found = |q: &str| super::super::search::search(&ai, &config, q, "said", &[], 10).unwrap();
+        let hits = found("compositing");
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        let (path, hit) = &hits[0];
+        assert_eq!(path, &media.join("interview.m4a"));
+        let line = hit.line.as_ref().expect("the line");
+        assert!(line.text.to_lowercase().contains("compositing"), "{line:?}");
+        assert_eq!(hit.t, Some(line.start));
+        // No word in common with the line: found by meaning alone.
+        let hits = found("a fiery blast on a rainy road");
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].1.line.as_ref().unwrap().text.contains("explosion"), "{hits:?}");
+        assert!(found("pizza recipe").is_empty(), "{:?}", found("pizza recipe"));
+
         name_speaker(&ai, &config, &interview, &t.speakers[1].label, "Ana").unwrap();
         let spec = |f: &str| {
             subtitles_job(
