@@ -1248,6 +1248,9 @@ pub struct SearchDto {
     pub like: Option<TargetDto>,
     /// The folder searched within; None: the whole index.
     pub within: Option<String>,
+    /// Words: in pictures ("seen"), what's said ("said"), or both ("all").
+    #[serde(default)]
+    pub look: Option<String>,
 }
 
 /// What a search found, as a listing (its items arrive on the Channel, in
@@ -1271,6 +1274,8 @@ pub struct HitDto {
     pub score: f64,
     /// Seconds into a video, a sequence's frame number; None for a still.
     pub t: Option<f64>,
+    /// Found in what's said: the line.
+    pub line: Option<wtf_core::ai::search::HitLine>,
 }
 
 /// The AI backend for the footer: "ready", "starting", "off" (with why),

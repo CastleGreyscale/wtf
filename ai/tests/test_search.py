@@ -103,10 +103,11 @@ def test_reindexing_replaces_an_items_frames(client):
     put(client, "/a.mov", "red", "red")
     put(client, "/a.mov", "green", key="2")
     assert client.get("/index/stats").json() == {
-        "items": 1, "frames": {"siglip2": 1}, "transcripts": 0
+        "items": 1, "frames": {"siglip2": 1}, "transcripts": 0, "lines": 0, "line_vecs": {}
     }
     hits = client.post("/search", json={"q": "green"}).json()["hits"]
-    assert hits[0]["path"] == "/a.mov" and hits[0]["score"] > 0.9
+    # Scores are fused ranks now (1 / (60 + 1) for a first place).
+    assert hits[0]["path"] == "/a.mov" and hits[0]["score"] == round(1 / 61, 4)
 
 
 def test_similar_finds_lookalikes_but_not_itself(client):

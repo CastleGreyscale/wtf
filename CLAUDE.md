@@ -181,6 +181,20 @@ Footage → Files to leave room for wider scope).
     (FUK/DAMMIT stay on 1.x; only the uv cache is shared) and phones home
     unless `PYANNOTE_METRICS_ENABLED=false`, set in `wtf_ai/__init__.py`.
     Real run: `cargo test -p wtf-core -- --ignored real_transcribe`.
+    Searching what's said (`said.py`): `/search` fuses three rankings of
+    items by RRF (k=60, as DAMMIT): pictures (SigLIP), words (FTS5
+    `lines_fts`, external content on `lines` kept by triggers; quoted
+    prefix terms, stopwords dropped, plurals trimmed; all words, then any
+    word after) and meaning (bge-m3 `sentences.py`, CLS, a vector per line
+    embedded with one line either side, in `line_vecs`; a line counts at
+    cosine >= 0.45 and within 0.1 of the query's best: bge-m3's cosines
+    are bunched). Filters (`under`, `kinds`) apply before each ranking's
+    cut. `look` = all | seen | said (the search field's pill). Lines are
+    embedded after `/transcribe` and caught up on search. Scores are fused
+    ranks, so only order means anything. A hit found in speech carries
+    `line` {start, end, text, speaker}; `t` = its start. bge-m3 ships only
+    pytorch_model.bin: `model.safetensors` is written beside it on first
+    load. Tests get a fake bge-m3 (`tests/conftest.py`).
   - `service` (M5): the thumbd client (ureq, plain HTTP, no connection
     reuse: tiny_http doesn't set TCP_NODELAY, and a reused connection
     waited 40 ms per answer). `Fetch::{Got, Failed, Here}`: `Failed` is

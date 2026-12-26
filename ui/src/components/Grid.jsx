@@ -48,10 +48,13 @@ function Sub({ item, hit }) {
     const parts = item.path.split(/[\\/]/);
     const folder = parts.at(-2) ?? '';
     const at = hitText(item, hit);
+    // Found in what's said: the line, its speaker in the tooltip.
+    const line = hit.line;
+    const said = line ? `\n${line.speaker ? `${line.speaker}: ` : ''}“${line.text}”` : '';
     return (
-      <div className="wtf-cell-sub" title={`${item.path}${at ? `\nMatched at ${at}` : ''} · score ${hit.score.toFixed(3)}`}>
+      <div className="wtf-cell-sub" title={`${item.path}${at ? `\nMatched at ${at}` : ''}${said}`}>
         {at && <span className="mono">{at} · </span>}
-        <span className="where">{folder}</span>
+        {line ? <span className="said">“{line.text}”</span> : <span className="where">{folder}</span>}
       </div>
     );
   }
