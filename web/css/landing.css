@@ -587,6 +587,7 @@ a.card:hover { border-color: var(--line-hi); transform: translateY(-2px); }
 .foot a.sis { display: inline-flex; align-items: center; gap: .45rem; }
 .foot a.sis::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--fuk); }
 .foot a.sis.dammit::before { background: var(--dammit); }
+.foot a.sis.cuss::before { background: conic-gradient(#773396 0 25%, #27bca8 0 50%, #f7772b 0 75%, #c6f135 0); }   /* all four */
 .foot-base { margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid var(--line-soft); display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; color: var(--dim); font-size: .8rem; }
 
 /* --------------------------------------------------------------------------
