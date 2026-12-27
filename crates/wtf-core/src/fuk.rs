@@ -6,6 +6,9 @@
 //! - **Where.** `127.0.0.1`, on cuss.toml's `[apps.fuk] port` (8000 by
 //!   default, as `fuk setup` writes it). FUK is never started here: when it
 //!   isn't answering, the entries say so.
+//! - **The GPU is one.** Before a job, WTF's own AI models are unloaded
+//!   (`with_room`); while FUK is using the GPU (`busy`), WTF's indexing and
+//!   transcribing wait (`ai::search::Indexer::wait_for_gpu`).
 //! - **One at a time.** WTF sends FUK one job at a time, whatever the
 //!   queue's `jobs`: they'd share one GPU.
 //! - **Placed, not moved.** What FUK made is hard-linked into WTF's part file
@@ -72,7 +75,13 @@ pub struct Fuk {
     state: Mutex<Option<(Instant, State)>>,
     /// Held by the job FUK is running for us.
     turn: Mutex<()>,
+    /// Frees the GPU before a job, giving up when the job is cancelled.
+    room: Option<Room>,
+    /// When it last wasn't there (`busy`).
+    gone: Mutex<Option<Instant>>,
 }
+
+type Room = Box<dyn Fn(&dyn Fn() -> bool) + Send + Sync>;
 
 impl Default for Fuk {
     fn default() -> Self {
@@ -98,7 +107,43 @@ impl Fuk {
             .http_status_as_error(false)
             .build()
             .new_agent();
-        Fuk { base, agent, state: Mutex::new(None), turn: Mutex::new(()) }
+        Fuk { base, agent, state: Mutex::new(None), turn: Mutex::new(()), room: None, gone: Mutex::new(None) }
+    }
+
+    /// Call `room` before each job, to free the GPU for it.
+    pub fn with_room(mut self, room: impl Fn(&dyn Fn() -> bool) + Send + Sync + 'static) -> Fuk {
+        self.room = Some(Box::new(room));
+        self
+    }
+
+    /// Is FUK using the GPU: for us, or (when it says so) for itself?
+    pub fn busy(&self) -> bool {
+        if matches!(self.turn.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+            return true;
+        }
+        // Not there a moment ago: asking costs seconds on Windows.
+        if lock(&self.gone).is_some_and(|at| at.elapsed() < FRESH) {
+            return false;
+        }
+        #[derive(Deserialize)]
+        struct Health {
+            app: Option<String>,
+            // Older ones don't say.
+            #[serde(default)]
+            gpu_busy: bool,
+        }
+        match self.agent.get(format!("{}/health", self.base())).call() {
+            Ok(r) => answer::<Health>(r).is_ok_and(|h| h.app.as_deref() == Some("fuk") && h.gpu_busy),
+            Err(ureq::Error::Timeout(t)) if t != ureq::Timeout::Connect => {
+                // It's there and too busy to answer: some of its jobs
+                // hold up its whole server.
+                true
+            }
+            Err(_) => {
+                *lock(&self.gone) = Some(Instant::now());
+                false
+            }
+        }
     }
 
     pub fn base(&self) -> String {
@@ -203,6 +248,14 @@ impl Fuk {
             }
         };
         p.total(100);
+        if let Some(room) = &self.room {
+            p.waiting(Some("freeing the GPU"));
+            room(&|| p.cancelled());
+            p.waiting(None);
+            if p.cancelled() {
+                return Ok(None);
+            }
+        }
         let id = self.start(task_type, payload).inspect_err(|_| self.forget())?;
         let mut next = Instant::now();
         loop {
@@ -733,6 +786,52 @@ mod tests {
         let mut c = Config::default();
         c.tasks.start_frame = 1001;
         c
+    }
+
+    #[test]
+    fn busy_with_our_job_or_when_fuk_says_so() {
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let say = on.clone();
+        let (base, _) = stub(move |_, _| {
+            let busy = say.load(std::sync::atomic::Ordering::Relaxed);
+            ("200 OK", json!({"status": "healthy", "app": "fuk", "gpu_busy": busy}).to_string())
+        });
+        let fuk = Fuk::at(&base);
+        assert!(!fuk.busy());
+        on.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(fuk.busy());
+        on.store(false, std::sync::atomic::Ordering::Relaxed);
+        let turn = lock(&fuk.turn);
+        assert!(std::thread::scope(|s| s.spawn(|| fuk.busy()).join().unwrap()));
+        drop(turn);
+        // One that doesn't say, another app, or nothing there: not busy.
+        let (base, _) = stub(|_, _| ("200 OK", HEALTH.into()));
+        assert!(!Fuk::at(&base).busy());
+        let (base, _) = stub(|_, _| ("200 OK", r#"{"app":"dammit","gpu_busy":true}"#.into()));
+        assert!(!Fuk::at(&base).busy());
+        let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert!(!Fuk::at(&format!("http://127.0.0.1:{free}")).busy());
+    }
+
+    #[test]
+    fn room_is_made_before_the_job_starts() {
+        let dir = temp("room");
+        std::fs::write(dir.join("a.mp4"), b"sdr").unwrap();
+        std::fs::write(dir.join("made.mp4"), b"big").unwrap();
+        let (fuk, asked) = fuk_running(0, json!({"output_path": dir.join("made.mp4")}));
+        let (log, base) = (asked.clone(), fuk.base());
+        let fuk =
+            Arc::new(Fuk::at(&base).with_room(move |_| lock(&log).push(("room".into(), String::new()))));
+        let opts = UpresOpts { model: "realesrgan".into(), scale: 2, frames: false };
+        let job =
+            upres_job(&Target::Path(dir.join("a.mp4")), &Place::Beside(String::new()), opts, fuk, &config())
+                .unwrap();
+        let t = tasker();
+        let v = wait_for(&t, t.add(job).unwrap());
+        assert_eq!((v.status, v.waiting), (Status::Done, None), "{:?}", v.error);
+        let asked: Vec<String> = lock(&asked).iter().map(|(w, _)| w.clone()).collect();
+        assert_eq!(asked[..2], ["room", "POST /api/task/start"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

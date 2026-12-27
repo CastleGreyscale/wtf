@@ -1,6 +1,10 @@
 """The HTTP API WTF talks to.
 
-    GET  /health        who's here: version, API version, GPU, models, index folder
+    GET  /health        who's here: version, API version, GPU, models (and which
+                        are loaded), index folder
+    POST /unload        free the GPU: every model let go of, once work in progress
+                        ends; loaded again when next needed. FUK asks this too,
+                        before it runs a job (cuss's docs/postprocess-api.md)
     POST /items/check   which of these (path, key) still need looking at
     POST /items/frames  an item's frames (JPEGs, base64): embedded and stored
     POST /items/forget  drop items from the index
@@ -40,6 +44,7 @@ from pydantic import BaseModel, Field
 
 from wtf_ai import API, __version__
 from wtf_ai import embed as siglip
+from wtf_ai.gate import Gate
 from wtf_ai.index import Index
 from wtf_ai.models import MODELS
 from wtf_ai.said import Ranked, Said, allowed, fuse, plain
@@ -74,6 +79,11 @@ class Frames(BaseModel):
     key: str
     kind: str
     frames: list[Frame] = Field(min_length=1)
+
+
+class Unload(BaseModel):
+    # Seconds to wait for work in progress.
+    wait: float = Field(5.0, ge=0, le=60)
 
 
 class Forget(BaseModel):
@@ -156,6 +166,23 @@ def create_app(
     said = Said(index, meanings)
     app.state.index = index
 
+    def loaded() -> list[str]:
+        return (
+            ([siglip.MODEL] if images.loaded() else [])
+            + speech.loaded()
+            + (["bge-m3"] if meanings.loaded() else [])
+        )
+
+    def free() -> None:
+        # Nothing loaded: don't import torch only to empty its cache.
+        if loaded():
+            for m in (images, speech, meanings):
+                m.unload()
+            free_gpu()
+
+    gate = Gate(free)
+    app.state.gate = gate
+
     @app.get("/health")
     def health() -> dict:
         gpu = _gpu()
@@ -166,10 +193,14 @@ def create_app(
             "gpu": gpu["name"] if gpu else None,
             "index_dir": str(index_dir),
             "models": [m.status() for m in MODELS],
-            "loaded": ([siglip.MODEL] if images.loaded() else [])
-            + speech.loaded()
-            + (["bge-m3"] if meanings.loaded() else []),
+            "loaded": loaded(),
         }
+
+    @app.post("/unload")
+    def unload(body: Unload | None = None) -> dict:
+        done = gate.unload((body or Unload()).wait)
+        # Not done: something is still using them, and they go when it ends.
+        return {"done": done, "loaded": loaded()}
 
     @app.post("/items/check")
     def check(body: Check) -> dict:
@@ -182,7 +213,8 @@ def create_app(
         except ValueError as e:
             raise HTTPException(422, f"a frame isn't base64: {e}") from e
         try:
-            vecs = images.images(jpegs)
+            with gate.use():
+                vecs = images.images(jpegs)
         except OSError as e:  # Pillow: not a picture
             raise HTTPException(422, f"a frame of {body.path} isn't a picture: {e}") from e
         index.put(body.path, body.kind, body.key, siglip.MODEL,
@@ -195,6 +227,10 @@ def create_app(
 
     @app.post("/search")
     def search(body: Search) -> dict:
+        with gate.use():
+            return find(body)
+
+    def find(body: Search) -> dict:
         info = index.items()
         ok = allowed(info, body.under, body.kinds)
         ids = {path: item for item, (path, _) in info.items()}
@@ -274,11 +310,17 @@ def create_app(
             audio = read_wav(data)
         except ValueError as e:
             raise HTTPException(422, f"{path}: {e}") from e
-        out = await run_in_threadpool(speech.run, audio, language or None, speakers)
-        index.put_transcript(path, kind, key, WHISPER, out["language"], out["diarized"],
-                             out["lines"])
-        # Its meaning now, so searching it is instant.
-        await run_in_threadpool(said.catch_up)
+
+        def work() -> dict:
+            with gate.use():
+                out = speech.run(audio, language or None, speakers)
+                index.put_transcript(path, kind, key, WHISPER, out["language"],
+                                     out["diarized"], out["lines"])
+                # Its meaning now, so searching it is instant.
+                said.catch_up()
+                return out
+
+        out = await run_in_threadpool(work)
         talkers = {ln.speaker for ln in out["lines"] if ln.speaker is not None}
         return {"path": path, "language": out["language"], "diarized": out["diarized"],
                 "lines": len(out["lines"]), "speakers": len(talkers)}

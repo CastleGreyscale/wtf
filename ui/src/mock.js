@@ -138,6 +138,7 @@ export async function call(cmd, args) {
     case 'pull_control': return pullControl(args.action, args.id);
     case 'ai_status': return aiState;
     case 'ai_start': return aiStart();
+    case 'ai_unload': return aiUnload();
     case 'ai_index': return aiIndex(args.targets);
     case 'ai_transcribe': return aiTranscribe(args.targets);
     case 'ai_transcript': return aiTranscript(args.target.path);
@@ -183,6 +184,7 @@ if (typeof window !== 'undefined') window.mockChange = mockChange;
  */
 export async function aiSearch({ q, like, within, look = 'all', closest = false }, onEvent) {
   if (aiState.state !== 'ready') await aiStart();
+  aiState = { ...aiState, loaded: ['siglip2'] };
   await new Promise((r) => setTimeout(r, 150));
   const words = [...(q ?? '').toLowerCase().matchAll(/"([^"]+)"|[^\s"]+/g)].map((m) => m[1] ?? m[0]);
   let more = false;
@@ -921,10 +923,15 @@ const AI_MODELS = [
   { key: 'bge-m3', purpose: "Searching what's said", licence: 'MIT', gated: false, present: false },
   { key: 'pyannote', purpose: 'Speaker labels', licence: 'CC-BY-4.0', gated: true, present: false },
 ];
-let aiState = { state: 'off', reason: "The AI backend isn't running: it starts when an AI feature is used", version: null, gpu: null, models: [] };
+let aiState = { state: 'off', reason: "The AI backend isn't running: it starts when an AI feature is used", version: null, gpu: null, models: [], loaded: [] };
 async function aiStart() {
   await new Promise((r) => setTimeout(r, 1200));
-  aiState = { state: 'ready', reason: null, version: '0.1.0', gpu: 'NVIDIA GeForce RTX 4090', models: AI_MODELS };
+  aiState = { state: 'ready', reason: null, version: '0.1.0', gpu: 'NVIDIA GeForce RTX 4090', models: AI_MODELS, loaded: [] };
+  return aiState;
+}
+async function aiUnload() {
+  await new Promise((r) => setTimeout(r, 400));
+  aiState = { ...aiState, loaded: [] };
   return aiState;
 }
 const TASK_PRESETS = [

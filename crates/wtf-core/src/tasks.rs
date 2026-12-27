@@ -237,6 +237,14 @@ impl Progress<'_> {
         self.inner.emit(self.id);
     }
 
+    /// Held up by something (None: going again).
+    pub fn waiting(&self, why: Option<&str>) {
+        if let Some(e) = self.inner.lock().jobs.iter_mut().find(|e| e.view.id == self.id) {
+            e.view.waiting = why.map(str::to_owned);
+        }
+        self.inner.emit(self.id);
+    }
+
     /// `item` failed, and why; the job goes on. `outcome` says so at the end.
     pub fn failed(&self, item: &Target, why: &str) {
         let path = item.colour_key();
@@ -304,6 +312,8 @@ pub struct JobView {
     pub frames_done: u64,
     /// What `frames` counts: "frames", or a `Run::Work`'s unit.
     pub unit: &'static str,
+    /// Running, but held up, and by what.
+    pub waiting: Option<String>,
     pub error: Option<String>,
     /// Over many items: how many failed, and which (`MOST_FAILURES`).
     pub failed: u64,
@@ -392,6 +402,7 @@ impl Tasker {
                 Run::Work(w) => w.unit,
                 _ => "frames",
             },
+            waiting: None,
             error: None,
             failed: 0,
             failures: Vec::new(),

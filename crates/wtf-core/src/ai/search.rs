@@ -16,6 +16,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,8 @@ use serde_json::json;
 
 use super::Ai;
 use super::names::Names;
-use crate::config::Config;
+use crate::config::{AiConfig, Config};
+use crate::fuk::Fuk;
 use crate::item::{MediaClass, media_class};
 use crate::meta::{self, Format};
 use crate::ops::Target;
@@ -105,6 +107,35 @@ pub struct Indexer {
     pub ai: Arc<Ai>,
     pub thumbs: Arc<Thumbnailer>,
     pub scratch: PathBuf,
+    /// Asked before each item: the GPU is FUK's while it runs something.
+    pub fuk: Arc<Fuk>,
+}
+
+impl Indexer {
+    /// Wait while FUK is using the GPU, our models off it meanwhile.
+    pub(super) fn wait_for_gpu(&self, config: &AiConfig, p: &Progress) {
+        if !self.ai.shares_gpu(config) {
+            return;
+        }
+        let mut waiting = false;
+        while !p.cancelled() && self.fuk.busy() {
+            if !waiting {
+                waiting = true;
+                p.waiting(Some("waiting for FUK to finish with the GPU"));
+                // Loaded again since FUK (or we) last asked, perhaps.
+                let _ = self.ai.unload(config);
+            }
+            for _ in 0..10 {
+                if p.cancelled() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        if waiting {
+            p.waiting(None);
+        }
+    }
 }
 
 /// The Index for search job for `targets` (folders are walked when it
@@ -169,6 +200,10 @@ fn index(targets: &[Target], ix: &Indexer, config: &Config, p: &Progress) -> Res
                             })
                             .collect();
                         let body = json!({"path": name, "key": k, "kind": kind, "frames": frames});
+                        ix.wait_for_gpu(ai, p);
+                        if p.cancelled() {
+                            return Ok(());
+                        }
                         match ix.ai.post::<serde_json::Value>(ai, "/items/frames", &body) {
                             Ok(_) => {}
                             // The backend gone: no use going on.
@@ -322,6 +357,98 @@ pub fn similar(
 mod tests {
     use super::*;
 
+    /// While FUK has the GPU, an item waits, its models let go of; then it
+    /// goes on.
+    #[test]
+    fn items_wait_while_fuk_has_the_gpu() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::sync::Mutex;
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = asked.clone();
+        // Both apps in one: FUK busy the first two times it's asked.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut healths = 0;
+            for mut s in l.incoming().flatten() {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let (mut first, mut line, mut len) = (String::new(), String::new(), 0);
+                let _ = r.read_line(&mut first);
+                while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                    line.clear();
+                }
+                let _ = r.read_exact(&mut vec![0; len]);
+                let what = first.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+                healths += usize::from(what == "GET /health");
+                let body = if what == "POST /unload" {
+                    json!({"done": true, "loaded": []})
+                } else {
+                    json!({"status": "healthy", "app": "fuk", "gpu_busy": healths <= 2})
+                }
+                .to_string();
+                log.lock().unwrap().push(what);
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("wtf-gpu-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ix = Indexer {
+            ai: Arc::new(Ai::new(dir.join("ai.log"))),
+            thumbs: Arc::new(Thumbnailer::new(
+                crate::thumbs::Cache::open(&dir.join("cache"), 1 << 20).unwrap(),
+                crate::tools::Tools::find(),
+            )),
+            scratch: dir.join("scratch"),
+            fuk: Arc::new(Fuk::at(&base)),
+        };
+        let config = AiConfig { service: base, start: false, ..AiConfig::default() };
+        // The job takes it, so its cache is closed when the job ends:
+        // Windows won't delete the folder of an open one.
+        let ix = Mutex::new(Some(ix));
+        let said: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+        let heard = said.clone();
+        let tasks = crate::tasks::Tasker::start(crate::tools::Tools::find(), 1, move |v| {
+            heard.lock().unwrap().push(v.waiting.clone());
+        });
+        let id = tasks
+            .add(Job {
+                name: "x".into(),
+                task: "x".into(),
+                source: String::new(),
+                output: PathBuf::new(),
+                kind: Output::None,
+                frames: 0,
+                run: Run::Work(Work::new("items", move |p| {
+                    let ix = ix.lock().unwrap().take().ok_or("run twice")?;
+                    ix.wait_for_gpu(&config, p);
+                    Ok(())
+                })),
+                replace: false,
+            })
+            .unwrap();
+        let begun = std::time::Instant::now();
+        let done = loop {
+            let v = tasks.jobs().into_iter().find(|j| j.id == id).unwrap();
+            if v.status.finished() {
+                break v;
+            }
+            assert!(begun.elapsed().as_secs() < 30, "never went on");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!((done.status, done.waiting), (crate::tasks::Status::Done, None));
+        assert!(said.lock().unwrap().iter().flatten().any(|w| w.contains("waiting for FUK")));
+        // Unloaded once, not at every look.
+        assert_eq!(*asked.lock().unwrap(), ["GET /health", "POST /unload", "GET /health", "GET /health"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn frames_are_spread_over_an_item() {
         assert_eq!(spread(10.0, 2), vec![2.5, 7.5]);
@@ -400,7 +527,8 @@ mod tests {
         let ai = Arc::new(Ai::new(dir.join("ai.log")));
         let thumbs =
             Arc::new(Thumbnailer::new(Cache::open(&dir.join("cache"), 64 << 20).unwrap(), Tools::find()));
-        let ix = Arc::new(Indexer { ai: ai.clone(), thumbs, scratch: dir.join("scratch") });
+        let ix =
+            Arc::new(Indexer { ai: ai.clone(), thumbs, scratch: dir.join("scratch"), fuk: Arc::default() });
         let tasks = Tasker::start(Tools::find(), 1, |_| {});
         let run = |tasks: &Tasker| {
             let id =

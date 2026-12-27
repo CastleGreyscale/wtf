@@ -1426,6 +1426,8 @@ pub struct AiStatusDto {
     pub version: Option<String>,
     pub gpu: Option<String>,
     pub models: Vec<AiModelDto>,
+    /// The keys of the models on the GPU now.
+    pub loaded: Vec<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -1440,8 +1442,14 @@ pub struct AiModelDto {
 impl AiStatusDto {
     pub fn of(status: wtf_core::ai::Status, config: &wtf_core::config::AiConfig) -> Self {
         use wtf_core::ai::Status;
-        let empty =
-            |state, reason| AiStatusDto { state, reason, version: None, gpu: None, models: Vec::new() };
+        let empty = |state, reason| AiStatusDto {
+            state,
+            reason,
+            version: None,
+            gpu: None,
+            models: Vec::new(),
+            loaded: Vec::new(),
+        };
         match status {
             _ if config.service.trim().is_empty() => empty("none", None),
             Status::Starting => empty("starting", None),
@@ -1450,6 +1458,7 @@ impl AiStatusDto {
                 state: "ready",
                 reason: None,
                 version: Some(h.version),
+                loaded: h.loaded,
                 gpu: h.gpu,
                 models: h
                     .models
@@ -1484,6 +1493,8 @@ pub struct TaskJobDto {
     frames_done: u64,
     /// What frames counts: "frames", or "items" (Index for search).
     unit: &'static str,
+    /// Running, but held up, and by what.
+    waiting: Option<String>,
     error: Option<String>,
     /// The items it couldn't do, once it's over.
     failures: Vec<FailureDto>,
@@ -1509,6 +1520,7 @@ impl From<&wtf_core::tasks::JobView> for TaskJobDto {
             frames: v.frames,
             frames_done: v.frames_done,
             unit: v.unit,
+            waiting: v.waiting.clone(),
             error: v.error.clone(),
             // Not with every step of the progress.
             failures: v
@@ -2085,6 +2097,7 @@ mod tests {
             unit: "frames",
             error: None,
             failed: 0,
+            waiting: None,
             failures: Vec::new(),
         };
         assert_eq!(
@@ -2092,7 +2105,7 @@ mod tests {
             json!({
                 "id": 3, "name": "plate.####.exr", "task": "Review · H.264", "source": "/s/plate.####.exr",
                 "output": "/s/_transcodes/plate_review.mp4", "dest": "/s/_transcodes", "status": "running",
-                "frames": 100, "framesDone": 40, "unit": "frames", "error": null, "failures": [],
+                "frames": 100, "framesDone": 40, "unit": "frames", "waiting": null, "error": null, "failures": [],
             })
         );
         let p = serde_json::to_value(PresetDto::from(&wtf_core::tasks::ffmpeg::PRESETS[0])).unwrap();
@@ -2139,7 +2152,7 @@ mod tests {
         assert_eq!(
             v(Status::Off("not set up".into()), &on),
             json!({ "state": "off", "reason": "not set up",
-            "version": null, "gpu": null, "models": [] })
+            "version": null, "gpu": null, "models": [], "loaded": [] })
         );
         let h = Health {
             version: "0.1.0".into(),
@@ -2154,6 +2167,7 @@ mod tests {
                 gated: false,
                 present: true,
             }],
+            loaded: vec!["whisper".into()],
         };
         let r = v(Status::Ready(h), &on);
         assert_eq!(

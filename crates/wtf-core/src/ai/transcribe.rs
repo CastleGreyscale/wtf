@@ -200,6 +200,10 @@ fn transcribe_one(
     if let Some(l) = opts.language.as_deref() {
         query.push(("language", l));
     }
+    ix.wait_for_gpu(&config.ai, p);
+    if p.cancelled() {
+        return Err("cancelled".into());
+    }
     ix.ai.post_wav::<serde_json::Value>(&config.ai, "/transcribe", &query, &bytes)?;
     Ok(Done::Transcribed)
 }
@@ -465,7 +469,8 @@ mod tests {
         let ai = Arc::new(Ai::new(dir.join("ai.log")));
         let thumbs =
             Arc::new(Thumbnailer::new(Cache::open(&dir.join("cache"), 64 << 20).unwrap(), Tools::find()));
-        let ix = Arc::new(Indexer { ai: ai.clone(), thumbs, scratch: dir.join("scratch") });
+        let ix =
+            Arc::new(Indexer { ai: ai.clone(), thumbs, scratch: dir.join("scratch"), fuk: Arc::default() });
         let tasks = Tasker::start(Tools::find(), 1, |_| {});
         let wait = |id| {
             let begun = std::time::Instant::now();

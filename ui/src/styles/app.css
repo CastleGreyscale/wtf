@@ -626,7 +626,8 @@ select option, select optgroup { background: var(--input-bg); color: var(--color
 .wtf-transfers-btn.busy { border-color: var(--color-accent-strong); color: var(--color-accent); }
 .wtf-transfers-btn.failed { border-color: var(--color-error-500); color: var(--color-error-400); }
 .wtf-ai.off { color: var(--color-text-muted); border-color: var(--color-border); }
-.wtf-ai.ready svg { color: var(--color-accent); }
+.wtf-ai.loaded svg { color: var(--color-accent); }
+.wtf-ai.loaded { border-color: var(--color-accent-strong); }
 .wtf-ai:disabled { cursor: default; }
 .wtf-ai .wtf-spinner { width: 10px; height: 10px; }
 .wtf-transfers-panel {
