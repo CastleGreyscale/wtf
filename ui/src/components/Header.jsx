@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useState } from 'react';
 import {
-  ArrowUp, Briefcase, ChevronLeft, ChevronRight, Eye, FolderOpen, LayoutGrid, List, RefreshCw, Search,
+  ArrowUp, Briefcase, ChevronLeft, ChevronRight, Eye, FolderOpen, LayoutGrid, List, ListFilter, RefreshCw, Search,
 } from 'lucide-react';
 
 const ICON = { size: 15, strokeWidth: 1.8, 'aria-hidden': true };
@@ -88,7 +88,7 @@ function SearchField({ cwd, onSearch, searchRef }) {
 const Header = forwardRef(function Header(
   {
     cwd, canBack, canForward, onBack, onForward, onUp, onPath, onRefresh, showHidden, onToggleHidden, view, onView,
-    project, onProject, onSearch, searchRef,
+    project, onProject, onSearch, searchRef, filtering, onFilter,
   },
   pathRef,
 ) {
@@ -157,6 +157,15 @@ const Header = forwardRef(function Header(
 
       <button type="button" className="wtf-icon-btn" title="Refresh (F5)" onClick={onRefresh}>
         <RefreshCw {...ICON} />
+      </button>
+      <button
+        type="button"
+        className={`wtf-icon-btn${filtering ? ' active' : ''}`}
+        title="Filter and sort (Ctrl+Shift+F)"
+        aria-pressed={filtering}
+        onClick={onFilter}
+      >
+        <ListFilter {...ICON} />
       </button>
       <button
         type="button"

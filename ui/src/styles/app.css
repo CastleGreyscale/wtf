@@ -163,7 +163,35 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-place.active { background: var(--color-accent-dim); }
 .wtf-place.active svg { color: var(--color-accent); }
 
-.wtf-main { position: relative; min-width: 0; min-height: 0; outline: none; }
+.wtf-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.wtf-main { flex: 1; position: relative; min-width: 0; min-height: 0; outline: none; }
+.wtf-filter {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-xs-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--font-size-xs);
+}
+.wtf-filter input, .wtf-filter select {
+  height: 22px;
+  padding: 0 var(--spacing-xs-sm);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+}
+.wtf-filter input { flex: 0 1 180px; min-width: 100px; user-select: text; }
+.wtf-filter input:focus, .wtf-filter select:focus { outline: none; border-color: var(--color-accent-strong); }
+.wtf-filter select.on { border-color: var(--color-accent-strong); color: var(--color-accent); }
+.wtf-filter .wtf-search-scope { height: 22px; max-width: none; }
+.wtf-filter .wtf-icon-btn { width: 22px; height: 22px; }
+.wtf-filter-end { margin-left: auto; display: flex; align-items: center; gap: var(--spacing-xs-sm); }
+.wtf-filter-count { color: var(--color-text-secondary); white-space: nowrap; }
 .wtf-content { position: absolute; inset: 0; overflow: auto; background: var(--color-well); }
 
 /* A search's note: over an empty view, or a bar above its results. */
@@ -289,6 +317,18 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   gap: var(--spacing-md);
   padding: 0 var(--spacing-md);
 }
+.wtf-list-cols.stats { grid-template-columns: minmax(180px, 1fr) 110px 60px 60px 60px 118px 72px; }
+.wtf-list-head button {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wtf-list-head button.num { text-align: right; }
+.wtf-list-head button:hover { color: var(--color-text); }
 .wtf-list-head {
   position: sticky;
   top: 0;

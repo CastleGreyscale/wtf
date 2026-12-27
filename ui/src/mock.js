@@ -90,6 +90,11 @@ const listing = (dir) => folderItems(dir).map(({ remake, ...item }) => item);
 export async function call(cmd, args) {
   switch (cmd) {
     case 'start_dir': return START;
+    // Made up from the name, but always the same: up to 400 days old, up to 2 GB.
+    case 'file_stats': return args.paths.map((p) => {
+      const h = [...p].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
+      return [Math.round(2 ** (10 + (h % 210) / 10)), Date.now() - ((h >>> 8) % 400) * 86400e3];
+    });
     case 'places': return [
       { label: 'Home', kind: 'home', path: HOME },
       { label: 'Filesystem', kind: 'drive', path: '/' },

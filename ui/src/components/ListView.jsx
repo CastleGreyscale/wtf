@@ -4,13 +4,14 @@ import { CircleCheck } from 'lucide-react';
 import ItemIcon from './ItemIcon.jsx';
 import RenameField from './RenameField.jsx';
 import { rowClass } from './Grid.jsx';
-import { thousands, typeText } from '../format.js';
+import { bytesText, dateText, thousands, typeText } from '../format.js';
 import { sourceOf } from '../api.js';
 
 const ROW_H = 24;
 
 export default function ListView({
   items, slots, sel, onPick, onMenu, onActivate, scrollTo, cut, renaming, onRename, onRenameCancel, dropOver, pulled,
+  sort, onSort, statOf,
 }) {
   const scroller = useRef(null);
   const v = useVirtualizer({
@@ -24,24 +25,33 @@ export default function ListView({
     if (scrollTo != null) v.scrollToIndex(scrollTo, { align: 'auto' });
   }, [scrollTo, v]);
 
+  const stats = statOf ? ' stats' : '';
+  const head = (by, label, cls = '') => (
+    <button type="button" className={cls} title={`Sort by ${label.toLowerCase()}`} onClick={() => onSort(by)}>
+      {label}{sort.by === by ? (sort.desc ? ' ↓' : ' ↑') : ''}
+    </button>
+  );
   return (
     <div className="wtf-content wtf-list" ref={scroller}>
-      <div className="wtf-list-head wtf-list-cols">
-        <span>Name</span>
+      <div className={`wtf-list-head wtf-list-cols${stats}`}>
+        {head('name', 'Name')}
         <span>Frames</span>
         <span className="num">Count</span>
         <span className="num">Missing</span>
-        <span>Type</span>
+        {head('type', 'Type')}
+        {statOf && head('date', 'Modified')}
+        {statOf && head('size', 'Size', 'num')}
       </div>
       <div style={{ height: v.getTotalSize(), position: 'relative' }}>
         {v.getVirtualItems().map((row) => {
           const slot = slots[row.index];
           const item = items[slot];
           const s = item.seq;
+          const st = statOf?.(item);
           return (
             <div
               key={slot}
-              className={`wtf-list-row wtf-list-cols${item.kind === 'dir' ? ' dir' : ''}${rowClass(slot, sel, cut, item, dropOver)}`}
+              className={`wtf-list-row wtf-list-cols${stats}${item.kind === 'dir' ? ' dir' : ''}${rowClass(slot, sel, cut, item, dropOver)}`}
               data-drop={item.kind === 'dir' ? item.path : undefined}
               style={{ transform: `translateY(${row.start}px)` }}
               onMouseDown={(e) => onPick(slot, e)}
@@ -61,6 +71,8 @@ export default function ListView({
               <span className="mono num">{s ? thousands(s.count) : ''}</span>
               <span className="mono num warn">{s?.missing ? thousands(s.missing) : ''}</span>
               <span>{typeText(item)}</span>
+              {statOf && <span className="mono">{st ? dateText(st.ms) : ''}</span>}
+              {statOf && <span className="mono num" title={s ? 'All its frames, about' : undefined}>{st?.size != null ? bytesText(st.size) : ''}</span>}
             </div>
           );
         })}
