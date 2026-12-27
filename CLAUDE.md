@@ -216,8 +216,8 @@ Footage → Files to leave room for wider scope).
     `/api/cancel/{id}` on cancel; a `turn` mutex sends FUK one job at a
     time. Results are hard-linked, else copied, into `Progress::part()`
     (frames renumbered `{name}.####.ext` from `[tasks] start_frame`); the
-    HLG master is placed beside, `unique` on its own. 409 = "FUK's GPU is
-    busy (LoRA training)". Folders expand through
+    HLG master is placed beside, `unique` on its own. 409 = FUK's GPU is
+    busy; its `detail` says with what. Folders expand through
     `ffmpeg::kept_in(hdr_takes/upres_takes)`. Needs FUK with
     `GenerationStatus.result` (FUK #21); an older one fails with "update
     FUK".

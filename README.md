@@ -424,8 +424,8 @@ frees the GPU straight after.
 
 WTF finds FUK on this machine at the port in cuss.toml (`[apps.fuk] port`,
 8000 unless `fuk setup` chose another), and never starts it. While FUK isn't
-running, the entries are greyed out and say so; while FUK is training a LoRA,
-a job says FUK's GPU is busy. FUK's own errors come through as FUK says them.
+running, the entries are greyed out and say so; while FUK is busy
+with another job or a LoRA training, a job fails and says which. FUK's own errors come through as FUK says them.
 The contract between the apps is in cuss's `docs/postprocess-api.md`.
 
 ## Files and settings

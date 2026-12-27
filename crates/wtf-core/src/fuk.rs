@@ -342,9 +342,6 @@ fn answer<T: DeserializeOwned>(mut resp: ureq::http::Response<ureq::Body>) -> Re
     let status = resp.status();
     let text =
         resp.body_mut().with_config().limit(16 << 20).read_to_string().map_err(|e| format!("FUK: {e}"))?;
-    if status == 409 {
-        return Err("FUK's GPU is busy (LoRA training): try again once it's done".into());
-    }
     if !status.is_success() {
         #[derive(Deserialize)]
         struct Detail {
@@ -730,13 +727,14 @@ mod tests {
     fn errors_say_what_fuk_said() {
         let (base, _) = stub(|what, _| match what {
             "POST /api/task/start" => {
-                ("409 Conflict", r#"{"detail":"LoRA training is using the GPU."}"#.into())
+                // Busy: with a job, or training. FUK says which.
+                ("409 Conflict", r#"{"detail":"This machine is busy: Video upscale is running."}"#.into())
             }
             _ => ("500 Internal Server Error", r#"{"detail":"boom\nline 2"}"#.into()),
         });
         let fuk = Fuk::at(&base);
         let e = fuk.start("hdr_video", json!({})).unwrap_err();
-        assert_eq!(e, "FUK's GPU is busy (LoRA training): try again once it's done");
+        assert_eq!(e, "FUK: This machine is busy: Video upscale is running.");
         let e = fuk.status("x").unwrap_err();
         assert_eq!(e, "FUK: boom\nline 2");
     }
