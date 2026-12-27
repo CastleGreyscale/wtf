@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useReducer, useRef, useState } from 'react';
 import * as api from './api.js';
-import { compareItems } from './format.js';
+import { comparer, passes, NO_FILTER, BY_NAME, isOn } from './filter.js';
 
 // A big folder arrives in ~50 batches. Re-sorting on every one would sort
 // 100k items 50 times, so while a listing streams the view refreshes at most
@@ -258,16 +258,28 @@ export function current(map, slot, item) {
 }
 
 /**
- * Slots to show, in browser order: hidden files filtered, folders first.
- * Search results stay in score order (`ranked`).
+ * Slots to show: `all`, hidden files left out (never from search results,
+ * `ranked`), and `slots`, those of them that pass `filter`, as `sort` has it
+ * ('match': as they came). `stats` is useStats's.
  */
-export function useView(items, version, showHidden, ranked = false) {
-  return useMemo(() => {
+export function useView(items, version, { showHidden, ranked = false, filter = NO_FILTER, sort = BY_NAME, stats }) {
+  const all = useMemo(() => {
     const list = items.current;
-    const slots = [];
-    for (let i = 0; i < list.length; i++) if (ranked || showHidden || !list[i].hidden) slots.push(i);
-    if (!ranked) slots.sort((a, b) => compareItems(list[a], list[b]));
-    return slots;
+    const out = [];
+    for (let i = 0; i < list.length; i++) if (ranked || showHidden || !list[i].hidden) out.push(i);
+    return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, version, showHidden, ranked]);
+  const slots = useMemo(() => {
+    const list = items.current;
+    const now = Date.now();
+    const out = isOn(filter) ? all.filter((i) => passes(list[i], filter, stats.statOf(list[i]), now)) : all.slice();
+    if (sort.by !== 'match') {
+      const compare = comparer(sort, stats.statOf);
+      out.sort((a, b) => compare(list[a], list[b]));
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, all, filter, sort, stats.tick]);
+  return { all, slots };
 }

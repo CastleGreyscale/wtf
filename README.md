@@ -519,6 +519,23 @@ output = "{name}_mono.wav"
 
 Changes to `[[open_with]]`, `[[task]]` and `[pull]` apply on the next right-click, without a restart.
 
+## Filtering and sorting
+
+The filter button, or Ctrl+Shift+F, opens a bar above the files: part of a name,
+types (folders, sequences, images...), extension, sequences with missing frames,
+date modified and size. They combine, and say how many of the folder's items are
+left. Esc, or the bar's X, clears it. A filter is the open folder's: going to
+another clears it. What's filtered out is never selected, so nothing you can't
+see is moved or deleted.
+
+Sort by name, type, date or size in the bar, from the right-click menu's **Sort
+by**, or by clicking the list's headings; folders come first either way. The
+order is kept, except in search results, which start best match first.
+
+A listing holds no dates or sizes, to be quick on a share. They're read when a
+filter or the sort needs them, and the list then shows both. A sequence goes by
+its last frame: its date, and its size times the number of frames.
+
 ## Keys
 
 | Key | Action |
@@ -526,6 +543,7 @@ Changes to `[[open_with]]`, `[[task]]` and `[pull]` apply on the next right-clic
 | Alt+Left / Alt+Right | Back / forward |
 | Alt+Up, Backspace | Parent folder |
 | Ctrl+L | Edit path |
+| Ctrl+Shift+F | Filter and sort |
 | Ctrl+H | Show hidden files |
 | Ctrl+1 / Ctrl+2 | Grid / list |
 | F5, Ctrl+R | Refresh |

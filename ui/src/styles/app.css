@@ -14,6 +14,27 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   height: 100%;
 }
 
+/* Every dropdown is drawn here, not by the toolkit: WebKitGTK paints a
+   native select white whatever its background says. The open list stays
+   native. ":root" outranks .wtf-modal-input's background and padding; a
+   rule for one place must not set "background" or "padding" again. */
+:root select {
+  appearance: none;
+  -webkit-appearance: none;
+  color-scheme: dark;
+  padding: 0 20px 0 var(--spacing-sm);
+  background: var(--input-bg) no-repeat right 6px center / 8px 5px
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%23a3a3a3'/%3E%3C/svg%3E");
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+:root select:hover:enabled { border-color: var(--color-text-muted); }
+:root select:disabled { opacity: 0.55; cursor: default; }
+select option, select optgroup { background: var(--input-bg); color: var(--color-text); }
+
 /* ── Header ─────────────────────────────────────────────────────────── */
 
 .wtf-header {
@@ -163,7 +184,34 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-place.active { background: var(--color-accent-dim); }
 .wtf-place.active svg { color: var(--color-accent); }
 
-.wtf-main { position: relative; min-width: 0; min-height: 0; outline: none; }
+.wtf-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.wtf-main { flex: 1; position: relative; min-width: 0; min-height: 0; outline: none; }
+.wtf-filter {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-xs-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--font-size-xs);
+}
+.wtf-filter input, .wtf-filter select { height: 22px; font-size: var(--font-size-xs); }
+.wtf-filter input {
+  padding: 0 var(--spacing-xs-sm);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+}
+.wtf-filter input { flex: 0 1 180px; min-width: 100px; user-select: text; }
+.wtf-filter input:focus, .wtf-filter select:focus { outline: none; border-color: var(--color-accent-strong); }
+.wtf-filter select.on, .wtf-filter select.on:hover:enabled { border-color: var(--color-accent-strong); color: var(--color-accent); }
+.wtf-filter .wtf-search-scope { height: 22px; max-width: none; }
+.wtf-filter .wtf-icon-btn { width: 22px; height: 22px; }
+.wtf-filter-end { margin-left: auto; display: flex; align-items: center; gap: var(--spacing-xs-sm); }
+.wtf-filter-count { color: var(--color-text-secondary); white-space: nowrap; }
 .wtf-content { position: absolute; inset: 0; overflow: auto; background: var(--color-well); }
 
 /* A search's note: over an empty view, or a bar above its results. */
@@ -289,6 +337,18 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
   gap: var(--spacing-md);
   padding: 0 var(--spacing-md);
 }
+.wtf-list-cols.stats { grid-template-columns: minmax(180px, 1fr) 110px 60px 60px 60px 118px 72px; }
+.wtf-list-head button {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wtf-list-head button.num { text-align: right; }
+.wtf-list-head button:hover { color: var(--color-text); }
 .wtf-list-head {
   position: sticky;
   top: 0;
@@ -887,27 +947,9 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-viewer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .wtf-viewer-keys { margin-left: auto; overflow: hidden; text-overflow: ellipsis; font-size: var(--font-size-xs); }
 .wtf-viewer-colour { display: flex; align-items: center; gap: var(--spacing-xs); }
-.wtf-viewer-colour select {
-  /* Drawn here, not by the toolkit: WebKitGTK paints a native select
-     white whatever its background says. The open list stays native. */
-  appearance: none;
-  -webkit-appearance: none;
-  color-scheme: dark;
-  height: 20px;
-  max-width: 240px;
-  padding: 0 20px 0 var(--spacing-sm);
-  background: var(--input-bg) no-repeat right 6px center / 8px 5px
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%23a3a3a3'/%3E%3C/svg%3E");
-  border: 1px solid var(--input-border);
-  border-radius: var(--radius-sm);
-  color: var(--color-text);
-  font-size: var(--font-size-xs);
-  cursor: pointer;
-}
-.wtf-viewer-colour select:hover { border-color: var(--color-text-muted, #737373); }
-.wtf-viewer-colour select option, .wtf-viewer-colour select optgroup { background: var(--input-bg); color: var(--color-text); }
+.wtf-viewer-colour select { height: 20px; max-width: 240px; font-size: var(--font-size-xs); }
 /* A space set by hand: not what the file says, so it stands out. */
-.wtf-viewer-colour select.set { border-color: var(--color-accent-strong); color: var(--color-accent); }
+.wtf-viewer-colour select.set, .wtf-viewer-colour select.set:hover:enabled { border-color: var(--color-accent-strong); color: var(--color-accent); }
 /* An audio file's playhead, over its waveform. */
 .wtf-viewer-playhead {
   position: absolute;

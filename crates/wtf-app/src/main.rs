@@ -607,6 +607,17 @@ async fn ai_speaker(
     .await
 }
 
+/// Each path's size and modification time (ms), null for one that can't be
+/// read: a listing has neither (it never stats), so the UI asks when it
+/// filters or sorts by them.
+#[tauri::command]
+async fn file_stats(paths: Vec<PathBuf>) -> Result<Vec<Option<(u64, i64)>>, String> {
+    blocking(move || {
+        Ok(paths.iter().map(|p| wtf_core::meta::stat(p).ok().map(|(n, t)| (n, t / 1_000_000))).collect())
+    })
+    .await
+}
+
 /// Search the index (`q`, or items like `like`), and show what it found
 /// as a listing of its own, superseding the folder's: the items stream
 /// over `on_event` as a folder's do.
@@ -1070,6 +1081,7 @@ fn main() {
             ai_status,
             ai_index,
             ai_search,
+            file_stats,
             ai_transcribe,
             ai_transcript,
             ai_speaker,

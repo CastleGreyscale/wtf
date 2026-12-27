@@ -10,9 +10,13 @@ import Sidebar from './components/Sidebar.jsx';
 import Grid from './components/Grid.jsx';
 import ListView from './components/ListView.jsx';
 import Detail from './components/Detail.jsx';
+import FilterBar from './components/FilterBar.jsx';
 import Footer from './components/Footer.jsx';
 import ContextMenu from './components/ContextMenu.jsx';
 import SearchNote from './components/SearchNote.jsx';
+import {
+  BY_MATCH, BY_NAME, NO_FILTER, SORTS, counts, isOn, needsStats, sortBy, useStats,
+} from './filter.js';
 import { matcher } from './marks.js';
 import Toasts, { useToasts } from './components/Toasts.jsx';
 import Transfers, { usePulls, useTasks } from './components/Transfers.jsx';
@@ -21,11 +25,19 @@ import TaskDialog from './components/TaskDialog.jsx';
 import AiStatus, { useAi } from './components/AiStatus.jsx';
 import Viewer from './components/Viewer.jsx';
 
-const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
 const READ_ONLY = 'A server share: WTF only reads here';
 const RESULTS_RO = "Search results: right-click → Show in folder to change it there";
 /** Two places in the history are the same: folders by path, searches by what they ask. */
 const same = (a, b) => (typeof a === 'string' || typeof b === 'string' ? a === b : JSON.stringify(a) === JSON.stringify(b));
+const SORT_KEY = 'wtf.sort';
+const savedSort = () => {
+  try {
+    const s = JSON.parse(localStorage.getItem(SORT_KEY));
+    if (SORTS.some(([by]) => by === s?.by)) return { by: s.by, desc: !!s.desc };
+  } catch { /* not ours */ }
+  return BY_NAME;
+};
 /** What find similar and indexing look at: pictures, videos, sequences. */
 const forSearch = (item) => item.kind === 'seq' || item.media === 'video' || item.media === 'image';
 /** What transcribing takes: videos and sound files. */
@@ -142,7 +154,44 @@ export default function App() {
   // What to light in the lines a search found; pictures have none.
   const asked = ranked && cwd.source?.search?.look !== 'seen' ? cwd.source?.search?.q : null;
   const searched = useMemo(() => matcher(asked), [asked]);
-  const slots = useView(items, version, showHidden, ranked);
+  // The filter is the open folder's: another starts without. The order
+  // stays, but for search results, which start best first.
+  const [filtering, setFiltering] = useState(false); // the bar is open
+  const [filter, setFilter] = useState(NO_FILTER);
+  const [folderSort, setFolderSort] = useState(savedSort);
+  const [resultSort, setResultSort] = useState(BY_MATCH);
+  const sort = ranked ? resultSort : folderSort;
+  const setSort = ranked ? setResultSort : setFolderSort;
+  useEffect(() => localStorage.setItem(SORT_KEY, JSON.stringify(folderSort)), [folderSort]);
+  const filterRef = useRef(null);
+  const statting = needsStats(filter, sort);
+  const place = cwd ? JSON.stringify(cwd.source) : null;
+  const stats = useStats({ items, req: cwd?.req, ready: status.state === 'done', needed: statting, place });
+  const { all: every, slots } = useView(items, version, { showHidden, ranked, filter, sort, stats });
+  const has = useMemo(() => (filtering ? counts(every.map((i) => items.current[i])) : null), [filtering, every, items]);
+  const closeFilter = () => {
+    setFilter(NO_FILTER);
+    setFiltering(false);
+    contentRef.current?.focus();
+  };
+  const openFilter = () => {
+    setFiltering(true);
+    // Once the bar is there.
+    setTimeout(() => {
+      filterRef.current?.focus();
+      filterRef.current?.select();
+    });
+  };
+  // Never act on what isn't shown: what's filtered out isn't selected.
+  useEffect(() => {
+    setSel((s) => {
+      if (!s.picked.size && s.focus == null) return s;
+      const shown = new Set(slots);
+      if ([...s.picked].every((i) => shown.has(i)) && (s.focus == null || shown.has(s.focus))) return s;
+      const left = slots.filter((i) => s.picked.has(i));
+      return left.length ? these(left) : EMPTY;
+    });
+  }, [slots]);
   const selected = sel.focus;
   const readOnly = !!cwd?.storage?.remote || ranked;
   const searchRef = useRef(null);
@@ -209,6 +258,10 @@ export default function App() {
     setViewing(false);
     setScrollTo(null);
     pendingSelect.current = null;
+    if (!from || !same(path, from)) {
+      setFilter(NO_FILTER);
+      setResultSort(BY_MATCH);
+    }
     try {
       const opened = await open(path);
       if (opened.results) ai.check();
@@ -613,6 +666,15 @@ export default function App() {
         '-',
         { label: 'Select all', keys: 'Ctrl+A', onClick: () => setSel((s) => all(slots, s)) },
         { label: 'Refresh', keys: 'F5', onClick: refresh },
+        { label: 'Filter…', keys: 'Ctrl+Shift+F', onClick: openFilter },
+        {
+          label: 'Sort by',
+          submenu: [...(ranked ? [['match', 'Best match']] : []), ...SORTS].map(([by, label]) => ({
+            label,
+            keys: sort.by !== by ? undefined : by === 'match' ? '✓' : sort.desc ? '↓' : '↑',
+            onClick: () => setSort(by === 'match' ? BY_MATCH : sortBy(sort, by)),
+          })),
+        },
         ...(cwd?.dir ? [
           { label: 'Copy folder path', onClick: () => copy(cwd.dir) },
           '-',
@@ -713,7 +775,8 @@ export default function App() {
       else if (ctrl && key === 'l') {
         pathRef.current?.focus();
         pathRef.current?.select();
-      } else if (ctrl && key === 'f') {
+      } else if (ctrl && e.shiftKey && key === 'f') openFilter();
+      else if (ctrl && key === 'f') {
         searchRef.current?.focus();
         searchRef.current?.select();
       } else if (ctrl && key === 'h') setShowHidden((s) => !s);
@@ -862,6 +925,8 @@ export default function App() {
         onToggleHidden={() => setShowHidden((s) => !s)}
         view={view}
         onView={setView}
+        filtering={filtering}
+        onFilter={() => (filtering ? closeFilter() : openFilter())}
         project={project}
         onProject={() => project && go(project.root)}
         onSearch={search}
@@ -869,6 +934,22 @@ export default function App() {
       />
       <div className="wtf-body">
         <Sidebar places={places} cwd={cwd} onNavigate={go} dropOver={dragView?.over} />
+        <div className="wtf-center">
+        {filtering && (
+          <FilterBar
+            filter={filter}
+            onFilter={setFilter}
+            sort={sort}
+            onSort={setSort}
+            ranked={ranked}
+            has={has}
+            shown={slots.length}
+            total={every.length}
+            reading={stats.reading}
+            onClose={closeFilter}
+            textRef={filterRef}
+          />
+        )}
         <main
           className="wtf-main"
           ref={contentRef}
@@ -891,11 +972,18 @@ export default function App() {
                 onForce={force}
               />
             )
-            : <ListView {...shared} />}
+            : <ListView {...shared} sort={sort} onSort={(by) => setSort(sortBy(sort, by))} statOf={statting ? stats.statOf : null} />}
           {ranked && status?.state === 'done' && (
-            <SearchNote cwd={cwd} count={slots.length} onClosest={showClosest} />
+            <SearchNote cwd={cwd} count={every.length} onClosest={showClosest} />
+          )}
+          {isOn(filter) && !slots.length && every.length > 0 && !stats.reading && (
+            <div className="wtf-search-none">
+              <strong>Nothing here matches the filter</strong>
+              <button type="button" className="wtf-btn" onClick={() => setFilter(NO_FILTER)}>Clear the filter</button>
+            </div>
           )}
         </main>
+        </div>
         <Detail
           item={selectedItem}
           count={sel.picked.size}

@@ -223,6 +223,8 @@ export async function onTask(handler) {
 /** { state: 'none'|'off'|'starting'|'ready', reason, version, gpu, models }, not started. */
 export const aiStatus = () => call('ai_status');
 /** Start it if it's ours to start: resolves to its status once it answers. */
+/** Each path's [size, modified (ms)], or null for one that can't be read. */
+export const fileStats = (paths) => call('file_stats', { paths });
 export const aiStart = () => call('ai_start');
 /** Queue Index for search on `items` (folders: what's in them). */
 export const aiIndex = (items) => call('ai_index', { targets: items.map(targetOf) });
