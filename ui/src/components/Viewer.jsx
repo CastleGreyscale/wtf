@@ -165,7 +165,7 @@ function grouped(spaces) {
  * Left and Right on a still) call `onStep(-1 | 1)`.
  * Keyed by the item's path: each item opens at its default frame, fitted.
  */
-export default function Viewer({ item, meta, placeholder, neighbours, onStep, onClose, onColour, at = null, transcripts = false, onAiStarted }) {
+export default function Viewer({ item, meta, placeholder, neighbours, onStep, onClose, onColour, at = null, found = null, re = null, transcripts = false, onAiStarted }) {
   const stage = useRef(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [pos, setPos] = useState(null); // frame; null: the item's default
@@ -647,6 +647,8 @@ export default function Viewer({ item, meta, placeholder, neighbours, onStep, on
       </div>
       {tx && txOpen && (
         <Transcript
+          found={found}
+          re={re}
           transcript={tx}
           now={tl && frame != null ? (frame - tl.first) / tl.fps : null}
           onSeek={(s) => tl && moveTo(clamp(tl.first + Math.round(s * tl.fps), tl.first, tl.last), 1)}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from './api.js';
 import { copyText } from './format.js';
 import { current, useListing, useView } from './useListing.js';
@@ -13,6 +13,7 @@ import Detail from './components/Detail.jsx';
 import Footer from './components/Footer.jsx';
 import ContextMenu from './components/ContextMenu.jsx';
 import SearchNote from './components/SearchNote.jsx';
+import { matcher } from './marks.js';
 import Toasts, { useToasts } from './components/Toasts.jsx';
 import Transfers, { usePulls, useTasks } from './components/Transfers.jsx';
 import PullDialog from './components/PullDialog.jsx';
@@ -138,6 +139,9 @@ export default function App() {
   const pathRef = useRef(null);
   const contentRef = useRef(null);
   const ranked = !!cwd?.results;
+  // What to light in the lines a search found; pictures have none.
+  const asked = ranked && cwd.source?.search?.look !== 'seen' ? cwd.source?.search?.q : null;
+  const searched = useMemo(() => matcher(asked), [asked]);
   const slots = useView(items, version, showHidden, ranked);
   const selected = sel.focus;
   const readOnly = !!cwd?.storage?.remote || ranked;
@@ -780,6 +784,7 @@ export default function App() {
     dropOver: dragView?.over,
     pulled: inProject.size ? inProject : null,
     hits: cwd?.results?.hits ?? null,
+    re: searched,
     onRename: commitRename,
     onRenameCancel: () => {
       setRenaming(null);
@@ -896,6 +901,7 @@ export default function App() {
           count={sel.picked.size}
           cwd={cwd}
           hit={cwd?.results?.hits.get(selected) ?? null}
+          re={searched}
           status={status}
           meta={meta}
           preview={preview}
@@ -912,6 +918,8 @@ export default function App() {
             placeholder={[preview, thumb].find((p) => p?.state === 'ok')?.url ?? null}
             neighbours={neighbours}
             at={cwd?.results?.hits.get(selected)?.t ?? null}
+            found={cwd?.results?.hits.get(selected)?.line?.start ?? null}
+            re={searched}
             transcripts={!ai.status || ai.status.state === 'none' ? false : ai.status.state === 'ready' ? 'auto' : 'ask'}
             onAiStarted={ai.check}
             onStep={stepItem}

@@ -980,7 +980,10 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-tx-line.now { border-left-color: var(--color-accent); background: rgba(255, 255, 255, 0.06); }
 .wtf-tx-meta { display: flex; align-items: baseline; gap: var(--spacing-sm); font-size: var(--font-size-xs); }
 .wtf-tx-text { font-size: var(--font-size-sm); line-height: 1.45; color: var(--color-text-secondary); user-select: text; }
-.wtf-tx-line.now .wtf-tx-text { color: var(--color-text); }
+.wtf-tx-line.now .wtf-tx-text, .wtf-tx-line.hit .wtf-tx-text { color: var(--color-text); }
+/* The line a search found: marked however playback moves on. */
+.wtf-tx-line.hit { background: color-mix(in srgb, var(--color-accent) 16%, transparent); }
+.wtf-mark { background: color-mix(in srgb, var(--color-accent) 45%, transparent); color: inherit; border-radius: 2px; }
 .wtf-tx-who {
   padding: 0;
   border: none;

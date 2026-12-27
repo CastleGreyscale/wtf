@@ -364,7 +364,9 @@ finds "we ran out of budget", in any of bge-m3's 100+ languages). These are
 ranked alongside what's in pictures, so a clip found by its words and their
 meaning comes before one found by either alone. A result found in speech
 shows the line it matched; selecting it shows the whole line and who said it.
-Double-clicking opens the clip at that line, with the transcript on it.
+Double-clicking opens the clip at that line, with the transcript on it: the line
+it found stays marked, and the words you searched for are lit throughout. (A line
+found by its meaning is marked, but may hold none of your words.)
 
 A line has to have all the words you typed, or be close enough in meaning. Lines
 with only some of them count as weaker matches, behind **Show them**; so do
