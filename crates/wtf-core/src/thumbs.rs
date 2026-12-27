@@ -993,6 +993,8 @@ mod tests {
         let jpeg = t.frame_bytes(&src, ThumbSize::Preview, None).unwrap();
         assert!(jpeg.starts_with(&[0xff, 0xd8]));
         asked.join().unwrap();
+        // Its cache is open in there, and Windows won't delete that.
+        drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
