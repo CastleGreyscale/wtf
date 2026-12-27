@@ -226,6 +226,10 @@ class Transcriber:
     def loaded(self) -> list[str]:
         return [k for k, m in (("whisper", self._pipe), ("pyannote", self._diarizer)) if m]
 
+    def unload(self) -> None:
+        with self._lock:
+            self._whisper = self._pipe = self._diarizer = None
+
     @staticmethod
     def can_label() -> bool:
         return find("pyannote").present()

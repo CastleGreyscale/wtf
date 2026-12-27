@@ -279,7 +279,10 @@ uv run wtf-ai models get           # the model weights, into cuss.toml's models_
 
 WTF starts it when an AI feature is first used (or the chip is clicked), on
 `127.0.0.1:8485`, and stops it on the way out; it stops by itself if WTF goes
-first. Its output is in `ai.log` in WTF's cache folder. `uv run wtf-ai serve`
+first. Once used, its models stay on the GPU (up to several GB) so the next
+search is quick; the chip then reads **AI · on GPU**, and clicking it frees
+them. The backend itself keeps running (about 0.5 GB once it has used the GPU,
+until WTF closes), and models load again when next needed. Its output is in `ai.log` in WTF's cache folder. `uv run wtf-ai serve`
 runs it by hand.
 
 The models, all checked for commercial use (notices in
@@ -412,6 +415,12 @@ never over a file that's there and never on a server share. They're hard
 links to FUK's files when both are on one disk, else copies; FUK keeps its
 own copy in its history. WTF sends FUK one job at a time, since they share
 the GPU.
+
+WTF's own AI models leave the GPU before a FUK job starts, and indexing and
+transcribing wait until FUK is done ("waiting for FUK to finish with the GPU"
+in the task list). The same goes for anything started in FUK itself, with a FUK
+that says when it's busy (after 0.1.8). A search still runs meanwhile, and
+frees the GPU straight after.
 
 WTF finds FUK on this machine at the port in cuss.toml (`[apps.fuk] port`,
 8000 unless `fuk setup` chose another), and never starts it. While FUK isn't

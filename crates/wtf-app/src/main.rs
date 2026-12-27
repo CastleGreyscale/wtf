@@ -541,15 +541,28 @@ async fn ai_start(ai: State<'_, AiState>) -> Result<AiStatusDto, String> {
     .await
 }
 
+/// Take the AI models off the GPU (the footer's chip); how it is then.
+#[tauri::command]
+async fn ai_unload(ai: State<'_, AiState>) -> Result<AiStatusDto, String> {
+    let ai = ai.0.clone();
+    blocking(move || {
+        let config = config_now().ai;
+        ai.unload(&config)?;
+        Ok(AiStatusDto::of(ai.status(&config), &config))
+    })
+    .await
+}
+
 /// How many results a search shows.
 const SEARCH_LIMIT: usize = 200;
 
 /// What the AI jobs work with.
-fn indexer(app: &App, ai: &AiState) -> Arc<wtf_core::ai::search::Indexer> {
+fn indexer(app: &App, ai: &AiState, fuk: &FukState) -> Arc<wtf_core::ai::search::Indexer> {
     Arc::new(wtf_core::ai::search::Indexer {
         ai: ai.0.clone(),
         thumbs: app.core.thumbnailer(),
         scratch: paths::cache_dir().join("ai-sound"),
+        fuk: fuk.0.clone(),
     })
 }
 
@@ -559,10 +572,11 @@ fn ai_index(
     targets: Vec<TargetDto>,
     app: State<'_, App>,
     ai: State<'_, AiState>,
+    fuk: State<'_, FukState>,
     queue: State<'_, Tasks>,
 ) -> Result<(), String> {
     let targets = targets.into_iter().map(Target::from).collect();
-    queue.0.add(wtf_core::ai::search::index_job(targets, indexer(&app, &ai), config_now()))?;
+    queue.0.add(wtf_core::ai::search::index_job(targets, indexer(&app, &ai, &fuk), config_now()))?;
     Ok(())
 }
 
@@ -573,11 +587,12 @@ fn ai_transcribe(
     targets: Vec<TargetDto>,
     app: State<'_, App>,
     ai: State<'_, AiState>,
+    fuk: State<'_, FukState>,
     queue: State<'_, Tasks>,
 ) -> Result<(), String> {
     use wtf_core::ai::transcribe::{Opts, transcribe_job};
     let targets = targets.into_iter().map(Target::from).collect();
-    queue.0.add(transcribe_job(targets, indexer(&app, &ai), config_now(), Opts::default()))?;
+    queue.0.add(transcribe_job(targets, indexer(&app, &ai, &fuk), config_now(), Opts::default()))?;
     Ok(())
 }
 
@@ -627,9 +642,10 @@ async fn ai_search(
     on_event: Channel<UiEvent>,
     app: State<'_, App>,
     ai: State<'_, AiState>,
+    fuk: State<'_, FukState>,
 ) -> Result<ResultsDto, String> {
     use wtf_core::ai::search;
-    let ai = ai.0.clone();
+    let (ai, fuk) = (ai.0.clone(), fuk.0.clone());
     let SearchDto { q, like, within: dir, look, closest } = search;
     let within: Vec<PathBuf> = dir.iter().map(PathBuf::from).collect();
     let (name, found, items) = blocking(move || {
@@ -658,6 +674,13 @@ async fn ai_search(
         };
         let paths: Vec<PathBuf> = found.hits.iter().map(|(p, _)| p.clone()).collect();
         let items = wtf_core::group::find_items(&paths);
+        // A search is quick and asked for, so it doesn't wait for FUK; but
+        // it doesn't leave its models on the GPU under FUK's job either.
+        std::thread::spawn(move || {
+            if ai.shares_gpu(&config.ai) && fuk.busy() {
+                let _ = ai.unload(&config.ai);
+            }
+        });
         Ok((name, found, items))
     })
     .await?;
@@ -738,7 +761,7 @@ async fn task_preview(
         return blocking(move || fuk_jobs(targets, spec, fuk, taken).map(|(rows, _)| rows)).await;
     }
     if spec.is_subtitles() {
-        let ix = indexer(&app, &ai);
+        let ix = indexer(&app, &ai, &fuk);
         let taken = queue.0.reserved();
         return blocking(move || subtitle_jobs(targets, spec, ix, taken).map(|(rows, _)| rows)).await;
     }
@@ -806,7 +829,7 @@ async fn task_run(
             let fuk = fuk.0.clone();
             blocking(move || fuk_jobs(targets, spec, fuk, taken)).await?
         } else {
-            let ix = indexer(&app, &ai);
+            let ix = indexer(&app, &ai, &fuk);
             blocking(move || subtitle_jobs(targets, spec, ix, taken)).await?
         };
         let (mut queued, mut errors) = (0, Vec::new());
@@ -1000,6 +1023,11 @@ fn main() {
     });
 
     let cache_dir = core.cache_dir().to_path_buf();
+    let ai = Arc::new(wtf_core::ai::Ai::new(paths::cache_dir().join("ai.log")));
+    // A FUK job gets the whole GPU: our own models leave it first.
+    let ours = ai.clone();
+    let fuk =
+        wtf_core::fuk::Fuk::new().with_room(move |cancelled| ours.make_room(&config_now().ai, cancelled));
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         // Playback frames, from RAM (see `dto::frame_response`). Each waits on
@@ -1027,8 +1055,8 @@ fn main() {
             })));
             Ok(())
         })
-        .manage(AiState(Arc::new(wtf_core::ai::Ai::new(paths::cache_dir().join("ai.log")))))
-        .manage(FukState(Arc::new(wtf_core::fuk::Fuk::new())))
+        .manage(AiState(ai))
+        .manage(FukState(Arc::new(fuk)))
         .manage(App {
             audio: Arc::new(audio::Audio::start(core.thumbnailer().tools.clone())),
             core,
@@ -1085,7 +1113,8 @@ fn main() {
             ai_transcribe,
             ai_transcript,
             ai_speaker,
-            ai_start
+            ai_start,
+            ai_unload
         ])
         .build(tauri::generate_context!())
         .expect("error while running WTF")

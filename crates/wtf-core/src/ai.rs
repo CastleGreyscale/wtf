@@ -9,6 +9,9 @@
 //!   WTF's `ai/.venv`), waits for `/health`, and stops it on the way out. It
 //!   gets `--parent-pid`, so it stops by itself if WTF dies first. Its output
 //!   goes to `ai.log` in the cache folder; a failed start says the last of it.
+//! - **Its models leave the GPU when asked.** They're kept once loaded, so
+//!   `unload` (the AI chip) and `make_room` (before a FUK job) let go of
+//!   them; the backend stays up and loads them again when next needed.
 //! - **One API version.** A backend whose `api` differs is refused, by name.
 
 pub mod names;
@@ -35,6 +38,9 @@ const START_WAIT: Duration = Duration::from_secs(90);
 /// It's on this machine or the LAN: an answer comes at once or not at all.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long one ask to unload lets work in progress finish, and how long
+/// the AI chip waits for it.
+const UNLOAD_WAIT: Duration = Duration::from_secs(2);
 /// Embedding a batch of frames, or the first search loading the model.
 const WORK_TIMEOUT: Duration = Duration::from_secs(300);
 /// Transcribing: a long interview, the first time (models to load).
@@ -50,6 +56,17 @@ pub struct Health {
     pub gpu: Option<String>,
     pub index_dir: String,
     pub models: Vec<ModelState>,
+    /// The keys of those loaded now, taking up the GPU.
+    #[serde(default)]
+    pub loaded: Vec<String>,
+}
+
+/// What `/unload` says.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Unloaded {
+    /// The GPU is free of its models. If not, something is still using
+    /// them, and they go when it ends.
+    pub done: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -178,6 +195,28 @@ impl Ai {
             ));
         }
         Ok(h)
+    }
+
+    /// Have it let go of its models, waiting a moment for work in progress.
+    pub fn unload(&self, config: &AiConfig) -> Result<Unloaded, String> {
+        self.post(config, "/unload", &serde_json::json!({"wait": UNLOAD_WAIT.as_secs()}))
+    }
+
+    /// Its models off this machine's GPU, waiting for work in progress until
+    /// `cancelled`. Never fails: a backend that isn't running, is on another
+    /// machine or can't unload is no reason not to go on.
+    pub fn make_room(&self, config: &AiConfig, cancelled: &dyn Fn() -> bool) {
+        if !self.shares_gpu(config) || self.health(config).is_err() {
+            return;
+        }
+        while !cancelled() && matches!(self.unload(config), Ok(Unloaded { done: false })) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Is it on this machine, and so on the GPU FUK uses?
+    pub fn shares_gpu(&self, config: &AiConfig) -> bool {
+        base(config).is_ok_and(is_local)
     }
 
     /// How it is now, without starting it.
@@ -454,6 +493,10 @@ mod tests {
         let ai = Ai::new(dir.join("ai.log"));
         let h = ai.health(&config(&stub("200 OK", HEALTH.into()))).unwrap();
         assert_eq!((h.api, h.gpu.as_deref(), h.models[0].present), (1, Some("RTX 4090"), true));
+        // An older backend doesn't say what's loaded.
+        assert!(h.loaded.is_empty());
+        let busy = HEALTH.replace(r#""api":1"#, r#""api":1,"loaded":["siglip2"]"#);
+        assert_eq!(ai.health(&config(&stub("200 OK", busy))).unwrap().loaded, ["siglip2"]);
         let newer = HEALTH.replace(r#""api":1"#, r#""api":2"#);
         let e = ai.health(&config(&stub("200 OK", newer))).unwrap_err();
         assert!(e.contains("speaks API 2") && e.contains("speaks 1"), "{e}");

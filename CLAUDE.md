@@ -132,7 +132,13 @@ Footage → Files to leave room for wider scope).
     service is never started or stopped. `/health` carries `api`
     (`ai::API` must match). The app stops its child on `RunEvent::Exit`.
     Footer chip (`AiStatus.jsx`, `useAi`): none / off (click starts) /
-    starting / ready. `ai::names::Names`: canonical paths for the index,
+    starting / ready / ready with models `loaded` (click frees the GPU).
+    `/unload` (`wtf_ai/gate.py`): models go once nothing uses them, so wrap
+    any new model work in `gate.use()`. `Ai::make_room` runs before each FUK
+    job (`Fuk::with_room`); `Indexer::wait_for_gpu` holds index and
+    transcribe items while `Fuk::busy()` (our job, or FUK's `/health`
+    `gpu_busy`; a timeout counts as busy). FUK calls `/unload` itself
+    (its `gpu_neighbours.py`). `ai::names::Names`: canonical paths for the index,
     `//host/export/path` for a share (mountinfo, then /etc/fstab for an
     automount that's down, then `[server.thumb_map]` to thumbd's host),
     else the local path (`/`-separated); `local()` maps a result back.

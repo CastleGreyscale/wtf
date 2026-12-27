@@ -58,6 +58,10 @@ class Embedder:
     def loaded(self) -> bool:
         return self._model is not None
 
+    def unload(self) -> None:
+        with self._lock:
+            self._model = self._processor = None
+
     def _unit(self, t) -> np.ndarray:
         # transformers 5 returns an output object; its pooled vector is the embedding.
         t = getattr(t, "pooler_output", t)

@@ -36,6 +36,10 @@ class Sentences:
     def loaded(self) -> bool:
         return self._model is not None
 
+    def unload(self) -> None:
+        with self._lock:
+            self._model = self._tokenizer = None
+
     def _load(self) -> None:
         if self._model is not None:
             return

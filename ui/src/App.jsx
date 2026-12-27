@@ -240,6 +240,13 @@ export default function App() {
   }, []);
   const { jobs: taskJobs, clear: clearTasks } = useTasks();
   const ai = useAi();
+  // Indexing or transcribing now (not waiting for FUK): it's using the models.
+  const aiTask = taskJobs.find((j) => j.unit === 'items' && j.status === 'running' && !j.waiting);
+  const held = taskJobs.filter((j) => j.status === 'running').map((j) => `${j.id}${j.waiting ?? ''}`).join();
+  // A task starting, waiting or ending changes what's on the GPU.
+  useEffect(() => {
+    ai.check();
+  }, [held, ai.check]);
   const forAnyTask = (item) => presets.some((p) => takes(p, item));
 
   useEffect(() => hold(renaming != null), [renaming, hold]);
@@ -1017,7 +1024,7 @@ export default function App() {
         )}
       </div>
       <Footer status={status} count={items.current.length} storage={cwd?.storage}>
-        <AiStatus ai={ai} onError={(e) => toast(e, 9000)} />
+        <AiStatus ai={ai} working={aiTask?.task} onError={(e) => toast(e, 9000)} onSay={(m) => toast(m, 5000)} />
         <Transfers
           jobs={jobs}
           tasks={taskJobs}

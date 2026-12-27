@@ -31,6 +31,9 @@ class FakeSentences:
     def loaded(self) -> bool:
         return False
 
+    def unload(self) -> None:
+        pass
+
     def embed(self, texts):
         FakeSentences.calls.append(len(texts))
         out = np.zeros((len(texts), DIMS), np.float32)

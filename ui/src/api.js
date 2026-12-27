@@ -220,12 +220,14 @@ export async function onTask(handler) {
 
 // ── AI backend (search and transcripts) ──────────────────────────────
 
-/** { state: 'none'|'off'|'starting'|'ready', reason, version, gpu, models }, not started. */
+/** { state: 'none'|'off'|'starting'|'ready', reason, version, gpu, models, loaded }, not started. */
 export const aiStatus = () => call('ai_status');
-/** Start it if it's ours to start: resolves to its status once it answers. */
 /** Each path's [size, modified (ms)], or null for one that can't be read. */
 export const fileStats = (paths) => call('file_stats', { paths });
+/** Start it if it's ours to start: resolves to its status once it answers. */
 export const aiStart = () => call('ai_start');
+/** Take its models off the GPU: resolves to its status then. */
+export const aiUnload = () => call('ai_unload');
 /** Queue Index for search on `items` (folders: what's in them). */
 export const aiIndex = (items) => call('ai_index', { targets: items.map(targetOf) });
 /** Queue Transcribe on `items` (folders: their videos and sound files). */
