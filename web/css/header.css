@@ -1,0 +1,146 @@
+/* Shared site header. Same structure as fuk-ai.io's and dammit-ai.io's
+   header.css; neutral greys and WTF's orange (cuss docs/cuss_colors.md),
+   plus the Sisters menu. */
+
+:root { --header-h: 64px; }
+
+.site-header {
+    position: fixed; inset: 0 0 auto 0; z-index: 1000;
+    padding-top: env(safe-area-inset-top, 0px);
+    background: rgba(22, 22, 22, 0.72);
+    backdrop-filter: saturate(140%) blur(14px);
+    -webkit-backdrop-filter: saturate(140%) blur(14px);
+    border-bottom: 1px solid transparent;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    transition: border-color .25s ease, background-color .25s ease;
+}
+.site-header.scrolled { border-bottom-color: #2e2e2e; background: rgba(22, 22, 22, 0.9); }
+
+.site-header .nav {
+    max-width: 1200px; margin: 0 auto; padding-inline: clamp(1rem, 4vw, 2rem);
+    height: var(--header-h);
+    display: flex; align-items: center; gap: 1.5rem;
+}
+/* The brand is the wordmark itself (the logo is the word), then the name. */
+.site-header .brand { display: flex; align-items: center; gap: .75rem; text-decoration: none; flex-shrink: 0; }
+.site-header .brand img { display: block; height: 20px; width: auto; }
+.site-header .brand span {
+    font-size: .8rem; line-height: 1.6; color: #a3a3a3; letter-spacing: .02em;
+    padding-left: .75rem; border-left: 1px solid #2e2e2e;
+}
+
+.site-header .nav-links { display: flex; gap: .25rem; margin-right: auto; }
+.site-header .nav-links a {
+    font-size: .9rem; line-height: 1.6; color: #a3a3a3; text-decoration: none;
+    padding: .4rem .7rem; border-radius: 6px;
+    transition: color .15s ease, background-color .15s ease;
+}
+.site-header .nav-links a:hover { color: #f5f5f5; background: rgba(255, 255, 255, .05); }
+.site-header .nav-links a[aria-current="page"] { color: #f5f5f5; background: rgba(247, 119, 43, .14); }
+
+/* ---------------------------------------------------------------- Sisters */
+.site-header .sisters { position: relative; flex-shrink: 0; }
+.site-header .sisters-btn {
+    display: inline-flex; align-items: center; gap: .35rem;
+    font: inherit; font-size: .9rem; line-height: 1.6; color: #a3a3a3; cursor: pointer;
+    background: none; border: 1px solid #2e2e2e; border-radius: 999px;
+    padding: .3rem .75rem .3rem .65rem;
+    transition: color .15s ease, border-color .15s ease, background-color .15s ease;
+}
+.site-header .sisters-btn::before {          /* one dot per sibling, in its own colour */
+    content: ""; flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; margin-right: 10px;
+    background: #773396; box-shadow: 10px 0 0 #27bca8;
+}
+.site-header .sisters-btn svg { width: 14px; height: 14px; transition: transform .2s ease; }
+.site-header .sisters-btn:hover,
+.site-header .sisters.open .sisters-btn { color: #f5f5f5; border-color: #454545; background: rgba(255, 255, 255, .04); }
+.site-header .sisters.open .sisters-btn svg { transform: rotate(180deg); }
+
+.site-header .sisters-menu {
+    display: none;
+    position: absolute; top: 100%; right: 0; padding-top: 10px;   /* hover bridge */
+    width: min(360px, calc(100vw - 2rem));
+}
+.site-header .sisters.open .sisters-menu { display: block; }
+@media (hover: hover) { .site-header .sisters:hover .sisters-menu { display: block; } }
+
+.site-header .sisters-panel {
+    border: 1px solid #2e2e2e; border-radius: 12px; overflow: hidden;
+    background: #1c1c1c;
+    box-shadow: 0 24px 60px -20px rgba(0, 0, 0, .8), 0 0 0 1px rgba(255, 255, 255, .02);
+}
+.site-header .sisters-head {
+    padding: .7rem .9rem; border-bottom: 1px solid #262626;
+    font: 600 .68rem/1 ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
+    letter-spacing: .1em; text-transform: uppercase; color: #858585;
+}
+.site-header .sister {
+    display: grid; grid-template-columns: auto 1fr auto; gap: .85rem; align-items: start;
+    padding: .9rem; text-decoration: none; color: #a3a3a3;
+    transition: background-color .15s ease;
+}
+.site-header .sister + .sister { border-top: 1px solid #262626; }
+.site-header .sister:hover { background: rgba(255, 255, 255, .035); }
+.site-header .sister-logo {
+    width: 44px; height: 44px; border-radius: 10px; display: grid; place-items: center; overflow: hidden;
+}
+.site-header .sister-logo.fuk { background: #773396; box-shadow: 0 8px 24px -8px rgba(119, 51, 150, .7); }
+.site-header .sister-logo.fuk img { width: 30px; height: auto; }
+.site-header .sister-logo.dammit img { width: 44px; height: 44px; }
+.site-header .sister b { display: block; color: #f5f5f5; font-size: .95rem; line-height: 1.3; }
+.site-header .sister small { display: block; font-size: .75rem; line-height: 1.4; }
+.site-header .sister.fuk small, .site-header .sister.fuk:hover .sister-url { color: #c084fc; }
+.site-header .sister.dammit small, .site-header .sister.dammit:hover .sister-url { color: #2dd4bf; }
+.site-header .sister em { display: block; margin-top: .35rem; font-style: normal; font-size: .82rem; line-height: 1.5; }
+.site-header .sister-url {
+    font: 500 .72rem/1 ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace; color: #858585;
+    white-space: nowrap; padding-top: .2rem;
+}
+
+/* The last row: the whole family, at cuss-ai.io. */
+.site-header .sisters-foot {
+    display: flex; align-items: center; gap: .75rem;
+    padding: .75rem .9rem; border-top: 1px solid #262626;
+    background: rgba(255, 255, 255, .015); color: #a3a3a3; text-decoration: none; font-size: .82rem;
+    transition: background-color .15s ease, color .15s ease;
+}
+.site-header .sisters-foot img { height: 15px; width: auto; flex-shrink: 0; }
+.site-header .sisters-foot span:first-of-type { flex: 1; }
+.site-header .sisters-foot:hover { background: rgba(255, 255, 255, .035); color: #f5f5f5; }
+.site-header .sisters-foot:hover .sister-url { color: #f5f5f5; }
+
+
+/* ------------------------------------------------------------------ Icons */
+.site-header .nav-icons { display: flex; gap: .25rem; align-items: center; }
+.site-header .nav-icons a {
+    display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px;
+    color: #a3a3a3; transition: color .15s ease, background-color .15s ease;
+}
+.site-header .nav-icons a:hover { color: #f5f5f5; background: rgba(255, 255, 255, .05); }
+.site-header .nav-icons svg { display: block; width: 18px; height: 18px; }
+
+.site-header .nav-icons a.nav-cta {
+    width: auto; height: auto; margin-left: .5rem;
+    display: inline-flex; align-items: center;
+    padding: .55rem .9rem; border-radius: 8px;
+    font-size: .85rem; font-weight: 650; line-height: 1; color: #161616; text-decoration: none; white-space: nowrap;
+    background: #f7772b;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, .1) inset, 0 8px 30px -8px rgba(247, 119, 43, .45);
+}
+.site-header .nav-icons a.nav-cta:hover { background: #fb923c; }
+
+.site-header a:focus-visible,
+.site-header button:focus-visible { outline: 2px solid #fb923c; outline-offset: 2px; }
+
+@media (max-width: 1140px) {
+    .site-header .brand span { display: none; }
+}
+@media (max-width: 900px) {
+    .site-header .nav-links { display: none; }
+    .site-header .nav { gap: .75rem; }
+    .site-header .sisters { margin-left: auto; }
+}
+@media (max-width: 560px) {
+    .site-header .nav-icons a.opt { display: none; }
+    .site-header .nav-icons a.nav-cta { margin-left: .25rem; }
+}

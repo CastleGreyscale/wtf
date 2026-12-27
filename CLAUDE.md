@@ -325,6 +325,8 @@ Footage → Files to leave room for wider scope).
   carry their look, and the old picture stays up until the new one lands.
   `styles/` (`variables.css` tokens, `cuss/base.css`, `app.css`). The
   current project lives in `App.jsx`, kept in `localStorage` (`wtf.project`).
+- `web/` — the static landing site for wtf-ai.io, built from fuk-ai.io and
+  dammit-ai.io (`../fuk/web`, `../dammit/web`); see `web/README.md`.
 
 ## Run / test
 - `cd ui && bun install`, then `bun run tauri dev` (the CLI runs from the repo

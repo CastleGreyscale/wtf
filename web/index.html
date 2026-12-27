@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#161616">
+
+    <!-- Primary Meta Tags -->
+    <title>WTF - Wrangling Toolkit for Files | Sequence-Aware Media Browser for VFX</title>
+    <meta name="title" content="WTF - Wrangling Toolkit for Files | Sequence-Aware Media Browser for VFX">
+    <meta name="description" content="A sequence-aware media browser for VFX and post. See an image sequence as one shot with its gaps, play it from RAM through an ACES view, pull it into your project, make reviews and proxies, and search footage by what's seen and said. Read-only on your asset server.">
+    <meta name="keywords" content="media browser, image sequence, EXR, DPX, VFX, file manager, ACES, OCIO, RAM playback, proxies, ProRes, DNxHR, Nuke, DaVinci Resolve, transcription, Whisper, semantic search, asset server, local AI, FUK, DAMMIT">
+    <meta name="author" content="Brad Walter">
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://wtf-ai.io/">
+
+    <!-- Open Graph / Facebook -->
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://wtf-ai.io/">
+    <meta property="og:title" content="WTF - Where's The Footage?">
+    <meta property="og:description" content="A sequence-aware media browser for VFX: one shot, not 240 files. RAM playback through ACES, pulls, proxies and search by what's seen and said.">
+    <meta property="og:image" content="https://wtf-ai.io/images/og_img.png">
+
+    <!-- Twitter -->
+    <meta property="twitter:card" content="summary_large_image">
+    <meta property="twitter:title" content="WTF - Where's The Footage?">
+    <meta property="twitter:description" content="A sequence-aware media browser for VFX: one shot, not 240 files. RAM playback through ACES, pulls, proxies and search by what's seen and said.">
+    <meta property="twitter:image" content="https://wtf-ai.io/images/og_img.png">
+
+    <!-- Structured Data -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "WTF - Wrangling Toolkit for Files",
+      "applicationCategory": "MultimediaApplication",
+      "operatingSystem": "Linux, Windows",
+      "license": "https://opensource.org/license/mit",
+      "description": "Sequence-aware media browser for VFX and post: image sequences as one item with gaps, header metadata, RAM playback through ACES views, pulls to project, ffmpeg tasks, and local AI search and transcription.",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+    }
+    </script>
+
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+    <link rel="stylesheet" href="./css/header.css">
+    <link rel="stylesheet" href="./css/landing.css">
+    <script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+
+<!-- ================================================================ Header -->
+<header class="site-header">
+    <div class="nav">
+        <a class="brand" href="./index.html" aria-label="WTF home">
+            <img src="./images/wtf_wordmark.svg" alt="WTF">
+            <span>Wrangling Toolkit for Files</span>
+        </a>
+        <nav class="nav-links" aria-label="Sections">
+            <a href="#browse">Browse</a>
+            <a href="#view">View</a>
+            <a href="#tasks">Tasks</a>
+            <a href="#search">Search</a>
+            <a href="#roadmap">Roadmap</a>
+            <a href="https://github.com/CastleGreyscale/wtf#readme" target="_blank" rel="noopener">Docs</a>
+        </nav>
+        <div class="sisters">
+            <button type="button" class="sisters-btn" aria-expanded="false" aria-controls="sisters-menu">
+                Sisters
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="sisters-menu" id="sisters-menu">
+                <div class="sisters-panel">
+                    <div class="sisters-head">The family</div>
+                    <a class="sister fuk" href="https://fuk-ai.io/" target="_blank" rel="noopener">
+                        <span class="sister-logo fuk"><img src="./images/sisters/fuk_sm.svg" alt=""></span>
+                        <span>
+                            <b>FUK</b>
+                            <small>Framework for Unified Kreation</small>
+                            <em>Makes the pictures: local image and video generation into multi-layer EXR. WTF sends it SDR → HDR and Upres jobs.</em>
+                        </span>
+                        <span class="sister-url">fuk-ai.io &#8599;</span>
+                    </a>
+                    <a class="sister dammit" href="https://dammit-ai.io/" target="_blank" rel="noopener">
+                        <span class="sister-logo dammit"><img src="./images/sisters/dammit_mark.svg" alt=""></span>
+                        <span>
+                            <b>DAMMIT</b>
+                            <small>Diffusion Audio Matching, Mixing &amp; Indexing Toolkit</small>
+                            <em>Makes them sound right: SFX library search, matching and mixing to a loudness target.</em>
+                        </span>
+                        <span class="sister-url">dammit-ai.io &#8599;</span>
+                    </a>
+                    <a class="sisters-foot" href="https://cuss-ai.io/" target="_blank" rel="noopener">
+                        <img src="./images/sisters/cuss_wordmark.svg" alt="CUSS">
+                        <span>The whole family</span>
+                        <span class="sister-url">cuss-ai.io &#8599;</span>
+                    </a>
+                </div>
+            </div>
+        </div>
+        <div class="nav-icons">
+            <a class="opt" href="https://bradwalter.substack.com/" target="_blank" rel="noopener" aria-label="Substack">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M22.539 8.242H1.46V5.406h21.08v2.836zM1.46 10.812V24L12 18.11 22.54 24V10.812H1.46zM22.54 0H1.46v2.836h21.08V0z"/></svg>
+            </a>
+            <a class="opt" href="https://github.com/CastleGreyscale/wtf" target="_blank" rel="noopener" aria-label="GitHub">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/></svg>
+            </a>
+            <a class="nav-cta" href="#install">Get WTF</a>
+        </div>
+    </div>
+</header>
+
+<main>
+
+<!-- ================================================================== Hero -->
+<section class="hero">
+    <div class="wrap hero-inner">
+        <a class="pill" href="#search"><b>NEW</b> Search footage by what's seen and said</a>
+        <h1>240 frames. <em>One shot.</em></h1>
+        <p class="hero-sub">WTF is a media browser for VFX and post. It shows an image sequence as the one shot it is, gaps and all, plays it from RAM through an ACES view, pulls it into your project and turns it into reviews, proxies and subtitles. It reads your asset server and never writes to it.</p>
+        <div class="hero-cta">
+            <a class="btn btn-primary" href="#install">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+                Get WTF
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/CastleGreyscale/wtf#readme" target="_blank" rel="noopener">Read the docs</a>
+        </div>
+        <div class="hero-meta">
+            <span>Free &amp; open source</span>
+            <span>Linux &amp; Windows</span>
+            <span>Rust core · Tauri UI</span>
+            <span>No telemetry</span>
+        </div>
+
+        <div class="window reveal" id="browser">
+            <div class="window-bar">
+                <div class="window-title">WTF · <b>/mnt/assets/rain_street/plates</b></div>
+                <div class="window-tag">drawn in your browser</div>
+            </div>
+            <div class="browser">
+                <aside class="places" aria-label="Places">
+                    <h4>Places</h4>
+                    <span><i class="pl-home"></i>Home</span>
+                    <span><i class="pl-dir"></i>shows</span>
+                    <span><i class="pl-dir"></i>Downloads</span>
+                    <h4>Server</h4>
+                    <span class="on"><i class="pl-lock"></i>assets <em>read-only</em></span>
+                    <span><i class="pl-lock"></i>library <em>read-only</em></span>
+                    <h4>Project</h4>
+                    <span class="proj"><i class="pl-proj"></i>rain_street</span>
+                </aside>
+                <div class="pane">
+                    <div class="pane-bar">
+                        <span class="crumbs">assets <i>/</i> rain_street <i>/</i> <b>plates</b> <em class="ro">read-only</em></span>
+                        <div class="seg" role="group" aria-label="Show this folder as">
+                            <button type="button" data-as="flat" aria-pressed="false">Any file manager</button>
+                            <button type="button" data-as="wtf" class="hot" aria-pressed="true">WTF</button>
+                        </div>
+                    </div>
+                    <div class="pane-body">
+                        <ol class="flat" hidden aria-label="Files, one per frame"></ol>
+                        <ul class="cells" aria-label="Items"></ul>
+                    </div>
+                    <div class="pane-foot"><span class="count">&nbsp;</span><span class="hint">Move across a thumbnail to scrub it. Click one for its header.</span></div>
+                </div>
+                <aside class="detail" aria-live="polite"></aside>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- =============================================================== 01 Browse -->
+<section class="section" id="browse">
+    <div class="wrap split">
+        <div class="split-copy reveal">
+            <div class="section-head">
+                <div class="eyebrow" data-n="01">Browse &amp; pull</div>
+                <h2>A sequence is one thing. So is every gap in it.</h2>
+                <p>WTF groups numbered frames into one item with its range and every missing frame. The header is read without decoding a pixel: channels, layers, compression, colour space, timecode. Copy the path the way your app wants it, or pull the whole shot into your project.</p>
+            </div>
+            <ul class="ticks">
+                <li><span><b>Patterns your apps read.</b> <code>####</code>, <code>%04d</code> or <code>$F4</code>, or Nuke Read nodes with their frame range, ready to paste into the Node Graph.</span></li>
+                <li><span><b>Pull to project.</b> Ctrl+P copies a sequence into <code>02_assets/02_images</code>, in a folder of its own, checked by size or xxHash and recorded in the project. A stopped pull picks up where it left off.</span></li>
+                <li><span><b>Rename the whole run.</b> F2 on <code>plate.####.exr</code> renames every frame. Ctrl+Z puts it back.</span></li>
+                <li><span><b>Gentle on the server.</b> Shares are found and kept read-only. thumbd, a small service on the file server, makes thumbnails next to the disks, so browsing moves a few KB per item.</span></li>
+            </ul>
+            <p class="fine" style="margin-top:1rem">EXR (any compression, layered and deep included), DPX, PNG, JPEG, TIFF, video and sound. <a href="https://github.com/CastleGreyscale/wtf#status" target="_blank" rel="noopener">Everything it does &rarr;</a></p>
+        </div>
+
+        <div class="demo reveal" id="seq-demo">
+            <div class="demo-bar">
+                <span class="demo-file"><b>sh010_plate.####.exr</b> · 238 of 240 frames</span>
+                <div class="seg sm" role="group" aria-label="Copy as">
+                    <button type="button" data-copyas="hash" class="hot" aria-pressed="true">####</button>
+                    <button type="button" data-copyas="printf" class="hot" aria-pressed="false">%04d</button>
+                    <button type="button" data-copyas="houdini" class="hot" aria-pressed="false">$F4</button>
+                    <button type="button" data-copyas="nuke" class="hot" aria-pressed="false">Nuke</button>
+                    <button type="button" data-copyas="pull" class="hot" aria-pressed="false">Pull</button>
+                </div>
+            </div>
+            <div class="framestrip" role="img" aria-label="Frames 1001 to 1240; 1131 and 1132 are missing">
+                <canvas aria-hidden="true"></canvas>
+                <div class="framestrip-scale"><span>1001</span><span class="gap-lbl">1131–1132 missing</span><span>1240</span></div>
+            </div>
+            <div class="clip">
+                <div class="clip-head"><span class="clip-what">Copy path</span><button type="button" class="copy" data-copy-clip>Copy</button></div>
+                <pre class="clip-text"></pre>
+            </div>
+            <dl class="header-table" aria-label="Read from the file header">
+                <div><dt>Format</dt><dd>OpenEXR · half float · PIZ</dd></div>
+                <div><dt>Size</dt><dd>3840 × 2160 · data window = display</dd></div>
+                <div><dt>Channels</dt><dd>R G B A · depth.Z</dd></div>
+                <div><dt>Colour</dt><dd>ACEScg <small>from the header</small></dd></div>
+                <div><dt>Timecode</dt><dd>01:00:41:17 · 24 fps</dd></div>
+                <div><dt>Frames</dt><dd>1001–1240 · <span class="miss">1131–1132 missing</span></dd></div>
+            </dl>
+        </div>
+    </div>
+</section>
+
+<!-- ================================================================= 02 View -->
+<section class="section" id="view">
+    <div class="wrap split flip">
+        <div class="demo reveal" id="viewer" tabindex="0" aria-label="Large view demo. J, K and L play, Left and Right step.">
+            <div class="demo-bar">
+                <span class="demo-file"><b>sh040_street.####.exr</b> · 1001–1072 · Linear Rec.709</span>
+                <div class="seg sm" role="group" aria-label="View">
+                    <button type="button" data-view="aces" class="hot" aria-pressed="true">ACES 1.0 SDR</button>
+                    <button type="button" data-view="untonemapped" class="hot" aria-pressed="false">Un-tone-mapped</button>
+                    <button type="button" data-view="raw" class="hot" aria-pressed="false">No view</button>
+                </div>
+            </div>
+            <div class="stage">
+                <canvas aria-hidden="true"></canvas>
+                <div class="hud"><span class="hud-frame">1001</span><span class="hud-speed"></span></div>
+                <div class="missing-msg" hidden>Frame <b></b> is missing</div>
+            </div>
+            <div class="scrub" role="slider" tabindex="0" aria-label="Frame" aria-valuemin="1001" aria-valuemax="1072" aria-valuenow="1001">
+                <canvas aria-hidden="true"></canvas>
+            </div>
+            <div class="transport">
+                <div class="jkl" role="group" aria-label="Playback">
+                    <button type="button" data-key="j" aria-label="Play backward (J)"><kbd>J</kbd><svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 4.5v15L4 12z"/></svg></button>
+                    <button type="button" data-key="k" aria-label="Play or pause (K)"><kbd>K</kbd><svg class="i-pause" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
+                    <button type="button" data-key="l" aria-label="Play forward (L)"><kbd>L</kbd><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg></button>
+                </div>
+                <span class="time">1001 / 1072</span>
+                <span class="transport-note">Click here, then J K L and the arrows work as in WTF.</span>
+            </div>
+            <div class="readout">&nbsp;</div>
+        </div>
+
+        <div class="split-copy reveal">
+            <div class="section-head">
+                <div class="eyebrow" data-n="02">View &amp; play</div>
+                <h2>Plays from RAM. Looks the way it will in Nuke.</h2>
+                <p>Space opens the selection large. Frames fill RAM from the playhead, so stepping and J/K/L playback are instant once they're in, like a compositor's RAM preview. EXR goes through OCIO's own ACES views, as Resolve or Nuke set up for ACES show it on an sRGB monitor.</p>
+            </div>
+            <ul class="ticks">
+                <li><span><b>A scrub bar that tells you things.</b> Green for what's in RAM, red for missing frames. Step onto a gap and it says so.</span></li>
+                <li><span><b>ACES everywhere.</b> Grid, hover-scrub, detail panel, large view and playback all use the same view: ACES 1.0 or 2.0 SDR. The configs are built in, so there's no OCIO to install.</span></li>
+                <li><span><b>Camera log, graded.</b> Tell it a clip is LogC, S-Log3, Log3G10, V-Log, Apple Log or another, and it shows graded instead of flat.</span></li>
+                <li><span><b>Pixels when you need them.</b> It opens from a picture about 2.5K across. Zoom past that and the full-resolution frame loads.</span></li>
+            </ul>
+            <p class="fine" style="margin-top:1rem">The demo renders scene-linear frames in your browser, fills a RAM cache from the playhead and tone-maps with a close fit of ACES 1.0. WTF uses OCIO's transforms themselves. In WTF a 4K H.264 clip fills at 160+ frames a second, 4K ProRes from a share at about 110. <a href="https://github.com/CastleGreyscale/wtf#keys" target="_blank" rel="noopener">All the keys &rarr;</a></p>
+        </div>
+    </div>
+</section>
+
+<!-- ================================================================ 03 Tasks -->
+<section class="section" id="tasks">
+    <div class="wrap split">
+        <div class="split-copy reveal">
+            <div class="section-head">
+                <div class="eyebrow" data-n="03">Tasks</div>
+                <h2>Reviews, proxies and frames. Nothing overwritten.</h2>
+                <p>Select files, sequences or whole folders and pick a task. WTF lists every output name before anything runs, then works through them with ffmpeg in the background, a couple at a time, with progress, cancel and try again.</p>
+            </div>
+            <ul class="ticks">
+                <li><span><b>Proxies where Resolve looks.</b> Half-size ProRes Proxy in <code>Proxy/</code> under the source's own name. A proxy newer than its source is left alone, so running it again on a folder only makes what's new.</span></li>
+                <li><span><b>Burn-ins from tokens.</b> <code>{shot}</code>, <code>{version}</code>, <code>{timecode}</code> counting with each frame, <code>{range}</code>, <code>{colour}</code> and more, in each corner, plus a watermark.</span></li>
+                <li><span><b>Never over a file.</b> A taken name gets <code>(2)</code>, a half-made file never shows under its real name, and nothing is written on a server share.</span></li>
+                <li><span><b>Your own tasks.</b> Any ffmpeg command as a <code>[[task]]</code> in config.toml, in the same queue with the same rules.</span></li>
+                <li><span><b>SDR → HDR and Upres, in FUK.</b> When FUK is running, two more tasks send it the job and bring back what it made.</span></li>
+            </ul>
+            <p class="fine" style="margin-top:1rem">ProRes here is ffmpeg's: Resolve and Nuke read it, but it isn't Apple's. The demo's runs are simulated: nothing is encoded in your browser. <a href="https://github.com/CastleGreyscale/wtf#status" target="_blank" rel="noopener">Every task and codec &rarr;</a></p>
+        </div>
+
+        <div class="demo reveal" id="task-demo">
+            <div class="demo-bar">
+                <span class="demo-file"><b>3 selected</b> · ~/shows/rain_street/plates</span>
+                <button type="button" class="run">Run</button>
+            </div>
+            <div class="task-pick">
+                <div class="seg sm" role="group" aria-label="Task">
+                    <button type="button" data-task="review" class="hot" aria-pressed="true">Review</button>
+                    <button type="button" data-task="proxy" class="hot" aria-pressed="false">Proxies</button>
+                    <button type="button" data-task="editorial" class="hot" aria-pressed="false">Editorial</button>
+                    <button type="button" data-task="frames" class="hot" aria-pressed="false">Frames</button>
+                    <button type="button" data-task="subtitles" class="hot" aria-pressed="false">Subtitles</button>
+                    <button type="button" data-task="hdr" class="hot fuk" aria-pressed="false">SDR → HDR (FUK)</button>
+                </div>
+                <p class="task-note"></p>
+            </div>
+            <ol class="plan" aria-label="What it will make"></ol>
+            <div class="readout">&nbsp;</div>
+        </div>
+    </div>
+</section>
+
+<!-- =============================================================== 04 Search -->
+<section class="section" id="search">
+    <div class="wrap split flip">
+        <div class="demo reveal" id="search-demo">
+            <div class="demo-bar">
+                <span class="demo-file"><b>Example index</b> · 41,902 items · 186 h transcribed</span>
+                <div class="seg sm" role="group" aria-label="Look in">
+                    <button type="button" data-mode="both" class="hot" aria-pressed="true">Seen+said</button>
+                    <button type="button" data-mode="seen" class="hot" aria-pressed="false">Seen</button>
+                    <button type="button" data-mode="said" class="hot" aria-pressed="false">Said</button>
+                </div>
+            </div>
+            <div class="search-box">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                <span class="search-q" aria-live="polite">night exterior wet street</span>
+                <kbd>Ctrl F</kbd>
+            </div>
+            <div class="chips" role="group" aria-label="Example searches">
+                <button type="button" data-q="0" aria-pressed="true">night exterior wet street</button>
+                <button type="button" data-q="1" aria-pressed="false">money problems</button>
+                <button type="button" data-q="2" aria-pressed="false">sunset over dunes</button>
+            </div>
+            <ul class="hits"></ul>
+            <div class="readout">&nbsp;</div>
+        </div>
+
+        <div class="split-copy reveal">
+            <div class="section-head">
+                <div class="eyebrow" data-n="04">Search &amp; transcripts</div>
+                <h2>Find a shot by what's in it, or what's said in it.</h2>
+                <p>Index folders once, overnight if you like, and search them by description. Transcribe interviews and search what's said, by its exact words or by its meaning, in 100+ languages. It all runs on your own GPU.</p>
+            </div>
+            <ul class="ticks">
+                <li><span><b>Seen.</b> SigLIP 2 looks at each item's frames: one for a still, one every 4 s of video, one every 96 frames of a sequence. Right-click a picture for <b>Find similar</b>.</span></li>
+                <li><span><b>Said.</b> Whisper writes down every word with its time, pyannote says who's speaking, and bge-m3 knows that "money problems" means "we ran out of budget".</span></li>
+                <li><span><b>Transcript beside the picture.</b> The line being said follows playback, a click on a line goes there, and "Speaker 1" can be renamed "Dana".</span></li>
+                <li><span><b>Subtitles out.</b> SRT, WebVTT or text with the speakers' names, beside the clip where mpv and Resolve find them.</span></li>
+            </ul>
+            <p class="fine" style="margin-top:1rem">Optional: WTF works without its AI backend, and the AI features stay greyed out until it's set up. The results in the demo are examples. <a href="https://github.com/CastleGreyscale/wtf#the-ai-backend-search-and-transcripts-optional" target="_blank" rel="noopener">The AI backend &rarr;</a></p>
+        </div>
+    </div>
+</section>
+
+<!-- ============================================================== 05 Engines -->
+<section class="section" id="engines">
+    <div class="wrap">
+        <div class="section-head reveal">
+            <div class="eyebrow" data-n="05">Under the hood</div>
+            <h2>Built on what the studio already trusts.</h2>
+            <p>A Rust core with a Tauri and React UI, the same stack as the rest of CUSS. ffmpeg for pictures and sound, OCIO's own ACES configs for colour, and open models checked for commercial use.</p>
+        </div>
+        <div class="lineup reveal">
+            <div class="lane">
+                <h3>See <span>●</span></h3>
+                <ul>
+                    <li><b>ACES 1.0 · 2.0 SDR</b><span>OCIO's configs, built in · no install</span></li>
+                    <li><b>Camera logs</b><span>LogC3/4 · S-Log3 · Log3G10 · V-Log · Apple Log</span></li>
+                    <li><b>ffmpeg + zscale</b><span>float EXR keeps its highlights</span></li>
+                </ul>
+            </div>
+            <div class="lane">
+                <h3>Play <span>●</span></h3>
+                <ul>
+                    <li><b>RAM cache</b><span>a quarter of RAM by default · config.toml</span></li>
+                    <li><b>One decoder per clip</b><span>video front to back · sequences in parallel</span></li>
+                    <li><b>Sound</b><span>1× forward · the pictures follow it</span></li>
+                </ul>
+            </div>
+            <div class="lane">
+                <h3>Search <span>●</span></h3>
+                <ul>
+                    <li><b>SigLIP 2</b><span>so400m-patch16-384 · Apache-2.0</span></li>
+                    <li><b>bge-m3</b><span>meaning, 100+ languages · MIT</span></li>
+                    <li><b>Rank fusion</b><span>words and meaning together · k = 60</span></li>
+                </ul>
+            </div>
+            <div class="lane">
+                <h3>Transcribe <span>●</span></h3>
+                <ul>
+                    <li><b>Whisper large-v3-turbo</b><span>word times · finds the language · MIT</span></li>
+                    <li><b>pyannote community-1</b><span>who's speaking · CC-BY-4.0</span></li>
+                    <li><b>SRT · WebVTT · text</b><span>beside the clip, under its name</span></li>
+                </ul>
+            </div>
+        </div>
+        <div class="lineup-foot">
+            <p class="fine">pyannote normally sends anonymous usage metrics to pyannoteAI. WTF's backend turns that off.</p>
+            <p class="fine"><a href="https://github.com/CastleGreyscale/wtf/blob/main/THIRD_PARTY_LICENSES.md" target="_blank" rel="noopener">Third-party licences &rarr;</a></p>
+        </div>
+    </div>
+</section>
+
+<!-- ============================================================ 06 Pipeline -->
+<section class="section" id="pipeline">
+    <div class="wrap">
+        <div class="section-head reveal">
+            <div class="eyebrow" data-n="06">Works with your tools</div>
+            <h2>Between the asset server and the comp.</h2>
+            <p>WTF runs beside your file manager, not instead of your apps. It hands each one what it expects.</p>
+        </div>
+        <div class="cards">
+            <a class="card reveal" href="https://fuk-ai.io/" target="_blank" rel="noopener">
+                <div class="card-icon fuk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3"/><path d="M12 18v3"/><path d="m4.6 4.6 2.1 2.1"/><path d="m17.3 17.3 2.1 2.1"/><path d="M3 12h3"/><path d="M18 12h3"/><path d="m4.6 19.4 2.1-2.1"/><path d="m17.3 6.7 2.1-2.1"/><circle cx="12" cy="12" r="3"/></svg></div>
+                <h3>Send to FUK <span class="tag sister">Sister</span></h3>
+                <p>SDR → HDR makes an 8-bit clip into EXR frames and an HLG master. Upres takes it ×2 or ×4 with Real-ESRGAN or SeedVR2. FUK does the work on its GPU and WTF brings the files back where you asked.</p>
+                <span class="more fuk">fuk-ai.io &#8599;</span>
+            </a>
+            <div class="card reveal">
+                <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.5 7.5 15.5 16.5"/><rect x="14" y="3" width="7" height="5" rx="1"/></svg></div>
+                <h3>Nuke <span class="tag live">Available</span></h3>
+                <p>Copy for Nuke puts the selection on the clipboard as Read nodes with their frame ranges, a deep EXR as a DeepRead. Ctrl+V in the Node Graph. Open with sends a sequence straight to Nuke.</p>
+            </div>
+            <div class="card reveal">
+                <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M7 5v5"/><path d="M12 5v5"/><path d="M17 5v5"/></svg></div>
+                <h3>Resolve <span class="tag live">Available</span></h3>
+                <p>Proxies land in <code>Proxy/</code> where Resolve links them. Drag items out of the window into the media pool, a sequence with every frame. Subtitles go beside the clip.</p>
+            </div>
+            <div class="card reveal">
+                <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="1.5"/><rect x="3" y="14" width="18" height="7" rx="1.5"/><path d="M7 6.5h.01"/><path d="M7 17.5h.01"/></svg></div>
+                <h3>Your file server <span class="tag live">Available</span></h3>
+                <p>NFS, SMB and sshfs shares are found and kept read-only. thumbd runs on the server, reads only the folders it's given, and has tomorrow's thumbnails waiting by morning.</p>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ======================================================= 07 Principles -->
+<section class="section" id="principles">
+    <div class="wrap">
+        <div class="section-head reveal">
+            <div class="eyebrow" data-n="07">Principles</div>
+            <h2>Built like FUK, for your footage.</h2>
+        </div>
+        <div class="principles">
+            <div class="principle reveal">
+                <h3>Read-only on the server</h3>
+                <p>WTF never renames, moves, deletes or writes anything on a share. Work from there lands in your project.</p>
+            </div>
+            <div class="principle reveal">
+                <h3>Never over a file</h3>
+                <p>Pulls stop rather than overwrite, tasks pick a new name, and a half-made file never shows under its real one.</p>
+            </div>
+            <div class="principle reveal">
+                <h3>A sequence is one thing</h3>
+                <p>Rename, move, pull, copy, convert and drag a run of frames as the shot it is, gaps included.</p>
+            </div>
+            <div class="principle reveal">
+                <h3>Headers, not guesses</h3>
+                <p>Metadata comes from the file itself. When a colour space has to be assumed, the detail panel says "(assumed)".</p>
+            </div>
+            <div class="principle reveal">
+                <h3>Local first</h3>
+                <p>Search and transcripts run on your GPU. No API keys, uploads or telemetry.</p>
+            </div>
+            <div class="principle reveal">
+                <h3>Sisters, not a fork</h3>
+                <p>Same settings file, ffmpeg and models folder as FUK and DAMMIT. Each runs on its own, and they talk when they're all there.</p>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ========================================================== 08 Roadmap -->
+<section class="section" id="roadmap">
+    <div class="wrap">
+        <div class="section-head reveal">
+            <div class="eyebrow" data-n="08">Status</div>
+            <h2>Where it's at.</h2>
+            <p>Active development. Everything above is built. What's left is mostly time in real projects.</p>
+        </div>
+
+        <div class="status reveal">
+            <div class="milestones" aria-label="Milestones M1 to M6 done"><span>M1</span><span>M2</span><span>M3</span><span>M4</span><span>M5</span><span>M6</span></div>
+            <div>
+                <p>Browse, inspect, pull, view, tasks, search and transcripts all work. There's no installer yet.</p>
+                <p>Testers, bug reports and suggestions are very welcome. Open an issue on GitHub.</p>
+            </div>
+        </div>
+
+        <div class="roadmap">
+            <div class="col now reveal">
+                <h3>Now</h3>
+                <ul>
+                    <li>Checking every output in Nuke and Resolve</li>
+                    <li>Indexing and searching a real asset server</li>
+                    <li>First real runs through FUK</li>
+                </ul>
+            </div>
+            <div class="col next reveal">
+                <h3>Next</h3>
+                <ul>
+                    <li>Releases with installers</li>
+                    <li>Camera RAW previews</li>
+                </ul>
+            </div>
+            <div class="col later reveal">
+                <h3>Later</h3>
+                <ul>
+                    <li>A search index shared from a bigger server</li>
+                    <li>A bridge to Resolve</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ========================================================== 09 Install -->
+<section class="section" id="install">
+    <div class="wrap split">
+        <div class="split-copy reveal">
+            <div class="section-head">
+                <div class="eyebrow" data-n="09">Get started</div>
+                <h2>Build it, then point it at a show.</h2>
+                <p>There's no installer yet, so WTF builds from source with Rust and bun. Pictures need ffmpeg: if FUK or DAMMIT is installed, WTF finds theirs. Search and transcripts are an optional extra. <a href="https://github.com/CastleGreyscale/wtf#build-and-run" target="_blank" rel="noopener">Full build guide &rarr;</a></p>
+            </div>
+            <dl class="reqs">
+                <div class="req"><dt>System</dt><dd>Linux or Windows 10/11<small>WebKitGTK 4.1 on Linux · WebView2 on Windows</small></dd></div>
+                <div class="req"><dt>Build</dt><dd>Rust 1.93+ and bun<small>Visual Studio Build Tools on Windows</small></dd></div>
+                <div class="req"><dt>Pictures</dt><dd>ffmpeg + ffprobe<small>PNG, JPEG and TIFF work without</small></dd></div>
+                <div class="req"><dt>AI, optional</dt><dd>NVIDIA GPU + uv<small>driver 580+ for CUDA 13</small></dd></div>
+            </dl>
+        </div>
+
+        <div class="reveal">
+            <div class="terminal">
+                <div class="window-bar">
+                    <div class="window-dots"><i></i><i></i><i></i></div>
+                    <div class="window-title">Linux &middot; bash</div>
+                    <button type="button" class="copy" data-copy="cmds-build">Copy</button>
+                </div>
+<pre id="cmds-build"><span class="c"># get it</span>
+<span class="p">$ </span><span data-cmd>git clone https://github.com/CastleGreyscale/wtf.git</span>
+<span class="p">$ </span><span data-cmd>cd wtf/ui &amp;&amp; bun install</span>
+<span class="c"># build: target/release/wtf</span>
+<span class="p">$ </span><span data-cmd>bun run tauri build --no-bundle</span>
+<span class="c"># open a show</span>
+<span class="p">$ </span><span data-cmd>../target/release/wtf ~/shows</span></pre>
+            </div>
+            <div class="terminal" style="margin-top:1rem">
+                <div class="window-bar">
+                    <div class="window-dots"><i></i><i></i><i></i></div>
+                    <div class="window-title">Search &amp; transcripts &middot; optional</div>
+                    <button type="button" class="copy" data-copy="cmds-ai">Copy</button>
+                </div>
+<pre id="cmds-ai"><span class="c"># from the wtf folder</span>
+<span class="p">$ </span><span data-cmd>cd ai &amp;&amp; uv sync --extra cu132</span>
+<span class="c"># the model weights, into the shared models folder</span>
+<span class="p">$ </span><span data-cmd>uv run wtf-ai models get</span></pre>
+            </div>
+            <p class="fine" style="margin-top:1rem">On Windows, every CI run builds an installer: <code>wtf-windows-nsis</code> in the <a href="https://github.com/CastleGreyscale/wtf/actions/workflows/ci.yml" target="_blank" rel="noopener">latest run's artifacts</a>. WTF starts the AI backend itself the first time you search, and stops it on the way out. <code>uv run wtf-ai doctor</code> checks the GPU, models and Hugging Face login.</p>
+        </div>
+    </div>
+</section>
+
+<!-- ============================================================ Closer -->
+<section class="wrap" aria-label="Follow along">
+    <div class="closer reveal">
+        <h2>Where's the footage? Right here.</h2>
+        <p>Follow along for releases, updates and technical deep-dives.</p>
+        <div class="hero-cta">
+            <a class="btn btn-primary" href="https://github.com/CastleGreyscale/wtf" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/></svg>
+                Star on GitHub
+            </a>
+            <a class="btn btn-ghost" href="https://bradwalter.substack.com/" target="_blank" rel="noopener">Substack</a>
+            <a class="btn btn-ghost" href="https://fuk-ai.io/" target="_blank" rel="noopener">Meet FUK &#8599;</a>
+            <a class="btn btn-ghost" href="https://dammit-ai.io/" target="_blank" rel="noopener">Meet DAMMIT &#8599;</a>
+        </div>
+    </div>
+</section>
+
+</main>
+
+<!-- ============================================================ Footer -->
+<footer class="site-footer">
+    <div class="wrap">
+        <div class="foot">
+            <div class="foot-brand">
+                <div class="brandline"><img src="./images/wtf_wordmark.svg" alt="WTF"></div>
+                <p>Wrangling Toolkit for Files. A sequence-aware media browser for VFX and post.</p>
+            </div>
+            <div>
+                <h4>Product</h4>
+                <ul>
+                    <li><a href="#browse">Browse &amp; pull</a></li>
+                    <li><a href="#view">View &amp; play</a></li>
+                    <li><a href="#tasks">Tasks</a></li>
+                    <li><a href="#search">Search</a></li>
+                    <li><a href="#roadmap">Roadmap</a></li>
+                </ul>
+            </div>
+            <div>
+                <h4>Docs</h4>
+                <ul>
+                    <li><a href="https://github.com/CastleGreyscale/wtf#readme" target="_blank" rel="noopener">README</a></li>
+                    <li><a href="https://github.com/CastleGreyscale/wtf#files-and-settings" target="_blank" rel="noopener">Settings</a></li>
+                    <li><a href="https://github.com/CastleGreyscale/wtf#keys" target="_blank" rel="noopener">Keys</a></li>
+                    <li><a href="https://github.com/CastleGreyscale/wtf/blob/main/deploy/thumbd/INSTALL.md" target="_blank" rel="noopener">thumbd</a></li>
+                    <li><a href="https://github.com/CastleGreyscale/wtf#sending-work-to-fuk-sdr--hdr-upres-optional" target="_blank" rel="noopener">Sending to FUK</a></li>
+                </ul>
+            </div>
+            <div>
+                <h4>Sisters</h4>
+                <ul>
+                    <li><a class="sis fuk" href="https://fuk-ai.io/" target="_blank" rel="noopener">FUK</a></li>
+                    <li><a class="sis dammit" href="https://dammit-ai.io/" target="_blank" rel="noopener">DAMMIT</a></li>
+                    <li><a class="sis cuss" href="https://cuss-ai.io/" target="_blank" rel="noopener">CUSS</a></li>
+                </ul>
+            </div>
+            <div>
+                <h4>Community</h4>
+                <ul>
+                    <li><a href="https://github.com/CastleGreyscale/wtf" target="_blank" rel="noopener">GitHub</a></li>
+                    <li><a href="https://github.com/CastleGreyscale/wtf/issues" target="_blank" rel="noopener">Issues</a></li>
+                    <li><a href="https://bradwalter.substack.com/" target="_blank" rel="noopener">Substack</a></li>
+                </ul>
+            </div>
+        </div>
+        <div class="foot-base">
+            <span>&copy; 2026 WTF - Wrangling Toolkit for Files. Open source under the MIT or Apache 2.0 License.</span>
+            <span>Where's the footage?</span>
+        </div>
+    </div>
+</footer>
+
+<script src="./js/landing.js" defer></script>
+</body>
+</html>
