@@ -409,6 +409,9 @@ mod tests {
             fuk: Arc::new(Fuk::at(&base)),
         };
         let config = AiConfig { service: base, start: false, ..AiConfig::default() };
+        // The job takes it, so its cache is closed when the job ends:
+        // Windows won't delete the folder of an open one.
+        let ix = Mutex::new(Some(ix));
         let said: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
         let heard = said.clone();
         let tasks = crate::tasks::Tasker::start(crate::tools::Tools::find(), 1, move |v| {
@@ -423,6 +426,7 @@ mod tests {
                 kind: Output::None,
                 frames: 0,
                 run: Run::Work(Work::new("items", move |p| {
+                    let ix = ix.lock().unwrap().take().ok_or("run twice")?;
                     ix.wait_for_gpu(&config, p);
                     Ok(())
                 })),
