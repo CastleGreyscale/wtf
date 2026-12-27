@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from './api.js';
 import { copyText } from './format.js';
 import { current, useListing, useView } from './useListing.js';
@@ -12,6 +12,8 @@ import ListView from './components/ListView.jsx';
 import Detail from './components/Detail.jsx';
 import Footer from './components/Footer.jsx';
 import ContextMenu from './components/ContextMenu.jsx';
+import SearchNote from './components/SearchNote.jsx';
+import { matcher } from './marks.js';
 import Toasts, { useToasts } from './components/Toasts.jsx';
 import Transfers, { usePulls, useTasks } from './components/Transfers.jsx';
 import PullDialog from './components/PullDialog.jsx';
@@ -137,6 +139,9 @@ export default function App() {
   const pathRef = useRef(null);
   const contentRef = useRef(null);
   const ranked = !!cwd?.results;
+  // What to light in the lines a search found; pictures have none.
+  const asked = ranked && cwd.source?.search?.look !== 'seen' ? cwd.source?.search?.q : null;
+  const searched = useMemo(() => matcher(asked), [asked]);
   const slots = useView(items, version, showHidden, ranked);
   const selected = sel.focus;
   const readOnly = !!cwd?.storage?.remote || ranked;
@@ -255,6 +260,8 @@ export default function App() {
 
   // ── Search ──────────────────────────────────────────────────────────
   const search = (q, within, look = 'all') => go({ search: { q, within, look } });
+  /** The search on show, with its weak matches too: a place of its own, so Back undoes it. */
+  const showClosest = () => go({ search: { ...cwd.source.search, closest: true } });
   const findSimilar = (item) => go({ search: { like: item, within: null } });
   /** A result in its own folder, selected there. */
   const showInFolder = async (item) => {
@@ -598,13 +605,21 @@ export default function App() {
     };
     const ro = readOnly ? { disabled: true, title: ranked ? RESULTS_RO : READ_ONLY } : {};
     if (menu.slot == null) {
+      const here = { kind: 'dir', name: cwd?.name, path: cwd?.dir };
+      const aiOff = ai.status?.state === 'none' ? { disabled: true, title: NO_AI } : {};
       return [
         { label: clip ? `Paste ${plural(clip.items.length, 'item')}` : 'Paste', keys: 'Ctrl+V', disabled: !clip, onClick: () => paste(), ...ro },
         undoEntry,
         '-',
         { label: 'Select all', keys: 'Ctrl+A', onClick: () => setSel((s) => all(slots, s)) },
         { label: 'Refresh', keys: 'F5', onClick: refresh },
-        ...(cwd?.dir ? [{ label: 'Copy folder path', onClick: () => copy(cwd.dir) }] : []),
+        ...(cwd?.dir ? [
+          { label: 'Copy folder path', onClick: () => copy(cwd.dir) },
+          '-',
+          // The open folder, all the way down (on a share too: it's only read).
+          { label: 'Index this folder for search', onClick: () => indexItems([here]), ...aiOff },
+          { label: 'Transcribe this folder', onClick: () => transcribeItems([here]), ...aiOff },
+        ] : []),
         ...(!readOnly && project?.root !== cwd.dir
           ? ['-', { label: 'Set this folder as project', onClick: () => pickProject(cwd.dir) }]
           : []),
@@ -769,6 +784,7 @@ export default function App() {
     dropOver: dragView?.over,
     pulled: inProject.size ? inProject : null,
     hits: cwd?.results?.hits ?? null,
+    re: searched,
     onRename: commitRename,
     onRenameCancel: () => {
       setRenaming(null);
@@ -876,12 +892,16 @@ export default function App() {
               />
             )
             : <ListView {...shared} />}
+          {ranked && status?.state === 'done' && (
+            <SearchNote cwd={cwd} count={slots.length} onClosest={showClosest} />
+          )}
         </main>
         <Detail
           item={selectedItem}
           count={sel.picked.size}
           cwd={cwd}
           hit={cwd?.results?.hits.get(selected) ?? null}
+          re={searched}
           status={status}
           meta={meta}
           preview={preview}
@@ -898,6 +918,8 @@ export default function App() {
             placeholder={[preview, thumb].find((p) => p?.state === 'ok')?.url ?? null}
             neighbours={neighbours}
             at={cwd?.results?.hits.get(selected)?.t ?? null}
+            found={cwd?.results?.hits.get(selected)?.line?.start ?? null}
+            re={searched}
             transcripts={!ai.status || ai.status.state === 'none' ? false : ai.status.state === 'ready' ? 'auto' : 'ask'}
             onAiStarted={ai.check}
             onStep={stepItem}
@@ -916,6 +938,8 @@ export default function App() {
             clearTasks();
           }}
           onOpenDest={go}
+          onReveal={showInFolder}
+          onCopy={copy}
         />
       </Footer>
       {dragView && (

@@ -1,3 +1,4 @@
+import Marked from './Marked.jsx';
 import { Copy } from 'lucide-react';
 import ItemIcon from './ItemIcon.jsx';
 import { ScrubLine } from './Grid.jsx';
@@ -65,12 +66,12 @@ function Preview({ item, preview, thumb, onForce, onView }) {
 }
 
 /** The selected item, or the open folder when nothing is selected. */
-export default function Detail({ item, count = 0, cwd, hit = null, status, meta, preview, thumb, onCopy, onForce, onView }) {
+export default function Detail({ item, count = 0, cwd, hit = null, re = null, status, meta, preview, thumb, onCopy, onForce, onView }) {
   const facts = [];
   // A search result found in what's said: the line, whole.
   if (item && hit?.line) {
     const l = hit.line;
-    facts.push({ k: 'Said', v: `${l.speaker ? `${l.speaker}: ` : ''}“${l.text}”`, copy: l.text });
+    facts.push({ k: 'Said', v: <>{l.speaker ? `${l.speaker}: ` : ''}“<Marked text={l.text} re={re} />”</>, copy: l.text });
   }
   if (!item && cwd?.results) {
     // Search results: what was searched, and where.

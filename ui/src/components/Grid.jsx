@@ -2,7 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { CircleCheck, TriangleAlert } from 'lucide-react';
 import ItemIcon from './ItemIcon.jsx';
+import Marked from './Marked.jsx';
 import RenameField from './RenameField.jsx';
+import { excerpt } from '../marks.js';
 import * as api from '../api.js';
 import { current } from '../useListing.js';
 import { thousands, typeText } from '../format.js';
@@ -41,7 +43,7 @@ export function hitText(item, hit) {
   return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
 }
 
-function Sub({ item, hit }) {
+function Sub({ item, hit, re }) {
   const s = item.seq;
   if (hit) {
     // Results span folders: which one it's in, and where it matched.
@@ -54,7 +56,7 @@ function Sub({ item, hit }) {
     return (
       <div className="wtf-cell-sub" title={`${item.path}${at ? `\nMatched at ${at}` : ''}${said}`}>
         {at && <span className="mono">{at} · </span>}
-        {line ? <span className="said">“{line.text}”</span> : <span className="where">{folder}</span>}
+        {line ? <span className="said">“<Marked text={excerpt(line.text, re)} re={re} />”</span> : <span className="where">{folder}</span>}
       </div>
     );
   }
@@ -117,7 +119,7 @@ export function rowClass(slot, sel, cut, item, dropOver) {
 
 export default function Grid({
   items, slots, sel, onPick, onMenu, onActivate, onColumns, scrollTo, req, thumbs, forced, onForce,
-  cut, renaming, onRename, onRenameCancel, dropOver, pulled, hits,
+  cut, renaming, onRename, onRenameCancel, dropOver, pulled, hits, re,
 }) {
   const scroller = useRef(null);
   const width = useWidth(scroller);
@@ -202,7 +204,7 @@ export default function Grid({
                   {renaming === slot
                     ? <RenameField item={item} className="wtf-cell-rename" onCommit={(n) => onRename(slot, n)} onCancel={onRenameCancel} />
                     : <div className="wtf-cell-name" title={item.name}>{item.name}</div>}
-                  <Sub item={item} hit={hits?.get(slot)} />
+                  <Sub item={item} hit={hits?.get(slot)} re={re} />
                 </div>
               );
             })}

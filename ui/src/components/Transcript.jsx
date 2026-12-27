@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as api from '../api.js';
+import Marked from './Marked.jsx';
 
 /** mm:ss, or h:mm:ss past an hour. */
 export function stamp(t) {
@@ -64,9 +65,11 @@ function SpeakerName({ speaker, onRename }) {
 
 /**
  * The large view's transcript: its lines with who said them and when. The
- * one being said follows playback; clicking a line goes there.
+ * one being said follows playback; clicking a line goes there. Opened from
+ * a search, the line it found (`found`, its start) stays marked, and the
+ * words searched for (`re`) are lit throughout.
  */
-export default function Transcript({ transcript, now, onSeek, onRename }) {
+export default function Transcript({ transcript, now, onSeek, onRename, found = null, re = null }) {
   const list = useRef(null);
   const at = lineAt(transcript.lines, now);
   const names = new Map(transcript.speakers.map((s) => [s.label, s]));
@@ -74,6 +77,11 @@ export default function Transcript({ transcript, now, onSeek, onRename }) {
     if (at < 0) return;
     list.current?.querySelector(`[data-line="${at}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [at]);
+  const hit = found == null ? -1 : transcript.lines.findIndex((ln) => Math.abs(ln.start - found) < 0.005);
+  // Last, so it wins over the line playing on the way in.
+  useEffect(() => {
+    if (hit >= 0) list.current?.querySelector(`[data-line="${hit}"]`)?.scrollIntoView({ block: 'center' });
+  }, [hit]);
   return (
     <aside className="wtf-tx" aria-label="Transcript">
       <div className="wtf-tx-head">
@@ -90,7 +98,7 @@ export default function Transcript({ transcript, now, onSeek, onRename }) {
             <div
               key={i}
               data-line={i}
-              className={`wtf-tx-line${i === at ? ' now' : ''}${turn ? ' turn' : ''}`}
+              className={`wtf-tx-line${i === at ? ' now' : ''}${i === hit ? ' hit' : ''}${turn ? ' turn' : ''}`}
               onClick={() => onSeek(ln.start)}
               role="button"
               tabIndex={-1}
@@ -100,7 +108,7 @@ export default function Transcript({ transcript, now, onSeek, onRename }) {
                 <span className="mono dim">{stamp(ln.start)}</span>
                 {turn && <SpeakerName speaker={who} onRename={onRename} />}
               </div>
-              <div className="wtf-tx-text">{ln.text}</div>
+              <div className="wtf-tx-text"><Marked text={ln.text} re={re} /></div>
             </div>
           );
         })}

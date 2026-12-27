@@ -6,6 +6,8 @@
 //! `1001` and `10001` land in different groups (spec: mixed padding is grouped
 //! by width).
 
+use crate::item::{MediaClass, media_class};
+
 /// A filename split into its sequence parts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameName<'a> {
@@ -42,6 +44,12 @@ pub fn parse_frame(name: &str) -> Option<FrameName<'_>> {
         || !ext.bytes().all(|b| b.is_ascii_alphanumeric())
         || !ext.bytes().any(|b| b.is_ascii_alphabetic())
     {
+        return None;
+    }
+
+    // A numbered movie or sound file is a clip, not a frame: take01.mov and
+    // take02.mov are two. (ARRIRAW's .ari is a camera format, but a frame.)
+    if matches!(media_class(ext), MediaClass::Video | MediaClass::Audio) && !ext.eq_ignore_ascii_case("ari") {
         return None;
     }
 
@@ -147,6 +155,14 @@ mod tests {
         assert_eq!(parts("archive.001"), None, "numeric extension");
         assert_eq!(parts("trailing."), None);
         assert_eq!(parts("hash_1234567890123456789.bin"), None, "19 digits is not a frame");
+    }
+
+    #[test]
+    fn numbered_clips_are_not_frames() {
+        for name in ["fukIntro01.mov", "DSCF2135.MOV", "take_0001.mp4", "clip.1001.webm", "take01.wav"] {
+            assert_eq!(parts(name), None, "{name}");
+        }
+        assert_eq!(parts("A001C001.0001.ari"), Some(("A001C001.", "0001", "ari")));
     }
 
     #[test]

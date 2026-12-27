@@ -172,26 +172,39 @@ if (typeof window !== 'undefined') window.mockChange = mockChange;
 
 /**
  * Search the mock index: an item scores by how many of the words its name
- * holds (with a made-up spread, so the order isn't alphabetical); like an
+ * holds (with a made-up spread, so the order isn't alphabetical), quoted
+ * words as one; none is a weak match, for `closest` only; like an
  * item, by sharing its type. Its answer is a listing of the hits.
  */
-export async function aiSearch({ q, like, within, look = 'all' }, onEvent) {
+export async function aiSearch({ q, like, within, look = 'all', closest = false }, onEvent) {
   if (aiState.state !== 'ready') await aiStart();
   await new Promise((r) => setTimeout(r, 150));
-  const words = (q ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  const words = [...(q ?? '').toLowerCase().matchAll(/"([^"]+)"|[^\s"]+/g)].map((m) => m[1] ?? m[0]);
+  let more = false;
+  const looked = new Set();
   const likeItem = like && take(like).item;
   const hash = (str) => [...str].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 997, 7) / 997;
   const hits = [];
   for (const item of look === 'said' && !like ? [] : indexed.values()) {
     if (within && !item.path.startsWith(`${within}/`)) continue;
+    if (!likeItem) looked.add(item.path);
     let score;
     if (likeItem) {
       if (item.path === likeItem.path) continue;
+      looked.add(item.path);
+      // A lookalike, to the mock: the same type.
+      if (item.media !== likeItem.media && !closest) {
+        more = true;
+        continue;
+      }
       score = (item.media === likeItem.media ? 0.6 : 0.3) + hash(item.name) * 0.2;
     } else {
       const name = item.name.toLowerCase();
       const n = words.filter((w) => name.includes(w)).length;
-      if (!n) continue;
+      if (!n && !closest) {
+        more = true;
+        continue;
+      }
       score = 0.2 + n * 0.1 + hash(item.name) * 0.05;
     }
     hits.push({ item, score });
@@ -202,6 +215,7 @@ export async function aiSearch({ q, like, within, look = 'all' }, onEvent) {
     const wanted = words.filter((w) => w.length >= 3);
     for (const [path, tx] of transcripts) {
       if (within && !path.startsWith(`${within}/`)) continue;
+      looked.add(path);
       const line = tx.lines.find((l) => wanted.some((w) => l.text.toLowerCase().includes(w)));
       if (!line) continue;
       const dir = path.slice(0, path.lastIndexOf('/'));
@@ -227,7 +241,7 @@ export async function aiSearch({ q, like, within, look = 'all' }, onEvent) {
   }, 30);
   return {
     req: r,
-    name: likeItem ? `Like ${likeItem.name}` : `“${q}”${look === 'seen' ? ' in pictures' : look === 'said' ? " in what's said" : ''}`,
+    name: likeItem ? `Like ${likeItem.name}` : `${/["“”]/.test(q) ? q : `“${q}”`}${look === 'seen' ? ' in pictures' : look === 'said' ? " in what's said" : ''}`,
     within,
     storage: { remote: false, fs: null, label: 'Local' },
     // Where it matched: a sequence's middle frame, 40% into a video.
@@ -238,6 +252,8 @@ export async function aiSearch({ q, like, within, look = 'all' }, onEvent) {
       line: h.line ?? null,
     })),
     missing: 0,
+    more,
+    searched: looked.size,
   };
 }
 
@@ -1314,7 +1330,16 @@ function pumpTasks() {
       if (job.framesDone >= job.frames) {
         job.status = 'done';
         running.delete(job.id);
-        if (job.found) job.found.forEach((i) => indexed.set(i.path, i));
+        if (job.found) {
+          // The first time over many, a few fail, as on a real share.
+          const bad = job.found.length > 10 && !job.tried ? job.found.slice(0, 4) : [];
+          job.tried = true;
+          job.found.filter((i) => !bad.includes(i)).forEach((i) => indexed.set(i.path, i));
+          job.failures = bad.map((i, n) => ({
+            name: i.name, path: i.path, why: n < 3 ? 'Error opening output files: Invalid argument' : 'No such file or directory (os error 2)',
+          }));
+          if (bad.length) Object.assign(job, { status: 'failed', error: `${bad.length} of ${job.frames} couldn't be indexed` });
+        }
         if (job.transcribe) job.transcribe.forEach((i) => transcripts.has(i.path) || transcripts.set(i.path, sampleTranscript(i)));
         if (!job.found && job.output) landTask(job);
         emitTask(job);

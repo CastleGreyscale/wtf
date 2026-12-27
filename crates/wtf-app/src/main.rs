@@ -619,34 +619,38 @@ async fn ai_search(
 ) -> Result<ResultsDto, String> {
     use wtf_core::ai::search;
     let ai = ai.0.clone();
-    let SearchDto { q, like, within: dir, look } = search;
+    let SearchDto { q, like, within: dir, look, closest } = search;
     let within: Vec<PathBuf> = dir.iter().map(PathBuf::from).collect();
-    let (name, hits, items) = blocking(move || {
+    let (name, found, items) = blocking(move || {
         let config = config_now();
-        let (name, hits) = match (q.as_deref().map(str::trim), like) {
+        let (name, found) = match (q.as_deref().map(str::trim), like) {
             (Some(q), _) if !q.is_empty() => {
                 let look = look.as_deref().unwrap_or("all");
+                // A phrase has its own quotes.
+                let quoted =
+                    if q.contains(['"', '“', '”']) { q.to_owned() } else { format!("“{q}”") };
                 let name = match look {
-                    "seen" => format!("“{q}” in pictures"),
-                    "said" => format!("“{q}” in what's said"),
-                    _ => format!("“{q}”"),
+                    "seen" => format!("{quoted} in pictures"),
+                    "said" => format!("{quoted} in what's said"),
+                    _ => quoted,
                 };
-                (name, search::search(&ai, &config, q, look, &within, SEARCH_LIMIT)?)
+                (name, search::search(&ai, &config, q, look, closest, &within, SEARCH_LIMIT)?)
             }
             (_, Some(like)) => {
                 let like = Target::from(like);
                 (
                     format!("Like {}", like.display_name()),
-                    search::similar(&ai, &config, &like, &within, SEARCH_LIMIT)?,
+                    search::similar(&ai, &config, &like, closest, &within, SEARCH_LIMIT)?,
                 )
             }
             _ => return Err("Search for what?".into()),
         };
-        let paths: Vec<PathBuf> = hits.iter().map(|(p, _)| p.clone()).collect();
+        let paths: Vec<PathBuf> = found.hits.iter().map(|(p, _)| p.clone()).collect();
         let items = wtf_core::group::find_items(&paths);
-        Ok((name, hits, items))
+        Ok((name, found, items))
     })
     .await?;
+    let search::Found { hits, more, searched } = found;
     let (mut found, mut scores, mut missing) = (Vec::new(), Vec::new(), 0);
     for ((_, hit), item) in hits.into_iter().zip(items) {
         match item {
@@ -673,6 +677,8 @@ async fn ai_search(
         storage: (&opened.storage).into(),
         hits: scores,
         missing,
+        more,
+        searched,
     })
 }
 

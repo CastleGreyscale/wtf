@@ -126,6 +126,12 @@ class Index:
         if not self._db.execute("SELECT 1 FROM meta WHERE k = 'lines_fts'").fetchone():
             self._db.execute("INSERT INTO lines_fts (lines_fts) VALUES ('rebuild')")
             self._db.execute("INSERT INTO meta VALUES ('lines_fts', '1')")
+        # Numbered movies (take01.mov, take02.mov) were once one "sequence".
+        # Each is an item of its own now: these names lead nowhere.
+        for ext in ("mov", "mp4", "mxf", "mkv", "avi", "webm", "m4v", "mts"):
+            self._db.execute(
+                "DELETE FROM items WHERE kind = 'sequence' AND path LIKE ?", (f"%.{ext}",)
+            )
         self._db.commit()
         self._lock = threading.Lock()
         # Bumped on every change: searchers rebuild when it moves.
@@ -309,6 +315,11 @@ class Index:
         """Every item: id → (path, kind)."""
         with self._lock:
             return {i: (p, k) for i, p, k in self._db.execute("SELECT id, path, kind FROM items")}
+
+    def said(self) -> set[int]:
+        """The items with a transcript."""
+        with self._lock:
+            return {i for (i,) in self._db.execute("SELECT item FROM transcripts")}
 
     def words(self, match: str, limit: int) -> list[tuple[int, int, float]]:
         """Lines whose words match the FTS5 query `match`: (line, item,

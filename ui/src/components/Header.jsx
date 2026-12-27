@@ -55,7 +55,7 @@ function SearchField({ cwd, onSearch, searchRef }) {
         autoComplete="off"
         placeholder={look === 'said' ? "Search what's said" : look === 'seen' ? 'Search pictures' : "Search pictures and what's said"}
         aria-label="Search"
-        title={"Search what's in pictures (Tasks → Index for search) and what's said in transcripts (Tasks → Transcribe), by words or meaning (Ctrl+F)"}
+        title={`Search what's in pictures (Tasks → Index for search) and what's said in transcripts (Tasks → Transcribe), by words or meaning (Ctrl+F)\nIn quotes, words are one phrase: "fire truck"`}
         onChange={(e) => setQ(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Escape') e.currentTarget.blur();
