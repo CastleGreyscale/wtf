@@ -12,6 +12,7 @@ import ListView from './components/ListView.jsx';
 import Detail from './components/Detail.jsx';
 import Footer from './components/Footer.jsx';
 import ContextMenu from './components/ContextMenu.jsx';
+import SearchNote from './components/SearchNote.jsx';
 import Toasts, { useToasts } from './components/Toasts.jsx';
 import Transfers, { usePulls, useTasks } from './components/Transfers.jsx';
 import PullDialog from './components/PullDialog.jsx';
@@ -255,6 +256,8 @@ export default function App() {
 
   // ── Search ──────────────────────────────────────────────────────────
   const search = (q, within, look = 'all') => go({ search: { q, within, look } });
+  /** The search on show, with its weak matches too: a place of its own, so Back undoes it. */
+  const showClosest = () => go({ search: { ...cwd.source.search, closest: true } });
   const findSimilar = (item) => go({ search: { like: item, within: null } });
   /** A result in its own folder, selected there. */
   const showInFolder = async (item) => {
@@ -598,13 +601,21 @@ export default function App() {
     };
     const ro = readOnly ? { disabled: true, title: ranked ? RESULTS_RO : READ_ONLY } : {};
     if (menu.slot == null) {
+      const here = { kind: 'dir', name: cwd?.name, path: cwd?.dir };
+      const aiOff = ai.status?.state === 'none' ? { disabled: true, title: NO_AI } : {};
       return [
         { label: clip ? `Paste ${plural(clip.items.length, 'item')}` : 'Paste', keys: 'Ctrl+V', disabled: !clip, onClick: () => paste(), ...ro },
         undoEntry,
         '-',
         { label: 'Select all', keys: 'Ctrl+A', onClick: () => setSel((s) => all(slots, s)) },
         { label: 'Refresh', keys: 'F5', onClick: refresh },
-        ...(cwd?.dir ? [{ label: 'Copy folder path', onClick: () => copy(cwd.dir) }] : []),
+        ...(cwd?.dir ? [
+          { label: 'Copy folder path', onClick: () => copy(cwd.dir) },
+          '-',
+          // The open folder, all the way down (on a share too: it's only read).
+          { label: 'Index this folder for search', onClick: () => indexItems([here]), ...aiOff },
+          { label: 'Transcribe this folder', onClick: () => transcribeItems([here]), ...aiOff },
+        ] : []),
         ...(!readOnly && project?.root !== cwd.dir
           ? ['-', { label: 'Set this folder as project', onClick: () => pickProject(cwd.dir) }]
           : []),
@@ -876,6 +887,9 @@ export default function App() {
               />
             )
             : <ListView {...shared} />}
+          {ranked && status?.state === 'done' && (
+            <SearchNote cwd={cwd} count={slots.length} onClosest={showClosest} />
+          )}
         </main>
         <Detail
           item={selectedItem}
@@ -916,6 +930,8 @@ export default function App() {
             clearTasks();
           }}
           onOpenDest={go}
+          onReveal={showInFolder}
+          onCopy={copy}
         />
       </Footer>
       {dragView && (

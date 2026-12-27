@@ -109,13 +109,13 @@ fn transcribe_all(
     let names = Names::here(&config.server);
     let items = ffmpeg::sound_in(targets.to_vec(), MOST_ITEMS, config)?;
     p.total(items.len() as u64);
-    let (mut done, mut failed) = (0u64, Vec::<String>::new());
+    let mut done = 0u64;
     for batch in items.chunks(CHECK_BATCH) {
         let mut keyed = Vec::new();
         for t in batch {
             match super::search::key(t) {
                 Ok(k) => keyed.push((t, names.canonical(&t.colour_key()), k)),
-                Err(e) => failed.push(e),
+                Err(e) => p.failed(t, &e),
             }
         }
         let todo = check(ix, config, opts, keyed.iter().map(|(_, n, k)| (n.as_str(), k.as_str())))?;
@@ -128,7 +128,7 @@ fn transcribe_all(
                     Ok(_) => {}
                     Err(_) if p.cancelled() => return Ok(()),
                     Err(e) if e.starts_with("Can't reach") => return Err(e),
-                    Err(e) => failed.push(format!("{}: {e}", t.display_name())),
+                    Err(e) => p.failed(t, &e),
                 }
             }
             done += 1;
@@ -137,11 +137,7 @@ fn transcribe_all(
         done += (batch.len() - keyed.len()) as u64;
         p.done(done);
     }
-    match failed.as_slice() {
-        [] => Ok(()),
-        [one] => Err(one.clone()),
-        [first, ..] => Err(format!("{} of {} couldn't be transcribed: {first}", failed.len(), items.len())),
-    }
+    p.outcome("transcribed")
 }
 
 /// Of `items` (name, key), the names still to transcribe as `opts` asks.
@@ -508,7 +504,8 @@ mod tests {
         assert!(transcript(&ai, &config, &Target::Path(media.join("silent.mp4"))).unwrap().is_none());
 
         // Searching what's said: its words, then their meaning.
-        let found = |q: &str| super::super::search::search(&ai, &config, q, "said", &[], 10).unwrap();
+        let found =
+            |q: &str| super::super::search::search(&ai, &config, q, "said", false, &[], 10).unwrap().hits;
         let hits = found("compositing");
         assert_eq!(hits.len(), 1, "{hits:?}");
         let (path, hit) = &hits[0];

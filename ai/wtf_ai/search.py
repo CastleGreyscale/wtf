@@ -15,6 +15,18 @@ import numpy as np
 from wtf_ai.index import Frames, Index
 
 CHUNK = 65536
+# What counts as a match for words. SigLIP 2's cosines are low and bunched: on
+# 322 real items, things that weren't there ("cat", "pizza", "fire truck")
+# peaked at 0.05-0.072, and things that were ("fire", "face", "computer
+# screen") at 0.11-0.20. So a floor, and a band below the best match. A long
+# query can fall short ("night exterior wet street": 0.075), hence WTF's "Show
+# closest anyway".
+FLOOR = 0.075
+NEAR_TOP = 0.06
+# Picture against picture is another scale. On 374 real items, takes and
+# versions of a shot, and pictures of the same thing, scored 0.73 and up; the
+# unrelated, 0.69 and down. No band: a copy (1.0) would hide the lookalikes.
+ALIKE = 0.72
 
 
 @dataclass
@@ -51,6 +63,16 @@ def scores(vecs: np.ndarray, query: np.ndarray) -> np.ndarray:
     return out
 
 
+def cut(hits: list[Hit], alike: bool = False) -> tuple[list[Hit], list[Hit]]:
+    """`hits`, best first: the matches, and those too weak to be. For words,
+    or `alike`: for a picture."""
+    if not hits:
+        return [], []
+    least = ALIKE if alike else max(FLOOR, hits[0].score - NEAR_TOP)
+    n = sum(h.score >= least for h in hits)
+    return hits[:n], hits[n:]
+
+
 class Searcher:
     """One model's frames, loaded once and reloaded when the index changes."""
 
@@ -70,15 +92,19 @@ class Searcher:
     def empty(self) -> bool:
         return len(self._current().vecs) == 0
 
+    def items(self) -> set[int]:
+        """The items with frames."""
+        return set(np.unique(self._current().items).tolist())
+
     def search(
         self,
         query: np.ndarray,
-        limit: int = 100,
+        limit: int | None = 100,
         paths: list[str] | None = None,
         kinds: list[str] | None = None,
         exclude: str | None = None,
     ) -> list[Hit]:
-        """The `limit` items best matching `query`, best first: only those
+        """The `limit` items (None: all) best matching `query`, best first: only those
         under `paths` and of `kinds`, when given, and never `exclude`."""
         f = self._current()
         if len(f.vecs) == 0:
@@ -97,6 +123,6 @@ class Searcher:
                 continue
             t = float(f.times[row])
             hits.append(Hit(path, kind, float(s[row]), None if np.isnan(t) else t))
-            if len(hits) >= limit:
+            if limit is not None and len(hits) >= limit:
                 break
         return hits

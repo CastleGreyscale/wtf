@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from test_search import Fake, put
 
 from wtf_ai.index import Index
-from wtf_ai.said import K, Ranked, fts_terms, fuse
+from wtf_ai.said import K, Ranked, fts_terms, fuse, parse, phrase_term
 from wtf_ai.server import create_app
 from wtf_ai.transcribe import Line
 
@@ -38,12 +38,16 @@ def search(c, q, **body):
 
 
 def test_fts_terms_are_quoted_prefixes():
-    assert fts_terms('the "budget" AND (cash NEAR') == ['"budget"*', '"cash"*', '"NEAR"*']
-    assert fts_terms("how long has she worked") == ['"long"*', '"worked"*']
-    assert fts_terms("takes and glass") == ['"take"*', '"glass"*']
+    def ends(w):
+        return f'("{w}" OR "{w}s" OR "{w}es" OR "{w}ed" OR "{w}ing")'
+
+    assert fts_terms('the "budget" AND (cash NEAR') == ['"budget"*', ends("cash"), ends("NEAR")]
+    assert fts_terms("cats and glass") == [ends("cat"), '"glass"*']
+    assert fts_terms("cats and glass", loose=True) == ['"cat"*', '"glass"*']
+    assert fts_terms("news") == [ends("news")]
     assert fts_terms("ok go") == ['"ok"', '"go"']
     # Nothing but stopwords: they're the query.
-    assert fts_terms("who are you") == ['"who"*', '"are"*', '"you"*']
+    assert fts_terms("who are you") == [ends("who"), ends("are"), ends("you")]
     assert fts_terms("  ") == []
 
 
@@ -61,11 +65,12 @@ def test_words_find_lines_and_their_time(app, client):
     assert search(client, "cafe")[0]["path"] == "/c.mov"
 
 
-def test_any_word_comes_after_every_word(app, client):
+def test_some_of_the_words_is_a_weak_match(app, client):
     ix = app.state.index
     said(ix, "/both.mov", "The camera and the crane.")
     said(ix, "/one.mov", "Only the crane today.")
-    hits = search(client, "camera crane")
+    assert [h["path"] for h in search(client, "camera crane")] == ["/both.mov"]
+    hits = search(client, "camera crane", closest=True)
     assert [h["path"] for h in hits] == ["/both.mov", "/one.mov"]
 
 
@@ -194,3 +199,62 @@ def test_meaning_keeps_near_the_best_line(app, client):
     crowd = " ".join(f"word{i}" for i in range(30))
     said(ix, "/weak.mov", f"budget {crowd}")
     assert [h["path"] for h in search(client, "money", look="said")] == ["/strong.mov"]
+
+
+def test_parsing_quotes():
+    assert parse('"fire truck" night') == (["fire truck"], "  night")
+    assert parse("“fire truck”")[0] == ["fire truck"]
+    assert parse('"fire truck') == ([], '"fire truck')
+    assert parse('a 5" and a 7" monitor')[0] == []
+    assert parse('"" "."')[0] == []
+    assert phrase_term("fire trucks") == '("fire truck" OR "fire trucks")'
+
+
+def test_a_phrase_is_one_thing(app, client):
+    ix = app.state.index
+    said(ix, "/truck.mov", "Then the fire trucks came.")
+    said(ix, "/apart.mov", "The truck was on fire.")
+    said(ix, "/fire.mov", "Light the fire.")
+    hits = search(client, "fire truck", look="said")
+    assert {h["path"] for h in hits} == {"/truck.mov", "/apart.mov"}
+    assert [h["path"] for h in search(client, '"fire truck"', look="said")] == ["/truck.mov"]
+    # The other words help, but aren't needed; the phrase is.
+    hits = search(client, '"fire truck" pizza oven', look="said")
+    assert [h["path"] for h in hits] == ["/truck.mov"]
+    # Whole words: not "firetruck", "category" for "cat".
+    said(ix, "/category.mov", "Another category.")
+    assert search(client, '"cat"', look="said") == []
+
+
+def test_a_phrase_isnt_looked_for_by_meaning_unless_asked(app, client):
+    said(app.state.index, "/money.mov", "We ran out of budget.")
+    assert search(client, "money", look="said")
+    r = client.post("/search", json={"q": '"money"', "look": "said"}).json()
+    assert r == {"hits": [], "more": True, "searched": 1}
+    assert search(client, '"money"', look="said", closest=True)[0]["path"] == "/money.mov"
+
+
+def test_only_what_can_be_found_counts_as_searched(app, client):
+    put(client, "/red.mov", "red")
+    r = client.post("/search", json={"q": "red", "look": "said"}).json()
+    assert r == {"hits": [], "more": False, "searched": 0}
+
+
+def test_a_short_word_isnt_a_prefix(app, client):
+    ix = app.state.index
+    said(ix, "/catch.mov", "We catch the light, whatever the category.")
+    r = client.post("/search", json={"q": "cat"}).json()
+    assert r["hits"] == [] and r["more"]
+    assert search(client, "cat", closest=True)[0]["path"] == "/catch.mov"
+    said(ix, "/cats.mov", "Three cats.")
+    assert [h["path"] for h in search(client, "cat")] == ["/cats.mov"]
+    said(ix, "/film.mov", "We were filming all night.")
+    assert [h["path"] for h in search(client, "film")] == ["/film.mov"]
+
+
+def test_the_best_line_is_the_best_in_scope(app, client):
+    ix = app.state.index
+    said(ix, "/there/strong.mov", "budget")
+    said(ix, "/here/weak.mov", "budget " + " ".join(f"word{i}" for i in range(30)))
+    hits = search(client, "money", look="said", under=["/here"])
+    assert [h["path"] for h in hits] == ["/here/weak.mov"]

@@ -166,6 +166,34 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-main { position: relative; min-width: 0; min-height: 0; outline: none; }
 .wtf-content { position: absolute; inset: 0; overflow: auto; background: var(--color-well); }
 
+/* A search's note: over an empty view, or a bar above its results. */
+.wtf-search-none {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-sm);
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+.wtf-search-none strong { color: var(--color-text); }
+.wtf-search-more {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-sm);
+  background: var(--color-surface-2);
+  border-bottom: 1px solid var(--color-border-light);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+.wtf-main:has(> .wtf-search-more) > .wtf-content { top: 28px; }
+
 /* Grid */
 .wtf-grid-row { position: absolute; top: 0; left: 0; right: 0; display: grid; justify-items: center; }
 .wtf-cell {
@@ -598,6 +626,11 @@ body { background: var(--color-background); overflow: hidden; user-select: none;
 .wtf-job.paused .wtf-job-bar div, .wtf-job.cancelled .wtf-job-bar div { background: var(--color-gray-500); }
 .wtf-job-status { color: var(--color-text-secondary); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
 .wtf-job.failed .wtf-job-status { color: var(--color-error-400); }
+.wtf-job-failures { margin-top: var(--spacing-xs); font-size: var(--font-size-xs); }
+.wtf-job-failures details { margin-bottom: var(--spacing-xs); }
+.wtf-job-failures details[open] { max-height: 220px; overflow-y: auto; }
+.wtf-job-failures summary { color: var(--color-text-secondary); cursor: pointer; overflow-wrap: anywhere; }
+.wtf-job-failures .wtf-job-dest { padding-left: var(--spacing-md); }
 
 /* "Pull to…" and any later dialog. */
 .wtf-modal-back {

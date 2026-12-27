@@ -107,7 +107,30 @@ function taskLine(j) {
   }
 }
 
-function TaskRow({ j, onOpenDest }) {
+/** What a job over many items couldn't do: by reason, the commonest first. */
+function Failures({ list, onReveal, onCopy }) {
+  const by = new Map();
+  for (const f of list) by.set(f.why, [...(by.get(f.why) ?? []), f]);
+  const groups = [...by].sort((a, b) => b[1].length - a[1].length);
+  const text = groups.map(([why, fs]) => `${why}\n${fs.map((f) => `  ${f.path}`).join('\n')}`).join('\n\n');
+  return (
+    <div className="wtf-job-failures">
+      {groups.map(([why, fs]) => (
+        <details key={why} open={groups.length === 1 && fs.length <= 10}>
+          <summary>{fs.length} × {why}</summary>
+          {fs.map((f) => (
+            <button key={f.path} type="button" className="wtf-job-dest mono" title={`${f.path}\nClick to show it in its folder`} onClick={() => onReveal(f)}>
+              {f.name}
+            </button>
+          ))}
+        </details>
+      ))}
+      <button type="button" className="wtf-btn" onClick={() => onCopy(text, `the list of ${files(list.length)}`)}>Copy list</button>
+    </div>
+  );
+}
+
+function TaskRow({ j, onOpenDest, onReveal, onCopy }) {
   const frac = j.status === 'done' ? 1 : j.frames ? j.framesDone / j.frames : 0;
   const file = j.output.split(/[\\/]/).pop();
   return (
@@ -116,7 +139,7 @@ function TaskRow({ j, onOpenDest }) {
         <Film {...ICON} className="wtf-job-kind" />
         <span className="wtf-job-name" title={j.source}>{j.name}</span>
         {FINISHED.has(j.status) && j.status !== 'done' && (
-          <button type="button" className="wtf-icon-btn" title="Try again" onClick={() => api.taskControl('retry', j.id)}>
+          <button type="button" className="wtf-icon-btn" title={j.failures?.length ? 'Try the failed ones again' : 'Try again'} onClick={() => api.taskControl('retry', j.id)}>
             <RotateCcw {...ICON} />
           </button>
         )}
@@ -133,6 +156,7 @@ function TaskRow({ j, onOpenDest }) {
       )}
       <div className="wtf-job-bar"><div style={{ width: `${Math.round(frac * 100)}%` }} /></div>
       <div className="wtf-job-status">{taskLine(j)}</div>
+      {j.failures?.length > 0 && <Failures list={j.failures} onReveal={onReveal} onCopy={onCopy} />}
     </div>
   );
 }
@@ -156,7 +180,7 @@ function statusLine(j) {
 }
 
 /** The footer button: what's moving or running, and the panel it opens. */
-export default function Transfers({ jobs, tasks = [], onClear, onOpenDest }) {
+export default function Transfers({ jobs, tasks = [], onClear, onOpenDest, onReveal, onCopy }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   const active = jobs.filter((j) => ACTIVE.has(j.status));
@@ -212,7 +236,7 @@ export default function Transfers({ jobs, tasks = [], onClear, onOpenDest }) {
             <span>{tasks.length && jobs.length ? 'Transfers and tasks' : tasks.length ? 'Tasks' : 'Transfers'}</span>
             <button type="button" className="wtf-btn" onClick={onClear}>Clear finished</button>
           </div>
-          {tasks.slice().reverse().map((j) => <TaskRow key={`t${j.id}`} j={j} onOpenDest={onOpenDest} />)}
+          {tasks.slice().reverse().map((j) => <TaskRow key={`t${j.id}`} j={j} onOpenDest={onOpenDest} onReveal={onReveal} onCopy={onCopy} />)}
           {jobs.slice().reverse().map((j) => {
             const frac = j.bytes ? j.bytesDone / j.bytes : j.status === 'done' ? 1 : 0;
             return (

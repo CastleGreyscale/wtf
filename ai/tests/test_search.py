@@ -9,9 +9,9 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from wtf_ai.embed import DIMS
+from wtf_ai.embed import DIMS, captions
 from wtf_ai.index import Index
-from wtf_ai.search import Searcher, under
+from wtf_ai.search import Hit, Searcher, cut, under
 from wtf_ai.server import create_app
 
 COLOURS = {"red": (255, 0, 0), "green": (0, 255, 0), "blue": (0, 0, 255)}
@@ -79,7 +79,7 @@ def test_search_scores_each_item_by_its_best_frame_and_says_when(client):
     put(client, "/shots/a.mov", "red", "red", "blue")
     put(client, "/shots/b.mov", "green", "green")
     put(client, "/stills/c.jpg", "blue", kind="image")
-    hits = client.post("/search", json={"q": "blue"}).json()["hits"]
+    hits = client.post("/search", json={"q": "blue", "closest": True}).json()["hits"]
     assert {h["path"] for h in hits[:2]} == {"/stills/c.jpg", "/shots/a.mov"}
     a = next(h for h in hits if h["path"] == "/shots/a.mov")
     assert a["t"] == 2.0
@@ -114,8 +114,11 @@ def test_similar_finds_lookalikes_but_not_itself(client):
     put(client, "/a.mov", "red", "blue")
     put(client, "/b.mov", "red")
     put(client, "/c.mov", "green")
-    hits = client.post("/similar", json={"path": "/a.mov"}).json()["hits"]
-    assert [h["path"] for h in hits] == ["/b.mov", "/c.mov"]
+    r = client.post("/similar", json={"path": "/a.mov"}).json()
+    assert [h["path"] for h in r["hits"]] == ["/b.mov"]
+    assert r["more"] and r["searched"] == 2
+    r = client.post("/similar", json={"path": "/a.mov", "closest": True}).json()
+    assert [h["path"] for h in r["hits"]] == ["/b.mov", "/c.mov"] and not r["more"]
     r = client.post("/similar", json={"path": "/nope.mov"})
     assert r.status_code == 404 and "isn't indexed" in r.json()["detail"]
 
@@ -123,7 +126,9 @@ def test_similar_finds_lookalikes_but_not_itself(client):
 def test_forget_and_bad_frames(client):
     put(client, "/a.mov", "red")
     assert client.post("/items/forget", json={"paths": ["/a.mov"]}).json() == {"forgotten": 1}
-    assert client.post("/search", json={"q": "red"}).json() == {"hits": []}
+    assert client.post("/search", json={"q": "red"}).json() == {
+        "hits": [], "more": False, "searched": 0
+    }
     bad = {"path": "/x", "key": "1", "kind": "image", "frames": [{"jpeg": "not base64!"}]}
     assert client.post("/items/frames", json=bad).status_code == 422
     junk = base64.b64encode(b"not a picture").decode()
@@ -147,3 +152,66 @@ def test_under():
     assert under("/a/b", ["/a/b"])
     assert not under("/a/bc/d.mov", ["/a/b"])
     assert under("//wopr/raid/x.exr", ["//wopr/raid"])
+
+
+def test_weak_matches_are_left_out_until_asked_for(client):
+    put(client, "/a.mov", "blue")
+    put(client, "/b.mov", "green")
+    r = client.post("/search", json={"q": "blue"}).json()
+    assert [h["path"] for h in r["hits"]] == ["/a.mov"]
+    assert r["more"] and r["searched"] == 2
+    r = client.post("/search", json={"q": "blue", "closest": True}).json()
+    assert [h["path"] for h in r["hits"]] == ["/a.mov", "/b.mov"]
+    assert not r["more"]
+
+
+def test_nothing_past_the_floor_is_no_match(client, monkeypatch):
+    monkeypatch.setattr("wtf_ai.search.FLOOR", 0.9)
+    put(client, "/b.mov", "green")
+    r = client.post("/search", json={"q": "blue"}).json()
+    assert r == {"hits": [], "more": True, "searched": 1}
+    r = client.post("/search", json={"q": "blue", "closest": True}).json()
+    assert [h["path"] for h in r["hits"]] == ["/b.mov"]
+
+
+def test_the_band_is_below_the_best_in_scope(client):
+    put(client, "/here/b.mov", "green")
+    put(client, "/there/a.mov", "blue")
+    r = client.post("/search", json={"q": "blue", "under": ["/here"]}).json()
+    # Weaker than the one over there, but the best here, and past the floor.
+    assert [h["path"] for h in r["hits"]] == ["/here/b.mov"]
+    assert not r["more"] and r["searched"] == 1
+
+
+def test_cut():
+    def of(*scores):
+        return [Hit(str(s), "image", s, None) for s in scores]
+
+    assert [len(x) for x in cut(of(0.07, 0.05))] == [0, 2]
+    assert [len(x) for x in cut(of(0.12, 0.08, 0.07))] == [2, 1]
+    assert [len(x) for x in cut(of(0.2, 0.15, 0.13))] == [2, 1]
+    assert cut([]) == ([], [])
+    # Like a picture: no band, so a copy doesn't hide the other takes.
+    assert [len(x) for x in cut(of(1.0, 0.75, 0.69), alike=True)] == [2, 1]
+
+
+def test_queries_are_lowercase_to_siglip():
+    assert captions("Red Car") == ["red car", "this is a photo of red car."]
+
+
+def test_quotes_are_not_for_the_picture_model(client):
+    put(client, "/a.mov", "blue")
+    for q in ('"blue"', "“blue”", 'blue"'):
+        assert client.post("/search", json={"q": q}).json()["hits"], q
+    # Nothing but punctuation finds nothing.
+    assert client.post("/search", json={"q": '""'}).json()["hits"] == []
+
+
+def test_movies_indexed_as_a_sequence_are_dropped(tmp_path):
+    ix = Index(tmp_path)
+    for path, kind in [("/a##.MOV", "sequence"), ("/a01.mov", "video"), ("/a####.exr", "sequence")]:
+        ix.put(path, kind, "1", "m", [None], np.stack([vec((1, 0, 0))]))
+    ix.close()
+    ix = Index(tmp_path)
+    assert sorted(p for p, _ in ix.items().values()) == ["/a####.exr", "/a01.mov"]
+    assert ix.stats()["frames"] == {"m": 2}

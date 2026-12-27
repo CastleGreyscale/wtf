@@ -70,7 +70,7 @@ export function useListing({ onError, onRemap }) {
   }, []);
 
   /**
-   * List `path`: a folder, or a search ({ search: { q | like, within } }),
+   * List `path`: a folder, or a search ({ search: { q | like, within, look, closest } }),
    * whose results come as a listing too. With `keep`, the current items
    * stay up until the new listing is done (a refresh); otherwise the view
    * clears at once.
@@ -244,7 +244,10 @@ function results(r, source) {
     parent: r.within ?? null,
     storage: r.storage,
     source,
-    results: { name: r.name, within: r.within, missing: r.missing, hits: new Map(r.hits.map((h) => [h.slot, h])) },
+    results: {
+      name: r.name, within: r.within, missing: r.missing, more: r.more, searched: r.searched,
+      hits: new Map(r.hits.map((h) => [h.slot, h])),
+    },
   };
 }
 

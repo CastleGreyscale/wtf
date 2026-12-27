@@ -67,8 +67,9 @@ world-readable, or put `thumbd` in their group):
 sudo -u thumbd ls /mnt/raid/assets | head
 ```
 
-If the server's ffmpeg is too old to list `pfm`, use a static ffmpeg build
-instead and point thumbd at it. Add this under `[Service]` in both
+If the server's ffmpeg is too old to list `pfm`, or to read the APV codec
+(ffmpeg 8 or newer; Ubuntu 24.04 has 6.1), use a static ffmpeg build instead
+and point thumbd at it; the system's own stays as it is. Add this under `[Service]` in both
 `.service` files:
 
 ```ini

@@ -1383,6 +1383,9 @@ pub struct SearchDto {
     /// Words: in pictures ("seen"), what's said ("said"), or both ("all").
     #[serde(default)]
     pub look: Option<String>,
+    /// Weak matches too.
+    #[serde(default)]
+    pub closest: bool,
 }
 
 /// What a search found, as a listing (its items arrive on the Channel, in
@@ -1398,6 +1401,10 @@ pub struct ResultsDto {
     pub hits: Vec<HitDto>,
     /// Found but gone from disk since it was indexed.
     pub missing: usize,
+    /// Weaker matches were left out (`closest` asks for them).
+    pub more: bool,
+    /// How many items there were to find it in.
+    pub searched: usize,
 }
 
 #[derive(Serialize)]
@@ -1478,6 +1485,15 @@ pub struct TaskJobDto {
     /// What frames counts: "frames", or "items" (Index for search).
     unit: &'static str,
     error: Option<String>,
+    /// The items it couldn't do, once it's over.
+    failures: Vec<FailureDto>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FailureDto {
+    name: String,
+    path: String,
+    why: String,
 }
 
 impl From<&wtf_core::tasks::JobView> for TaskJobDto {
@@ -1494,6 +1510,13 @@ impl From<&wtf_core::tasks::JobView> for TaskJobDto {
             frames_done: v.frames_done,
             unit: v.unit,
             error: v.error.clone(),
+            // Not with every step of the progress.
+            failures: v
+                .failures
+                .iter()
+                .filter(|_| v.status.finished())
+                .map(|f| FailureDto { name: f.name.clone(), path: path_str(&f.path), why: f.why.clone() })
+                .collect(),
         }
     }
 }
@@ -2061,13 +2084,15 @@ mod tests {
             frames_done: 40,
             unit: "frames",
             error: None,
+            failed: 0,
+            failures: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(TaskJobDto::from(&v)).unwrap(),
             json!({
                 "id": 3, "name": "plate.####.exr", "task": "Review · H.264", "source": "/s/plate.####.exr",
                 "output": "/s/_transcodes/plate_review.mp4", "dest": "/s/_transcodes", "status": "running",
-                "frames": 100, "framesDone": 40, "unit": "frames", "error": null,
+                "frames": 100, "framesDone": 40, "unit": "frames", "error": null, "failures": [],
             })
         );
         let p = serde_json::to_value(PresetDto::from(&wtf_core::tasks::ffmpeg::PRESETS[0])).unwrap();

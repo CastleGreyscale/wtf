@@ -6,8 +6,10 @@
     POST /items/forget  drop items from the index
     POST /search        items matching words, best first: in their pictures, in
                         what's said (exact words and meaning), fused by rank;
-                        with the time matched, and the line for speech
-    POST /similar       items looking like one already indexed
+                        with the time matched, and the line for speech; how
+                        many items were searched, and whether weaker matches
+                        were left out ("more"; "closest" asks for them)
+    POST /similar       items looking like one already indexed, answered the same way
     GET  /index/stats   how much is indexed
     POST /transcripts/check  which of these still need transcribing
     POST /transcribe    a WAV (the body; path, key, kind, language, speakers
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import base64
 import functools
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -39,9 +42,9 @@ from wtf_ai import API, __version__
 from wtf_ai import embed as siglip
 from wtf_ai.index import Index
 from wtf_ai.models import MODELS
-from wtf_ai.said import Ranked, Said, allowed, fuse
+from wtf_ai.said import Ranked, Said, allowed, fuse, plain
 from wtf_ai.said import hits as said_hits
-from wtf_ai.search import Searcher
+from wtf_ai.search import Hit, Searcher, cut
 from wtf_ai.sentences import Sentences
 from wtf_ai.transcribe import Line, Transcriber, free_gpu, names, read_wav, render
 
@@ -85,6 +88,8 @@ class Search(BaseModel):
     limit: int = Field(100, ge=1, le=2000)
     # What to look in: pictures ("seen"), what's said, or both.
     look: str = Field("all", pattern="^(all|seen|said)$")
+    # Weak matches too, after the real ones.
+    closest: bool = False
 
 
 class TranscriptCheck(BaseModel):
@@ -112,6 +117,8 @@ class Similar(BaseModel):
     under: list[str] = []
     kinds: list[str] = []
     limit: int = Field(100, ge=1, le=2000)
+    # Those not much like it too, after the ones that are.
+    closest: bool = False
 
 
 @functools.cache
@@ -190,27 +197,54 @@ def create_app(
     def search(body: Search) -> dict:
         info = index.items()
         ok = allowed(info, body.under, body.kinds)
-        pictures: list[Ranked] = []
-        if body.look != "said" and not searcher.empty():
-            ids = {path: item for item, (path, _) in info.items()}
-            pictures = [
-                Ranked(ids[h.path], h.score, None, h.t)
-                for h in searcher.search(images.text(body.q), body.limit, body.under, body.kinds)
-                if h.path in ids
-            ]
-        rankings = [pictures]
-        if body.look != "seen":
-            rankings += [said.words(body.q, body.limit, ok), said.meaning(body.q, body.limit, ok)]
-        hits = said_hits(index, info, fuse(rankings, body.limit))
-        return {"hits": [h.to_dict() for h in hits]}
+        ids = {path: item for item, (path, _) in info.items()}
+        see, hear = body.look != "said", body.look != "seen"
+        # What there is to find it in: says "nothing indexed" from "no match".
+        there = searcher.items() if see else set()
+        if hear:
+            there |= index.said()
+        out = {"hits": [], "more": False, "searched": sum(map(ok, there))}
+        q = plain(body.q)
+        if not re.search(r"\w", q) or not out["searched"]:
+            return out
+
+        def ranked(hits: list[Hit]) -> list[Ranked]:
+            return [Ranked(ids[h.path], h.score, None, h.t) for h in hits if h.path in ids]
+
+        seen: list[Hit] = []
+        if see and not searcher.empty():
+            seen = searcher.search(images.text(q), None, body.under, body.kinds)
+        strong, weak = cut(seen)
+        words, loose, meaning, left = [], [], [], set()
+        if hear:
+            words, loose = said.words(body.q, body.limit, ok)
+            meaning, left = said.meaning(body.q, body.limit, ok)
+        found = fuse([ranked(strong)[: body.limit], words, meaning], body.limit)
+        left |= {r.item for r in ranked(weak)} | {r.item for r in loose}
+        left -= {item for item, _, _ in found}
+        if body.closest and left:
+            # The matches as they were, then the rest, nearest first.
+            near = said.meaning(body.q, body.limit, ok, closest=True)[0] if hear else []
+            rest = [[r for r in rs if r.item in left] for rs in (ranked(weak), loose, near)]
+            found += fuse(rest, body.limit - len(found))
+        else:
+            out["more"] = bool(left)
+        out["hits"] = [h.to_dict() for h in said_hits(index, info, found)]
+        return out
 
     @app.post("/similar")
     def similar(body: Similar) -> dict:
         vecs = index.item_vecs(body.path, siglip.MODEL)
         if vecs is None:
             raise HTTPException(404, f"{body.path} isn't indexed for search yet")
-        hits = searcher.search(vecs, body.limit, body.under, body.kinds, exclude=body.path)
-        return {"hits": [h.to_dict() for h in hits]}
+        hits = searcher.search(vecs, None, body.under, body.kinds, exclude=body.path)
+        strong, weak = cut(hits, alike=True)
+        shown = hits if body.closest else strong
+        return {
+            "hits": [h.to_dict() for h in shown[: body.limit]],
+            "more": bool(weak) and not body.closest,
+            "searched": len(hits),
+        }
 
     @app.get("/index/stats")
     def stats() -> dict:

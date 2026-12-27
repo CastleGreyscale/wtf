@@ -237,11 +237,13 @@ export const aiSpeaker = (item, label, name) => call('ai_speaker', { target: tar
  * Search the index, by words (`q`, looking in pictures and what's said:
  * `look` 'all' | 'seen' | 'said') or like an item (`like`), within a folder
  * (`within`) or everywhere: resolves to { req, name, within, storage, hits:
- * [{ slot, score, t, line }], missing }, its items streaming to `onEvent` as
+ * [{ slot, score, t, line }], missing, more, searched }, its items streaming to `onEvent` as
  * a folder's do. `line` ({ start, end, text, speaker }): found in speech.
+ * Weak matches are left out (`more`: some were) unless `closest`;
+ * `searched` is how many items there were to find it in.
  */
-export async function aiSearch({ q = null, like = null, within = null, look = 'all' }, onEvent) {
-  const search = { q, like: like ? targetOf(like) : null, within, look };
+export async function aiSearch({ q = null, like = null, within = null, look = 'all', closest = false }, onEvent) {
+  const search = { q, like: like ? targetOf(like) : null, within, look, closest };
   if (mock) return (await mock).aiSearch(search, onEvent);
   const channel = new Channel();
   channel.onmessage = onEvent;

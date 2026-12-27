@@ -72,6 +72,31 @@ pub const LOOKS: [&str; 3] = ["all", "seen", "said"];
 #[derive(Deserialize)]
 struct Hits {
     hits: Vec<Hit>,
+    #[serde(default)]
+    more: bool,
+    #[serde(default)]
+    searched: usize,
+}
+
+impl Hits {
+    fn here(self, names: &Names) -> Found {
+        Found {
+            hits: self.hits.into_iter().map(|h| (names.local(&h.path), h)).collect(),
+            more: self.more,
+            searched: self.searched,
+        }
+    }
+}
+
+/// A search's answer.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// Best first: (where it is here, the hit).
+    pub hits: Vec<(PathBuf, Hit)>,
+    /// Weaker matches were left out: `closest` asks for them too.
+    pub more: bool,
+    /// How many items there were to find it in.
+    pub searched: usize,
 }
 
 /// What the AI jobs need: the backend, the thumbnailer (its frames, its
@@ -108,7 +133,7 @@ fn index(targets: &[Target], ix: &Indexer, config: &Config, p: &Progress) -> Res
     let names = Names::here(&config.server);
     let items = ffmpeg::media_in(targets.to_vec(), MOST_ITEMS, config)?;
     p.total(items.len() as u64);
-    let (mut done, mut failed) = (0u64, Vec::<String>::new());
+    let mut done = 0u64;
     for batch in items.chunks(CHECK_BATCH) {
         if p.cancelled() {
             return Ok(());
@@ -118,7 +143,7 @@ fn index(targets: &[Target], ix: &Indexer, config: &Config, p: &Progress) -> Res
             .filter_map(|t| match key(t) {
                 Ok(k) => Some((t, names.canonical(&t.colour_key()), k)),
                 Err(e) => {
-                    failed.push(e);
+                    p.failed(t, &e);
                     None
                 }
             })
@@ -148,10 +173,10 @@ fn index(targets: &[Target], ix: &Indexer, config: &Config, p: &Progress) -> Res
                             Ok(_) => {}
                             // The backend gone: no use going on.
                             Err(e) if e.starts_with("Can't reach") => return Err(e),
-                            Err(e) => failed.push(format!("{}: {e}", t.display_name())),
+                            Err(e) => p.failed(t, &e),
                         }
                     }
-                    Err(e) => failed.push(format!("{}: {e}", t.display_name())),
+                    Err(e) => p.failed(t, &e),
                 }
             }
             done += 1;
@@ -160,11 +185,7 @@ fn index(targets: &[Target], ix: &Indexer, config: &Config, p: &Progress) -> Res
         done += (batch.len() - keyed.len()) as u64;
         p.done(done);
     }
-    match failed.as_slice() {
-        [] => Ok(()),
-        [one] => Err(one.clone()),
-        [first, ..] => Err(format!("{} of {} couldn't be indexed: {first}", failed.len(), items.len())),
-    }
+    p.outcome("indexed")
 }
 
 /// What changes when the item does: size and mtime; a sequence's frame
@@ -254,40 +275,47 @@ fn under(names: &Names, within: &[PathBuf]) -> Vec<String> {
     within.iter().map(|d| names.canonical(d)).collect()
 }
 
-/// Items matching `q`, best first: (where it is here, the hit). `look`, one
-/// of LOOKS: in pictures ("seen"), what's said, or both.
+/// Items matching `q` (words in quotes: that phrase). `look`, one of LOOKS:
+/// in pictures ("seen"), what's said, or both. `closest`: weak matches too,
+/// after the real ones.
 pub fn search(
     ai: &Ai,
     config: &Config,
     q: &str,
     look: &str,
+    closest: bool,
     within: &[PathBuf],
     limit: usize,
-) -> Result<Vec<(PathBuf, Hit)>, String> {
+) -> Result<Found, String> {
     if !LOOKS.contains(&look) {
         return Err(format!("Search in what? \"{look}\""));
     }
     ai.ensure(&config.ai)?;
     let names = Names::here(&config.server);
-    let body = json!({"q": q, "look": look, "under": under(&names, within), "limit": limit});
-    let hits: Hits = ai.post(&config.ai, "/search", &body)?;
-    Ok(hits.hits.into_iter().map(|h| (names.local(&h.path), h)).collect())
+    let body =
+        json!({"q": q, "look": look, "closest": closest, "under": under(&names, within), "limit": limit});
+    let found: Hits = ai.post(&config.ai, "/search", &body)?;
+    Ok(found.here(&names))
 }
 
-/// Items that look like `item`, best first.
+/// Items that look like `item`, best first. `closest`: those that
+/// hardly do too, after them.
 pub fn similar(
     ai: &Ai,
     config: &Config,
     item: &Target,
+    closest: bool,
     within: &[PathBuf],
     limit: usize,
-) -> Result<Vec<(PathBuf, Hit)>, String> {
+) -> Result<Found, String> {
     ai.ensure(&config.ai)?;
     let names = Names::here(&config.server);
-    let body =
-        json!({"path": names.canonical(&item.colour_key()), "under": under(&names, within), "limit": limit});
-    let hits: Hits = ai.post(&config.ai, "/similar", &body)?;
-    Ok(hits.hits.into_iter().map(|h| (names.local(&h.path), h)).collect())
+    let body = json!({
+        "path": names.canonical(&item.colour_key()), "closest": closest,
+        "under": under(&names, within), "limit": limit,
+    });
+    let found: Hits = ai.post(&config.ai, "/similar", &body)?;
+    Ok(found.here(&names))
 }
 
 #[cfg(test)]
@@ -390,9 +418,10 @@ mod tests {
         let v = run(&tasks);
         assert_eq!((v.status, v.error.as_deref(), v.frames, v.frames_done), (Status::Done, None, 4, 4));
 
-        let top = |q: &str, within: &[PathBuf]| {
-            search(&ai, &config, q, "all", within, 10)
+        let look = |q: &str, closest: bool, within: &[PathBuf]| {
+            search(&ai, &config, q, "all", closest, within, 10)
                 .unwrap()
+                .hits
                 .into_iter()
                 .map(|(p, h)| {
                     assert_eq!(h.kind, "image");
@@ -400,14 +429,24 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        let top = |q: &str, within: &[PathBuf]| look(q, false, within);
         assert_eq!(top("a red circle", &[])[0], "red_disc.png");
         assert_eq!(top("a blue square", &[])[0], "blue_square.png");
         assert_eq!(top("green", &[])[0], "green_disc.png");
         // Within a folder: only what's under it.
-        let sub = top("red", &[media.join("sub")]);
-        assert_eq!(sub, vec!["red_square.png".to_owned(), "green_disc.png".to_owned()]);
+        let sub = [media.join("sub")];
+        assert_eq!(top("red", &sub)[0], "red_square.png");
+        assert_eq!(look("red", true, &sub), vec!["red_square.png".to_owned(), "green_disc.png".to_owned()]);
+        // Not there, however it's written: no match, but the closest if asked.
+        for q in ["cat", "Cat", "\"fire truck\""] {
+            let found = search(&ai, &config, q, "all", false, &[], 10).unwrap();
+            assert!(found.hits.is_empty() && found.more, "{q}: {found:?}");
+            assert_eq!(found.searched, 4);
+            assert_eq!(look(q, true, &[]).len(), 4);
+        }
         // Like the red disc: the other three, never itself.
-        let like = similar(&ai, &config, &Target::Path(media.join("red_disc.png")), &[], 10).unwrap();
+        let like =
+            similar(&ai, &config, &Target::Path(media.join("red_disc.png")), true, &[], 10).unwrap().hits;
         assert_eq!(like.len(), 3);
         assert!(like.iter().all(|(p, _)| !p.ends_with("red_disc.png")));
         assert!(like.iter().all(|(p, _)| p.exists()), "{like:?}");

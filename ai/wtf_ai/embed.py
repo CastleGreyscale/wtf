@@ -18,8 +18,16 @@ MODEL = "siglip2"
 DIMS = 1152
 # SigLIP was trained on captions: a query reads better as one. The raw words
 # and the caption are averaged, which keeps one-word queries ("car") sharp.
-TEMPLATE = "This is a photo of {}."
+# In lowercase, as all of SigLIP 2's training text was; its tokenizer doesn't
+# do it, and a capital makes nonsense of a query ("Cat" matched everything).
+TEMPLATE = "this is a photo of {}."
 BATCH = 32
+
+
+def captions(query: str) -> list[str]:
+    """What `query` is embedded as."""
+    q = query.lower()
+    return [q, TEMPLATE.format(q)]
 
 
 class Embedder:
@@ -83,7 +91,7 @@ class Embedder:
             self._load()
             import torch
 
-            texts = [query, TEMPLATE.format(query)]
+            texts = captions(query)
             # SigLIP was trained on 64-token, max-length padded text.
             batch = self._processor(text=texts, padding="max_length", max_length=64,
                                     truncation=True, return_tensors="pt").to(self.device)

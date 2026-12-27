@@ -3,9 +3,10 @@
 Three rankings of items, each by its best match:
 
 * pictures  SigLIP 2 frames (search.py).
-* words     FTS5 over the transcripts' lines: every word, each as a prefix;
-            if that finds too few items, any word, ranked after (an all-words
-            match dies on one word nobody said). Exact names and phrases.
+* words     FTS5 over the transcripts' lines: every word, with its endings.
+            Exact names and phrases. A line with only some of the words, or
+            with one that merely starts as a short word does ("catch" for
+            "cat"), is a weak match: left out, unless asked for.
 * meaning   bge-m3 vectors of the lines (each with its neighbours): finds
             "money" in "we ran out of budget". Only lines past FLOOR, and
             within NEAR_TOP of the query's best line, count: a search for a
@@ -16,6 +17,9 @@ They're fused by reciprocal rank fusion, as DAMMIT does: score = Σ 1/(K +
 rank). The scales differ (cosines of two models, bm25), so ranks, not
 scores. A clip found both by its words and their meaning outranks one found
 by either alone. A hit found in speech carries the line, and its time.
+
+Words in quotes are one thing: a phrase, said just so. Every phrase has to be
+there, and a query with one isn't looked for by meaning.
 """
 
 from __future__ import annotations
@@ -32,13 +36,18 @@ from wtf_ai.search import Hit, scores, under
 from wtf_ai.sentences import DIMS, MODEL, Sentences
 
 K = 60
-# bge-m3's cosines are bunched: on made-up interview lines, the ones a query
-# wanted scored 0.47-0.64, the others up to 0.59, and a query for a picture
-# ("red car") at most 0.43. So a floor, and a band below the best line.
-FLOOR = 0.45
+# bge-m3's cosines are bunched: on made-up interviews, lines a query wanted
+# scored 0.46-0.7 (0.55 the median), and the best line for something nobody
+# talked about 0.44 (the median; "night exterior" reached 0.54). So a floor,
+# where most of the second go and few of the first, and a band below the best.
+FLOOR = 0.5
 NEAR_TOP = 0.1
 # Lines fetched per item wanted: an item's lines crowd the top of a ranking.
 PER_ITEM = 20
+
+# From this many letters, a word finds those that start with it.
+PREFIX = 5
+ENDINGS = ("", "s", "es", "ed", "ing")
 
 _WORD = re.compile(r"\w+", re.UNICODE)
 # Said in every other sentence: as search words they match everything. (A
@@ -51,18 +60,53 @@ STOPWORDS = frozenset(
 )
 
 
-def fts_terms(text: str) -> list[str]:
+def fts_terms(text: str, loose: bool = False) -> list[str]:
     """Words for FTS5, quoted (so none is read as an operator): stopwords
-    dropped, plurals trimmed ("takes" finds "take"), each a prefix but the
-    shortest ("ok*" would match "okay", "oktoberfest"...)."""
+    dropped, plurals trimmed ("trucks" finds "truck"). A long word is a prefix;
+    a short one takes only the usual endings ("cat*" would match "catch",
+    "category"...), unless `loose`."""
     words = _WORD.findall(text or "")
     words = [w for w in words if w.lower() not in STOPWORDS] or words
     out = []
     for w in words:
-        if len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
+        # "news" isn't the plural of "new".
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss") and w.lower() != "news":
             w = w[:-1]
-        out.append(f'"{w}"*' if len(w) >= 3 else f'"{w}"')
+        if len(w) < 3:
+            out.append(f'"{w}"')
+        elif loose or len(w) >= PREFIX:
+            out.append(f'"{w}"*')
+        else:
+            out.append("(" + " OR ".join(f'"{w}{e}"' for e in ENDINGS) + ")")
     return out
+
+
+# A quote opens at a word's start, so inches (a 5" monitor) aren't quotes.
+_PHRASE = re.compile(r'(?<!\w)"([^"]*)"')
+_CURLY = str.maketrans("“”„‟", '""""')
+
+
+def parse(q: str) -> tuple[list[str], str]:
+    """A query's quoted phrases, and the rest. An unclosed quote is nothing."""
+    q = q.translate(_CURLY)
+    phrases = [p for p in _PHRASE.findall(q) if _WORD.search(p)]
+    return phrases, _PHRASE.sub(" ", q)
+
+
+def plain(q: str) -> str:
+    """A query without its quotes, for the models, which read it whole."""
+    return " ".join(q.translate(_CURLY).replace('"', " ").split())
+
+
+def phrase_term(phrase: str) -> str:
+    """`phrase` for FTS5: its words together, in order, whole; the last one
+    singular or plural."""
+    words = _WORD.findall(phrase)
+    last = words[-1]
+    if len(last) > 4 and last.endswith("s") and not last.endswith("ss"):
+        last = last[:-1]
+    ends = [last, last + "s"] if len(last) >= 3 else [last]
+    return "(" + " OR ".join(f'"{" ".join([*words[:-1], e])}"' for e in ends) + ")"
 
 
 @dataclass
@@ -136,30 +180,53 @@ class Said:
                 self._vecs = self.index.line_vecs(MODEL, DIMS)
             return self._vecs
 
-    def words(self, q: str, limit: int, ok: Allowed) -> list[Ranked]:
-        terms = fts_terms(q)
-        if not terms:
-            return []
-        out = best_per_item(self.index.words(" ".join(terms), limit * PER_ITEM), ok)
-        if len(out) < min(limit, 20) and len(terms) > 1:
-            have = {r.item for r in out}
-            for r in best_per_item(self.index.words(" OR ".join(terms), limit * PER_ITEM), ok):
-                if r.item not in have:
-                    out.append(r)
-        return out[:limit]
+    def words(self, q: str, limit: int, ok: Allowed) -> tuple[list[Ranked], list[Ranked]]:
+        """Items by the words in their lines: the matches, and the weak ones."""
+        phrases, rest = parse(q)
+        must = [phrase_term(p) for p in phrases]
+        terms = fts_terms(rest)
+        have: set[int] = set()
 
-    def meaning(self, q: str, limit: int, ok: Allowed) -> list[Ranked]:
+        def find(*tries: list[str]) -> list[Ranked]:
+            out: list[Ranked] = []
+            for match in filter(None, tries):
+                rows = self.index.words(" AND ".join(match), limit * PER_ITEM)
+                out += [r for r in best_per_item(rows, ok) if r.item not in have]
+                have.update(r.item for r in out)
+            return out[:limit]
+
+        def any_of(ts: list[str]) -> list[str]:
+            return ["(" + " OR ".join(ts) + ")"] if ts else []
+
+        if must:
+            # The phrases always; the other words only help the ranking.
+            return find(must + terms, must + any_of(terms), must), []
+        return find(terms), find(any_of(terms), any_of(fts_terms(rest, loose=True)))
+
+    def meaning(
+        self, q: str, limit: int, ok: Allowed, closest: bool = False
+    ) -> tuple[list[Ranked], set[int]]:
+        """Items by their lines' meaning, and those left out as too weak.
+        `closest`: none are, nor is a query with a phrase."""
         if not self.can_mean():
-            return []
+            return [], set()
         self.catch_up()
         v = self._current()
         if len(v.vecs) == 0:
-            return []
-        s = scores(v.vecs, self.sentences.embed([q]))
-        keep = np.flatnonzero(s >= max(FLOOR, float(s.max()) - NEAR_TOP))
+            return [], set()
+        if parse(q)[0] and not closest:
+            return [], {i for i in np.unique(v.items).tolist() if ok(i)}
+        s = scores(v.vecs, self.sentences.embed([plain(q)]))
+        # The best line in scope, not one in a folder that isn't searched.
+        here = np.isin(v.items, [i for i in np.unique(v.items).tolist() if ok(i)])
+        if not here.any():
+            return [], set()
+        least = -np.inf if closest else max(FLOOR, float(s[here].max()) - NEAR_TOP)
+        weak = {i for i in np.unique(v.items[s < least]).tolist() if ok(i)}
+        keep = np.flatnonzero(s >= least)
         keep = keep[np.argsort(-s[keep], kind="stable")]
         rows = [(int(v.lines[i]), int(v.items[i]), float(s[i])) for i in keep]
-        return best_per_item(rows, ok)[:limit]
+        return best_per_item(rows, ok)[:limit], weak
 
 
 def hits(

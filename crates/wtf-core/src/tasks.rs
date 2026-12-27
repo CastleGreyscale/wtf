@@ -33,6 +33,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::color::{Space, Transform, View};
+use crate::ops::Target;
 use crate::storage;
 use crate::tools::Tools;
 
@@ -236,10 +237,58 @@ impl Progress<'_> {
         self.inner.emit(self.id);
     }
 
+    /// `item` failed, and why; the job goes on. `outcome` says so at the end.
+    pub fn failed(&self, item: &Target, why: &str) {
+        let path = item.colour_key();
+        // It's listed by its name: the path again only hides the reason.
+        let why = why.strip_prefix(&format!("{}: ", path.display())).unwrap_or(why);
+        if let Some(e) = self.inner.lock().jobs.iter_mut().find(|e| e.view.id == self.id) {
+            e.view.failed += 1;
+            if e.view.failures.len() < MOST_FAILURES {
+                e.view.failures.push(Failure { name: item.display_name(), path, why: plain_error(why) });
+            }
+        }
+    }
+
+    /// How a job over many items went: an error counting those that
+    /// `failed`, if any did ("2 of 40 couldn't be indexed").
+    pub fn outcome(&self, verb: &str) -> Result<(), String> {
+        let st = self.inner.lock();
+        match st.jobs.iter().find(|e| e.view.id == self.id).map(|e| (e.view.failed, e.view.frames)) {
+            Some((n, of)) if n > 0 => Err(format!("{n} of {of} couldn't be {verb}")),
+            _ => Ok(()),
+        }
+    }
+
     /// Has the job been cancelled? Stop as soon as it can.
     pub fn cancelled(&self) -> bool {
         self.inner.cancelled(self.id)
     }
+}
+
+/// The most failures a job keeps the reasons of.
+const MOST_FAILURES: usize = 1000;
+
+/// An item a job over many couldn't do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub name: String,
+    /// Where it is (a sequence: its `####` path).
+    pub path: PathBuf,
+    pub why: String,
+}
+
+/// ffmpeg's error without its `[out#0/mjpeg @ 0x5973a2b14a80]` tags: an
+/// address that differs every time, so the same error never looks the same.
+fn plain_error(e: &str) -> String {
+    let mut s = e.trim();
+    while let Some((tag, rest)) = s.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        if !tag.contains(" @ 0x") {
+            break;
+        }
+        s = rest.trim_start();
+    }
+    s.to_owned()
 }
 
 /// A job as the UI sees it.
@@ -256,6 +305,9 @@ pub struct JobView {
     /// What `frames` counts: "frames", or a `Run::Work`'s unit.
     pub unit: &'static str,
     pub error: Option<String>,
+    /// Over many items: how many failed, and which (`MOST_FAILURES`).
+    pub failed: u64,
+    pub failures: Vec<Failure>,
 }
 
 struct Entry {
@@ -341,6 +393,8 @@ impl Tasker {
                 _ => "frames",
             },
             error: None,
+            failed: 0,
+            failures: Vec::new(),
         };
         st.jobs.push(Entry { view: view.clone(), job, cancel: false, children: Vec::new() });
         st.queue.push_back(id);
@@ -401,6 +455,8 @@ impl Tasker {
         e.view.output = e.job.output.clone();
         e.view.status = Status::Queued;
         e.view.error = None;
+        e.view.failed = 0;
+        e.view.failures.clear();
         e.view.frames_done = 0;
         e.cancel = false;
         let view = e.view.clone();
@@ -1202,6 +1258,35 @@ mod tests {
         assert_eq!((v.status, v.frames_done, v.unit, v.output), (Status::Done, 3, "items", PathBuf::new()));
         assert_eq!(wait_for(&t, id2).status, Status::Done);
         assert!(lock(&seen).iter().any(|v| v.id == id && v.status == Status::Running));
+    }
+
+    #[test]
+    fn work_jobs_say_which_items_failed_and_why() {
+        let (t, _) = tasker();
+        let tries = Arc::new(Mutex::new(0));
+        let n = tries.clone();
+        let id = t
+            .add(work_job(Work::new("items", move |p| {
+                *lock(&n) += 1;
+                p.total(3);
+                if *lock(&n) == 1 {
+                    p.failed(&Target::Path("/s/a.mp4".into()), "/s/a.mp4: No such file");
+                    p.failed(
+                        &Target::Path("/s/b.exr".into()),
+                        "[out#0/mjpeg @ 0x5973a2b1] Nothing was written",
+                    );
+                }
+                p.outcome("indexed")
+            })))
+            .unwrap();
+        let v = wait_for(&t, id);
+        assert_eq!((v.status, v.error.as_deref()), (Status::Failed, Some("2 of 3 couldn't be indexed")));
+        let said: Vec<_> = v.failures.iter().map(|f| (f.name.as_str(), f.why.as_str())).collect();
+        assert_eq!(said, [("a.mp4", "No such file"), ("b.exr", "Nothing was written")]);
+        // Tried again, only what fails this time counts.
+        t.retry(id);
+        let v = wait_for(&t, id);
+        assert_eq!((v.status, v.failed, v.failures.len()), (Status::Done, 0, 0));
     }
 
     #[test]

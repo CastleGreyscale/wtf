@@ -616,7 +616,8 @@ impl Thumbnailer {
             .map(|s| s.frame(src, size, at, tag.as_deref()))
         {
             Some(Fetch::Got(bytes)) => return Ok(bytes),
-            Some(Fetch::Failed(why)) => return Err(why),
+            // Its ffmpeg couldn't; the one here may know a newer codec (APV).
+            Some(Fetch::Failed(_)) => {}
             _ => {}
         }
         self.render(route, src, size, at, look)
@@ -967,6 +968,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_frame_the_server_cant_make_is_made_here() {
+        use std::io::{Read, Write};
+        let dir = temp("server-cant");
+        let src = dir.join("a.png");
+        RgbImage::from_pixel(8, 8, image::Rgb([200, 10, 10])).save(&src).unwrap();
+        // A thumbd whose ffmpeg doesn't know the codec.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let _ = c.read(&mut [0; 4096]);
+            c.write_all(b"HTTP/1.1 422 X\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope").unwrap();
+        });
+        let mut t = Thumbnailer::new(Cache::open(&dir.join("cache"), 1 << 20).unwrap(), Tools::find());
+        t.service = Service::new(&crate::config::ServerConfig {
+            thumb_service: base,
+            thumb_map: [(dir.to_string_lossy().into_owned(), "/srv".to_owned())].into(),
+            ..Default::default()
+        });
+        let jpeg = t.frame_bytes(&src, ThumbSize::Preview, None).unwrap();
+        assert!(jpeg.starts_with(&[0xff, 0xd8]));
+        asked.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -300,12 +300,14 @@ speaker labels.
 #### Searching pictures
 
 Right-click pictures, videos, sequences or folders → **Tasks → Index for
-search**. The job runs in the footer's task list, walks the folders (up to
+search**, or an empty spot in a folder → **Index this folder for search**. The job runs in the footer's task list, walks the folders (up to
 50,000 items) and looks at each item's frames. A still gets one frame. A video
 gets one frame every 4 seconds, up to 12. A sequence gets one every 96 frames,
 also up to 12. The frames are the ones the grid shows, from thumbd for a share
 it serves. Running it again only looks at what's new or changed, so indexing a
-share overnight is one click, and stopping part way loses nothing.
+share overnight is one click, and stopping part way loses nothing. If some items
+fail, the task lists them by reason: click one to go to it, **Copy list** for
+all of them, and the retry button tries only those again.
 
 Then type in the search field (Ctrl+F), say "night exterior wet street". The
 results come in a grid of their own, best first. Each cell names its folder and,
@@ -315,6 +317,12 @@ the open folder and below. Right-click a picture → **Find similar** finds what
 looks like it. In results, **Show in folder** goes to an item's folder to work
 on it; nothing can be renamed, moved or deleted in the results themselves.
 
+Only real matches are shown, for words and for **Find similar**. When something indexed comes near but isn't good
+enough, WTF says weaker matches were left out, and **Show them** adds them
+after the others. When nothing matches, it says so, with **Show closest
+anyway**. That's worth a click for a long description, which can score low even
+when it's right.
+
 The index lives in WTF's data folder (`index/`, or `[ai] index_dir`). An item
 on a share is filed under its name on the server (`//host/export/path`, from
 the mount or `[server.thumb_map]`), so another machine that mounts the share
@@ -323,7 +331,8 @@ bigger server later.
 
 #### Transcripts and subtitles
 
-Right-click videos, sound files or folders → **Tasks → Transcribe**. Whisper
+Right-click videos, sound files or folders → **Tasks → Transcribe**, or an
+empty spot in a folder → **Transcribe this folder**. Whisper
 writes down what's said, with each word's time, finding the language itself,
 and pyannote works out who's speaking (when you're logged in to Hugging Face,
 as above). Like indexing, it runs in the footer's task list, and running it
@@ -356,6 +365,16 @@ ranked alongside what's in pictures, so a clip found by its words and their
 meaning comes before one found by either alone. A result found in speech
 shows the line it matched; selecting it shows the whole line and who said it.
 Double-clicking opens the clip at that line, with the transcript on it.
+
+A line has to have all the words you typed, or be close enough in meaning. Lines
+with only some of them count as weaker matches, behind **Show them**; so do
+longer words that start like a short one ("catch" for "cat").
+
+Put words in quotes when they're one thing: `"fire truck"` finds only lines that
+say "fire truck" (or "fire trucks"), not ones with a fire and a truck, or that
+mean something like it. Other words beside the phrase help the ranking but don't
+have to be said. The picture search always reads the whole query together, so
+there quotes change nothing.
 
 The pill in the field picks what to look in: **Seen+said** (both), **Seen**
 (pictures only) or **Said** (transcripts only). Pick one when a search for a
