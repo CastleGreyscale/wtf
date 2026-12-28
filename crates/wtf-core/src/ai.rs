@@ -14,6 +14,7 @@
 //!   them; the backend stays up and loads them again when next needed.
 //! - **One API version.** A backend whose `api` differs is refused, by name.
 
+pub mod exclude;
 pub mod names;
 pub mod search;
 pub mod transcribe;
@@ -31,7 +32,7 @@ use serde::de::DeserializeOwned;
 use crate::config::AiConfig;
 
 /// The HTTP API version this WTF speaks (`wtf_ai.API`).
-pub const API: u64 = 1;
+pub const API: u64 = 2;
 
 /// Importing torch takes seconds; the first start after boot, longer.
 const START_WAIT: Duration = Duration::from_secs(90);
@@ -483,7 +484,7 @@ mod tests {
         AiConfig { service: service.into(), start: false, ..AiConfig::default() }
     }
 
-    const HEALTH: &str = r#"{"app":"wtf-ai","version":"0.1.0","api":1,"gpu":"RTX 4090","index_dir":"/i",
+    const HEALTH: &str = r#"{"app":"wtf-ai","version":"0.1.0","api":2,"gpu":"RTX 4090","index_dir":"/i",
         "models":[{"key":"whisper","repo":"openai/whisper-large-v3-turbo","purpose":"Transcription",
         "licence":"MIT","gated":false,"present":true,"path":"/m/w"}]}"#;
 
@@ -492,14 +493,14 @@ mod tests {
         let dir = temp("health");
         let ai = Ai::new(dir.join("ai.log"));
         let h = ai.health(&config(&stub("200 OK", HEALTH.into()))).unwrap();
-        assert_eq!((h.api, h.gpu.as_deref(), h.models[0].present), (1, Some("RTX 4090"), true));
+        assert_eq!((h.api, h.gpu.as_deref(), h.models[0].present), (API, Some("RTX 4090"), true));
         // An older backend doesn't say what's loaded.
         assert!(h.loaded.is_empty());
-        let busy = HEALTH.replace(r#""api":1"#, r#""api":1,"loaded":["siglip2"]"#);
+        let busy = HEALTH.replace(r#""api":2"#, r#""api":2,"loaded":["siglip2"]"#);
         assert_eq!(ai.health(&config(&stub("200 OK", busy))).unwrap().loaded, ["siglip2"]);
-        let newer = HEALTH.replace(r#""api":1"#, r#""api":2"#);
-        let e = ai.health(&config(&stub("200 OK", newer))).unwrap_err();
-        assert!(e.contains("speaks API 2") && e.contains("speaks 1"), "{e}");
+        let older = HEALTH.replace(r#""api":2"#, r#""api":1"#);
+        let e = ai.health(&config(&stub("200 OK", older))).unwrap_err();
+        assert!(e.contains("speaks API 1") && e.contains("speaks 2"), "{e}");
         let e = ai.health(&config(&stub("404 Not Found", "{}".into()))).unwrap_err();
         assert!(e.contains("answered 404"), "{e}");
         let e = ai.health(&config(&stub("200 OK", "<html>".into()))).unwrap_err();
@@ -551,6 +552,7 @@ mod tests {
             start: true,
             command,
             index_dir: String::new(),
+            ..AiConfig::default()
         };
         let e = ai.ensure(&c).unwrap_err();
         assert!(e.contains("stopped") && e.contains("No module named wtf_ai"), "{e}");
@@ -572,6 +574,7 @@ mod tests {
             start: true,
             command: Vec::new(),
             index_dir: dir.join("index").to_string_lossy().into(),
+            ..AiConfig::default()
         };
         assert_eq!(
             ai.status(&c),

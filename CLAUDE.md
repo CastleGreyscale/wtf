@@ -9,7 +9,10 @@ Footage → Files to leave room for wider scope).
 ## Layout
 - `crates/wtf-core/` — GUI-agnostic core.
   - Listing: `seq` (filename parsing, gaps, `####`/`%04d`/`$F4` patterns),
-    `group` (incremental grouper), `item` (`Item`, `Sequence`, browser sort),
+    `group` (incremental grouper; `needed`: how many files make a sequence,
+    by prefix and padding; `set_by_hand`: the user's override, kept in the
+    cache's `grouping` table by `Thumbnailer::set_grouping`), `item`
+    (`Item`, `Sequence`, browser sort),
     `places` (sidebar places per platform: Home, `/` and GTK/Thunar
     bookmarks on Linux; drives on Windows).
   - Inspection (M2):
@@ -147,13 +150,23 @@ Footage → Files to leave room for wider scope).
     else the local path (`/`-separated); `local()` maps a result back.
     `ai::search`: Index for search is a `Run::Work` job (`Output::None`,
     no part file / unique / writable; progress in "items"): walks with
-    `ffmpeg::media_in` (50k cap), keys items (size:mtime; a sequence's
+    `ffmpeg::media_in` (50k cap; an unreadable subfolder is a failure in the
+    list, not the job's end; `[ai] exclude` applied, see `ai::exclude`:
+    below the picked folder only, as two regexes the backend shares), keys
+    items (size:mtime; a sequence's
     count, range and middle frame's), asks `/items/check` in batches of
     256, sends preview-size JPEGs (base64) of the frames to
-    `/items/frames`: a still 1, a video 1 per 4 s, a sequence 1 per 96
-    frames, at most 12, each with `t` = seconds or the sequence's frame
+    `/items/frames`: a still 1, a video 1 per 4 s up to 12 (past 2 min 1
+    per 10 s up to 60, `looks`), a sequence 1 per 96 frames up to 12, each
+    with `t` = seconds or the sequence's frame
     number. A failed item fails the job with a count, and retry redoes
-    only what's left. `search`/`similar` turn hits back into local paths;
+    only what's left. `/items/settle` then forgets what's gone from the
+    folders walked (never excluded or transcribed items). `unindexed` is
+    the same walk and check without the work. `search`/`similar` answer
+    with `Counts` (total, excluded, looked, heard: nothing is left out
+    unsaid) and hits whose `stack` is the hit they're a near-copy of
+    (`search.py` `COPIES`; `useView` folds them), and turn hits back into
+    local paths;
     the app's `ai_search` finds their items (`group::find_items`, by
     folder and `####` name) and shows them with `Core::open_list` (a
     listing of given items: no watch, same thumbnails/inspect), slots in
@@ -453,7 +466,9 @@ Footage → Files to leave room for wider scope).
   queue one more.
 - Sequence key = (prefix, padding width, ext). Only the last digit run before
   the extension is a frame; `v003`-style versions (a `v` not inside a word)
-  are not frames. One-frame groups display as plain files.
+  are not frames. The grouper holds possible frames back until there are
+  `needed` of them; `finish()` releases the rest as plain files, so every
+  listing must end with it (slots stay append-only either way).
 - Server shares are read-only to WTF. `storage::classify` decides it
   (`Opened.storage` / `Event::Listing`), and every write path (M3 file
   operations) must check it. An untriggered autofs mount counts as remote.

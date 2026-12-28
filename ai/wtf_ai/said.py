@@ -32,7 +32,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from wtf_ai.index import Index, LineVecs
-from wtf_ai.search import Hit, scores, under
+from wtf_ai.search import Excluder, Hit, scores, under
 from wtf_ai.sentences import DIMS, MODEL, Sentences
 
 K = 60
@@ -246,14 +246,16 @@ def hits(
 
 
 def allowed(
-    info: dict[int, tuple[str, str]], paths: list[str] | None, kinds: list[str] | None
-) -> Allowed:
-    """Items under `paths` and of `kinds`, where given."""
-
-    def ok(item: int) -> bool:
-        pk = info.get(item)
-        if pk is None:
-            return False
-        return (not kinds or pk[1] in kinds) and (not paths or under(pk[0], paths))
-
-    return ok
+    info: dict[int, tuple[str, str]],
+    paths: list[str] | None,
+    kinds: list[str] | None,
+    exclude: Excluder | None = None,
+) -> tuple[Allowed, Allowed]:
+    """Items under `paths` and of `kinds`, where given: those `exclude` lets
+    be, and those it doesn't."""
+    ok: set[int] = set()
+    out: set[int] = set()
+    for item, (path, kind) in info.items():
+        if (not kinds or kind in kinds) and (not paths or under(path, paths)):
+            (out if exclude and exclude.skips(path, paths or []) else ok).add(item)
+    return ok.__contains__, out.__contains__

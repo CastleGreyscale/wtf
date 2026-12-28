@@ -79,7 +79,27 @@ export function ScrubLine({ at }) {
   );
 }
 
-function Thumb({ item, thumb, onForce, pulled }) {
+/** On a result with near-copies behind it: how many, and a click to show or fold them. */
+export function StackBadge({ stack, onStack }) {
+  if (!stack?.more) return null;
+  return (
+    <button
+      type="button"
+      className="wtf-stack"
+      title={stack.open ? 'Fold these near-copies into one' : `${stack.more} more that look the same: show them`}
+      onMouseDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onStack(stack.id);
+      }}
+    >
+      {stack.open ? '−' : '+'}{thousands(stack.more)} alike
+    </button>
+  );
+}
+
+function Thumb({ item, thumb, onForce, pulled, stack, onStack }) {
   const tag = item.kind === 'seq' ? 'SEQ' : item.kind === 'file' ? typeText(item) : '';
   const poster = thumb?.state === 'ok' ? thumb.url : null;
   const scrub = useScrub(item, 'grid', poster);
@@ -90,6 +110,7 @@ function Thumb({ item, thumb, onForce, pulled }) {
         : <ItemIcon item={item} size={34} className="wtf-thumb-icon" />}
       <ScrubLine at={scrub.at} />
       {tag && <span className="wtf-badge">{tag}</span>}
+      <StackBadge stack={stack} onStack={onStack} />
       {pulled && (
         <span className="wtf-pulled" title="Already pulled into the project">
           <CircleCheck size={14} strokeWidth={2.2} aria-hidden="true" />
@@ -107,9 +128,10 @@ function Thumb({ item, thumb, onForce, pulled }) {
   );
 }
 
-/** A cell's or row's state classes: picked, the focus within several, cut. */
-export function rowClass(slot, sel, cut, item, dropOver) {
+/** A cell's or row's state classes: picked, the focus within several, cut, in an open stack. */
+export function rowClass(slot, sel, cut, item, dropOver, stack) {
   let c = '';
+  if (stack && stack.open !== false) c += ' alike';
   if (dropOver != null && item?.path === dropOver) c += ' drop';
   if (sel.picked.has(slot)) c += ' selected';
   if (slot === sel.focus && sel.picked.size > 1) c += ' focus';
@@ -119,7 +141,7 @@ export function rowClass(slot, sel, cut, item, dropOver) {
 
 export default function Grid({
   items, slots, sel, onPick, onMenu, onActivate, onColumns, scrollTo, req, thumbs, forced, onForce,
-  cut, renaming, onRename, onRenameCancel, dropOver, pulled, hits, re,
+  cut, renaming, onRename, onRenameCancel, dropOver, pulled, hits, re, stacks, onStack,
 }) {
   const scroller = useRef(null);
   const width = useWidth(scroller);
@@ -189,7 +211,7 @@ export default function Grid({
               return (
                 <div
                   key={slot}
-                  className={`wtf-cell${item.kind === 'dir' ? ' dir' : ''}${rowClass(slot, sel, cut, item, dropOver)}`}
+                  className={`wtf-cell${item.kind === 'dir' ? ' dir' : ''}${rowClass(slot, sel, cut, item, dropOver, stacks?.get(slot))}`}
                   data-drop={item.kind === 'dir' ? item.path : undefined}
                   onMouseDown={(e) => onPick(slot, e)}
                   onContextMenu={(e) => onMenu(slot, e)}
@@ -200,6 +222,8 @@ export default function Grid({
                     thumb={current(thumbs, slot, item)}
                     onForce={() => onForce(slot)}
                     pulled={pulled?.has(api.sourceOf(item))}
+                    stack={stacks?.get(slot)}
+                    onStack={onStack}
                   />
                   {renaming === slot
                     ? <RenameField item={item} className="wtf-cell-rename" onCommit={(n) => onRename(slot, n)} onCancel={onRenameCancel} />

@@ -765,7 +765,7 @@ fn list_dir(
         }
     }
 
-    send(g.flush());
+    send(g.finish());
     // With unreadable entries the names aren't all known, and a poll would
     // fail on them anyway: such a share is only refreshed by hand.
     if errors == 0 {

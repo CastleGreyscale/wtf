@@ -228,6 +228,11 @@ export const fileStats = (paths) => call('file_stats', { paths });
 export const aiStart = () => call('ai_start');
 /** Take its models off the GPU: resolves to its status then. */
 export const aiUnload = () => call('ai_unload');
+/**
+ * Show `items`' numbered files as a sequence (`together`) or as files, from
+ * now on: resolves to the names they then go by.
+ */
+export const groupSet = (items, together) => call('group_set', { targets: items.map(targetOf), together });
 /** Queue Index for search on `items` (folders: what's in them). */
 export const aiIndex = (items) => call('ai_index', { targets: items.map(targetOf) });
 /** Queue Transcribe on `items` (folders: their videos and sound files). */
@@ -241,13 +246,18 @@ export const aiSpeaker = (item, label, name) => call('ai_speaker', { target: tar
  * Search the index, by words (`q`, looking in pictures and what's said:
  * `look` 'all' | 'seen' | 'said') or like an item (`like`), within a folder
  * (`within`) or everywhere: resolves to { req, name, within, storage, hits:
- * [{ slot, score, t, line }], missing, more, searched }, its items streaming to `onEvent` as
- * a folder's do. `line` ({ start, end, text, speaker }): found in speech.
- * Weak matches are left out (`more`: some were) unless `closest`;
- * `searched` is how many items there were to find it in.
+ * [{ slot, score, t, line, stack }], missing, total, more, excluded, looked,
+ * heard }, its items streaming to `onEvent` as a folder's do. `line`
+ * ({ start, end, text, speaker }): found in speech. Near-copies share a
+ * `stack`, one after another. `total` matched, though only so many are
+ * answered. Weak matches are left out (`more`: some were) unless `closest`,
+ * and config.toml's `[ai] exclude` (`excluded`: how many) unless `excluded`;
+ * there were `looked` items to find it in by picture, `heard` by transcript.
+ *
+ * `unindexed`: not a search, but what in `within` isn't indexed, `of` how many.
  */
-export async function aiSearch({ q = null, like = null, within = null, look = 'all', closest = false }, onEvent) {
-  const search = { q, like: like ? targetOf(like) : null, within, look, closest };
+export async function aiSearch({ q = null, like = null, within = null, look = 'all', closest = false, excluded = false, unindexed = false }, onEvent) {
+  const search = { q, like: like ? targetOf(like) : null, within, look, closest, excluded, unindexed };
   if (mock) return (await mock).aiSearch(search, onEvent);
   const channel = new Channel();
   channel.onmessage = onEvent;

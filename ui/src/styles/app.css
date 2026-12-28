@@ -292,6 +292,7 @@ select option, select optgroup { background: var(--input-bg); color: var(--color
   cursor: default;
 }
 .wtf-cell:hover { background: rgba(255, 255, 255, 0.04); }
+.wtf-cell.alike, .wtf-list-row.alike { background: rgba(255, 255, 255, 0.035); }
 .wtf-cell.selected { background: var(--color-accent-dim); }
 .wtf-thumb {
   position: relative;
@@ -353,6 +354,21 @@ select option, select optgroup { background: var(--input-bg); color: var(--color
   background: rgba(0, 0, 0, 0.55);
   color: var(--color-gray-300);
 }
+/* Near-copies behind a result: a click shows or folds them. */
+.wtf-stack {
+  padding: 0 var(--spacing-xs-sm);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.wtf-stack:hover { border-color: var(--color-accent); }
+.wtf-thumb .wtf-stack { position: absolute; left: var(--spacing-xs-sm); bottom: var(--spacing-xs-sm); }
+.wtf-list-name .wtf-stack { flex: none; }
 .wtf-cell-name {
   margin-top: var(--spacing-xs-sm);
   overflow: hidden;

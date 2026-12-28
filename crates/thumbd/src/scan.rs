@@ -141,7 +141,7 @@ fn walk_one(dir: &Path) -> (Vec<PathBuf>, Vec<Job>) {
     }
     let mut subdirs = Vec::new();
     let mut jobs = Vec::new();
-    for item in g.flush().added {
+    for item in g.finish().added {
         match item.kind {
             ItemKind::Dir => subdirs.push(item.path),
             ItemKind::File => {

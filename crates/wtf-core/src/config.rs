@@ -43,6 +43,7 @@
 //! start = true                 # start it here when an AI feature is first used
 //! command = []                 # how; [] = WTF's ai/.venv python -m wtf_ai serve
 //! index_dir = ""               # "" = WTF's data folder
+//! exclude = ["cache/", "preview.png", "*.thumb.jpg"]  # left out of indexing and searches
 //!
 //! [[open_with]]                # an app for the right-click menu (see `launch`)
 //! name = "Nuke"
@@ -126,6 +127,8 @@ pub struct AiConfig {
     pub command: Vec<String>,
     /// Where it keeps the index; "" = its default, WTF's data folder.
     pub index_dir: String,
+    /// Left out of indexing, transcribing folders and searches (`ai::exclude`).
+    pub exclude: Vec<String>,
 }
 
 impl Default for AiConfig {
@@ -135,6 +138,9 @@ impl Default for AiConfig {
             start: true,
             command: Vec::new(),
             index_dir: String::new(),
+            // FUK's generations go in `cache/`: every try, with its inputs,
+            // passes and previews. They were two thirds of a real index.
+            exclude: ["cache/", "preview.png", "*.thumb.jpg"].map(String::from).to_vec(),
         }
     }
 }
