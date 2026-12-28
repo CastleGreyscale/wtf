@@ -214,6 +214,40 @@ export function useListing({ onError, onRemap }) {
   const relistRef = useRef(refresh);
   relistRef.current = refresh;
 
+  /** What's on screen, for `restore` to bring back when its tab does. */
+  const snapshot = useCallback(() => (cwd ? {
+    items: items.current,
+    thumbs: thumbs.current,
+    previews: previews.current,
+    metas: metas.current,
+    forced: forced.current,
+    cwd,
+    status,
+  } : null), [cwd, status]);
+
+  /**
+   * Leave the open folder for another tab's: show its `snap` as it was, and
+   * list it again behind that, since only the open folder is watched and its
+   * request is long superseded. Null: a tab not listed yet, left empty.
+   */
+  const restore = useCallback((snap) => {
+    token.current += 1; // whatever is still listing isn't for this tab
+    clearTimeout(timer.current);
+    timer.current = null;
+    busy.current = false;
+    owed.current = false;
+    items.current = snap?.items ?? [];
+    thumbs.current = snap?.thumbs ?? new Map();
+    previews.current = snap?.previews ?? new Map();
+    metas.current = snap?.metas ?? new Map();
+    forced.current = snap?.forced ?? new Set();
+    dir.current = snap?.cwd.source ?? null;
+    setCwd(snap?.cwd ?? null);
+    setStatus(snap?.status ?? { state: 'idle' });
+    bump();
+    if (snap) relistRef.current();
+  }, []);
+
   /** Hold off automatic refreshes (true), or let the owed one run (false). */
   const hold = useCallback((on) => {
     held.current = on;
@@ -228,7 +262,9 @@ export function useListing({ onError, onRemap }) {
     tick();
   }, []);
 
-  return { items, version, status, cwd, open, refresh, hold, thumbs, previews, metas, forced, thumbTick, force };
+  return {
+    items, version, status, cwd, open, refresh, snapshot, restore, hold, thumbs, previews, metas, forced, thumbTick, force,
+  };
 }
 
 /**
