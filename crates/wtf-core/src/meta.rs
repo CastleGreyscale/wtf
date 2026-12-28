@@ -419,8 +419,11 @@ pub fn parse_dpx(b: &[u8]) -> Result<DpxInfo, String> {
         if big_endian { u16::from_be_bytes(a) } else { u16::from_le_bytes(a) }
     };
     // Unset fields are all ones (and NaN for floats).
-    let set_u32 = |at: usize| Some(u32_at(at)).filter(|&v| v != u32::MAX);
-    let set_f32 = |at: usize| Some(f32::from_bits(u32_at(at))).filter(|v| v.is_finite() && *v > 0.0);
+    // Where the picture starts. ffmpeg's start at 1664, with no film or TV
+    // header: what's at their fields is pixels.
+    let data = Some(u32_at(4) as usize).filter(|d| (1..2048).contains(d)).unwrap_or(2048);
+    let set_u32 = |at: usize| Some(u32_at(at)).filter(|&v| at + 4 <= data && v != u32::MAX);
+    let set_f32 = |at: usize| set_u32(at).map(f32::from_bits).filter(|v| v.is_finite() && *v > 0.0);
     let text = |at: usize, len: usize| {
         let raw = &b[at..at + len];
         let end = raw.iter().position(|&c| c == 0).unwrap_or(len);

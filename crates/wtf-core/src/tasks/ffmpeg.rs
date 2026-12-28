@@ -14,6 +14,14 @@
 //! each gap (piped, so the held frames are copied here); frames out of
 //! one keep their numbers, gaps and all. A movie from a sequence starts at
 //! the timecode of its first frame; one from a video keeps the video's.
+//!
+//! Resolve links a proxy by name and timecode as it imports the source
+//! (tried in 21.2.2, on Linux). A sequence's name is the one Resolve shows,
+//! range and padding included: `Proxy/plate.[1001-1024].mov`; `plate.mov`
+//! and `plate..mov` (what its own Generate Proxy writes) aren't found. Its
+//! timecode is the frames' own, else zero; a proxy starting at the frame
+//! number's is refused even when linked by hand. H.264 is found in a .mov,
+//! not an .mp4, though a video's is in either.
 
 use std::path::{Path, PathBuf};
 
@@ -361,8 +369,8 @@ pub struct Preset {
     pub codecs: &'static [&'static str],
     /// The size the dialog starts on (`Size::from_name`).
     pub size: &'static str,
-    /// Outputs keep the source's name (`Proxy/plate.mov`, as Resolve looks
-    /// for them): one that's newer than its source is skipped, an older
+    /// Outputs take the name and timecode Resolve matches the source by
+    /// (`Proxy/ref.mov`; `Proxy/plate.[1001-1024].mov` for a sequence): one that's newer than its source is skipped, an older
     /// one replaced.
     pub keep_name: bool,
 }
@@ -382,7 +390,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "proxy",
         label: "Proxies",
-        note: "Small stand-ins to cut with, in Proxy/ under the same name: Resolve finds them",
+        note: "Small stand-ins to cut with, in Proxy/ under the name Resolve looks for",
         shown: true,
         folder: "Proxy",
         stills: false,
@@ -562,7 +570,12 @@ pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config)
         return Err(format!("{} has no codec {codec_id:?}", preset.label));
     }
     let codec = codec(codec_id).ok_or_else(|| format!("No codec {codec_id:?}"))?;
-    let src = Source::of(target, thumbs, preset.stills)?;
+    let mut src = Source::of(target, thumbs, preset.stills)?;
+    if preset.keep_name && src.runs.is_some() {
+        let own = header_timecode(&thumbs.meta(&src.first));
+        src.timecode = Some(own.unwrap_or_else(|| timecode(0, src.fps)));
+    }
+    let src = src;
     let name = target.display_name();
     if src.w == 0 || src.h == 0 {
         return Err(format!("{name}: can't tell its size"));
@@ -579,7 +592,14 @@ pub fn plan(target: &Target, spec: &Spec, thumbs: &Thumbnailer, config: &Config)
             Output::Frames { prefix: src.prefix.clone(), pad, ext: codec.ext.into(), renumber: Vec::new() };
         (dir.join(format!("{}_{}", src.base, codec.tag)), kind)
     } else if preset.keep_name {
-        (dir.join(format!("{}.{}", src.base, codec.ext)), Output::File)
+        let file = match (src.numbers.first(), src.numbers.last()) {
+            (Some(a), Some(b)) => {
+                let ext = if codec.ext == "mp4" { "mov" } else { codec.ext };
+                format!("{}[{a:0w$}-{b:0w$}].{ext}", src.prefix, w = src.pad)
+            }
+            _ => format!("{}.{}", src.base, codec.ext),
+        };
+        (dir.join(file), Output::File)
     } else {
         (dir.join(format!("{}_{}.{}", src.base, codec.tag, codec.ext)), Output::File)
     };
@@ -794,12 +814,8 @@ fn vars(
         _ => (config.tasks.start_frame, config.tasks.start_frame + src.frames.max(1) - 1),
     };
     let rate = (src.fps.round() as u64).max(1);
-    // A sequence's timecode counts from frame 0; a video's is its own.
-    let tc_start = match (&src.runs, &src.timecode) {
-        (Some(_), _) => first,
-        (None, Some(tc)) => timecode_frames(tc, rate).unwrap_or(0),
-        (None, None) => 0,
-    };
+    // The timecode the movie starts at.
+    let tc_start = src.timecode.as_deref().and_then(|tc| timecode_frames(tc, rate)).unwrap_or(0);
     let fps = if (src.fps - src.fps.round()).abs() < 0.001 {
         format!("{}", src.fps.round())
     } else {
@@ -1183,6 +1199,16 @@ pub fn runs_of(numbers: &[u64]) -> Vec<(u64, u64)> {
     runs
 }
 
+/// The timecode in a frame's header (EXR, DPX).
+fn header_timecode(meta: &Meta) -> Option<String> {
+    match &meta.format {
+        Format::Exr(e) => e.parts.iter().find_map(|p| p.timecode.clone()),
+        Format::Dpx(d) => d.timecode.clone(),
+        _ => None,
+    }
+    .filter(|t| timecode_frames(t, 24).is_some())
+}
+
 /// Frame `frame` as timecode, counting at `fps` rounded (non-drop: 23.976
 /// counts as 24, as editors do).
 pub fn timecode(frame: u64, fps: f64) -> String {
@@ -1218,7 +1244,8 @@ fn sequence_fps(meta: &Meta) -> f64 {
         Format::Dpx(d) => d.fps.map(f64::from),
         _ => None,
     };
-    fps.filter(|f| f.is_finite() && *f > 0.0).unwrap_or(24.0)
+    // Below 1 it's not a rate (metadata cached when a DPX's pixels were read as one).
+    fps.filter(|f| f.is_finite() && *f >= 1.0).unwrap_or(24.0)
 }
 
 /// A frame rate as ffmpeg should take it: the NTSC rates exactly (23.976
@@ -1730,8 +1757,9 @@ mod tests {
         let seq =
             Target::Sequence { dir: seq_dir.clone(), prefix: "bg.".into(), padding: 4, ext: "png".into() };
         let job = plan(&seq, &proxy, &t, &Config::default()).unwrap();
-        assert_eq!(job.output, seq_dir.join("Proxy/bg.mov"));
+        assert_eq!(job.output, seq_dir.join("Proxy/bg.[1001-1003].mov"), "as Resolve names it");
         let out = run(job, &t);
+        assert_eq!(probe(&t, &out, "stream_tags=timecode"), "00:00:00:00", "not frame 1001's");
         let job = plan(&seq, &proxy, &t, &Config::default()).unwrap();
         assert!(up_to_date(&seq, &job));
         let later = std::time::SystemTime::now() + Duration::from_secs(60);
@@ -1742,6 +1770,83 @@ mod tests {
             .set_modified(later)
             .unwrap();
         assert!(!up_to_date(&seq, &job), "{} is older than a frame", out.display());
+        drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// ffmpeg's DPX have no film or TV header: their pixels aren't a rate or a timecode.
+    #[test]
+    fn a_dpx_without_a_tv_header_makes_a_proxy_from_zero() {
+        let dir = temp("proxydpx");
+        let t = thumbnailer(&dir);
+        if t.tools.ffmpeg.is_none() {
+            return;
+        }
+        make(
+            &t,
+            &["-f", "lavfi", "-i", "testsrc2=size=64x36:rate=24", "-frames:v", "2", "-start_number", "1001"],
+            &dir.join("bg.%04d.dpx"),
+        );
+        let Format::Dpx(d) = t.meta(&dir.join("bg.1001.dpx")).format else { panic!("not a DPX") };
+        assert_eq!((d.timecode, d.fps), (None, None));
+        let seq = Target::Sequence { dir: dir.clone(), prefix: "bg.".into(), padding: 4, ext: "dpx".into() };
+        let spec = Spec {
+            preset: "proxy".into(),
+            codec: None,
+            shown: true,
+            size: Size::from_name("half", None).unwrap(),
+            place: Place::Beside("Proxy".into()),
+            burn: None,
+        };
+        let out = run(plan(&seq, &spec, &t, &Config::default()).unwrap(), &t);
+        assert_eq!(out, dir.join("Proxy/bg.[1001-1002].mov"));
+        assert_eq!(probe(&t, &out, "stream_tags=timecode"), "00:00:00:00");
+        // H.264 for a sequence: a .mov too.
+        let h264 = Spec { codec: Some("h264".into()), ..spec };
+        let out = run(plan(&seq, &h264, &t, &Config::default()).unwrap(), &t);
+        assert_eq!(out, dir.join("Proxy/bg.[1001-1002].mov"));
+        assert_eq!(probe(&t, &out, "stream=codec_name"), "h264");
+        drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Frames that carry a timecode: the proxy starts there, as Resolve reads it.
+    #[test]
+    fn a_sequences_proxy_takes_the_frames_own_timecode() {
+        let dir = temp("proxytc");
+        let t = thumbnailer(&dir);
+        if t.tools.ffmpeg.is_none() {
+            return;
+        }
+        make(
+            &t,
+            &["-f", "lavfi", "-i", "testsrc2=size=64x36:rate=24", "-frames:v", "2", "-start_number", "1001"],
+            &dir.join("sh_%04d.dpx"),
+        );
+        for n in [1001, 1002] {
+            let f = dir.join(format!("sh_{n}.dpx"));
+            let mut b = std::fs::read(&f).unwrap();
+            // ffmpeg writes no TV header (its pixels start at 1664): make room for one.
+            assert_eq!(b[4..8], 1664u32.to_le_bytes());
+            b.splice(1664..1664, [0; 2048 - 1664]);
+            b[4..8].copy_from_slice(&2048u32.to_le_bytes());
+            let size = (b.len() as u32).to_le_bytes();
+            b[16..20].copy_from_slice(&size);
+            b[1920..1924].copy_from_slice(&[(n - 1001) as u8, 0x30, 0x20, 0x10]);
+            std::fs::write(&f, b).unwrap();
+        }
+        let seq = Target::Sequence { dir: dir.clone(), prefix: "sh_".into(), padding: 4, ext: "dpx".into() };
+        let spec = Spec {
+            preset: "proxy".into(),
+            codec: None,
+            shown: true,
+            size: Size::from_name("half", None).unwrap(),
+            place: Place::Beside("Proxy".into()),
+            burn: None,
+        };
+        let out = run(plan(&seq, &spec, &t, &Config::default()).unwrap(), &t);
+        assert_eq!(out, dir.join("Proxy/sh_[1001-1002].mov"));
+        assert_eq!(probe(&t, &out, "stream_tags=timecode"), "10:20:30:00");
         drop(t);
         std::fs::remove_dir_all(&dir).unwrap();
     }

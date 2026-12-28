@@ -85,8 +85,11 @@ Footage → Files to leave room for wider scope).
     first). Removed on failure or cancel (kills the children). `unique`
     adds ` (2)` against disk and queued outputs; `writable` refuses share
     paths. NTSC rates go to ffmpeg as `24000/1001` (`rate_text`).
-    A preset with `keep_name` (Proxies) names outputs `{base}.{ext}` and
-    sets `Job.replace`: no ` (2)`, the finished file renames over an
+    A preset with `keep_name` (Proxies) names outputs `{base}.{ext}`,
+    a sequence's `{prefix}[{first}-{last}].{ext}` (Resolve's own name for
+    it, always .mov) starting at the frames' own timecode, else 0: what
+    Resolve links by, see the notes at the top of `ffmpeg.rs`,
+    and sets `Job.replace`: no ` (2)`, the finished file renames over an
     older one, and the commands skip a target whose output is
     `up_to_date` (newer than the file, or every frame). `targets_for`
     swaps folders in a selection for what's in them that the task takes,
