@@ -128,8 +128,15 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     then its codec and a size:
     - **Review**: H.264 (mp4, plays anywhere), H.265 10-bit or AV1 10-bit.
     - **Proxies**: half-size ProRes Proxy (or H.264, DNxHR LB) in `Proxy/`
-      beside each source, under the source's own name
-      (`Proxy/sh010_plate.mov`), which is where Resolve looks for them. A
+      beside each source, under the name and timecode Resolve matches by:
+      `Proxy/clip.mov` for `clip.mp4`, and `Proxy/plate.[1001-1124].mov` for
+      frames 1001 to 1124 of `plate.####.exr`, starting at the frames' own
+      timecode, or zero without one. Resolve links them as it imports the
+      source, so make them first; for clips already in a project, right-click
+      them there → **Link Proxy Media**. (Keep Resolve's **Use timecode** on
+      *Embedded in the source clip*, its default. A sequence with missing
+      frames comes into Resolve as several clips, which one proxy can't
+      match.) A
       proxy that's newer than its source is left alone, so running it
       again on a folder only makes what's new or changed; an older one is
       made again in its place.

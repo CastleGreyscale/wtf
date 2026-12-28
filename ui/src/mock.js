@@ -936,7 +936,7 @@ async function aiUnload() {
 }
 const TASK_PRESETS = [
   PRESET('review', 'Review', 'A movie to watch and send: small, plays anywhere', true, '_transcodes', false, ['h264', 'h265', 'av1']),
-  PRESET('proxy', 'Proxies', 'Small stand-ins to cut with, in Proxy/ under the same name: Resolve finds them',
+  PRESET('proxy', 'Proxies', 'Small stand-ins to cut with, in Proxy/ under the name Resolve looks for',
     true, 'Proxy', false, ['prores_proxy', 'h264', 'dnxhr_lb'], 'half', true),
   PRESET('editorial', 'Editorial', 'For the edit: 10-bit, light to decode, sound as PCM', true, '_transcodes', false,
     ['prores_hq', 'prores_422', 'prores_lt', 'prores_proxy', 'dnxhr_hq', 'dnxhr_sq', 'dnxhr_lb']),
@@ -1179,7 +1179,11 @@ function taskPlan(t, spec) {
   // Frames from a movie or a sequence: a folder of them, numbered as the
   // sequence was (gaps kept), or from 1001 for a movie.
   if (preset.keepName) {
-    return { preset, codec, item, output: `${out}/${base}.${codec.ext}`, frames, replace: true };
+    // A sequence's is named as Resolve shows it.
+    const s = item.seq;
+    const n = (f) => String(f).padStart(s.padding, '0');
+    const file = s ? `${s.prefix}[${n(s.first)}-${n(s.last)}].mov` : `${base}.${codec.ext}`;
+    return { preset, codec, item, output: `${out}/${file}`, frames, replace: true };
   }
   if (codec.kind === 'frames' && !still) {
     const prefix = item.seq ? item.seq.prefix : `${base}.`;
