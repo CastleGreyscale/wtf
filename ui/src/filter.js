@@ -106,6 +106,7 @@ const CHUNK = 500;
  * Dates and sizes of the listed items, read while `needed` and again when
  * the listing is (`req`); the last ones known stand meanwhile. A sequence's
  * size is its last frame's times its frames. `ready`: the listing is in.
+ * `known` is the ref to what's been read, for a tab to keep and put back.
  */
 export function useStats({ items, req, ready, needed, place }) {
   const known = useRef({ place: null, map: new Map() });
@@ -137,5 +138,5 @@ export function useStats({ items, req, ready, needed, place }) {
       setReading(false);
     };
   }, [items, req, ready, needed, place]);
-  return { statOf: (item) => known.current.map.get(item.path), tick, reading };
+  return { statOf: (item) => known.current.map.get(item.path), tick, reading, known };
 }

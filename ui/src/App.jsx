@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as api from './api.js';
 import { copyText } from './format.js';
 import { current, useListing, useView } from './useListing.js';
@@ -7,6 +7,7 @@ import {
 } from './selection.js';
 import Header from './components/Header.jsx';
 import Sidebar from './components/Sidebar.jsx';
+import Tabs from './components/Tabs.jsx';
 import Grid from './components/Grid.jsx';
 import ListView from './components/ListView.jsx';
 import Detail from './components/Detail.jsx';
@@ -30,6 +31,19 @@ const READ_ONLY = 'A server share: WTF only reads here';
 const RESULTS_RO = "Search results: right-click → Show in folder to change it there";
 /** Two places in the history are the same: folders by path, searches by what they ask. */
 const same = (a, b) => (typeof a === 'string' || typeof b === 'string' ? a === b : JSON.stringify(a) === JSON.stringify(b));
+const NO_HISTORY = Object.freeze({ back: [], forward: [] });
+/** The history once `from` has been left for `to`, by `how` ('replace' leaves no trace). */
+const stepped = (h, how, from, to) => {
+  if (!from || same(to, from)) return h;
+  if (how === 'push') return { back: [...h.back, from], forward: [] };
+  if (how === 'back') return { back: h.back.slice(0, -1), forward: [...h.forward, from] };
+  if (how === 'forward') return { back: [...h.back, from], forward: h.forward.slice(0, -1) };
+  return h;
+};
+/** A tab's name and folder before it's listed. */
+const tabOf = (source) => (typeof source === 'string'
+  ? { source, dir: source, name: source.split(/[\\/]/).filter(Boolean).pop() ?? source }
+  : { source, dir: null, name: source?.search?.q ?? 'Search' });
 const SORT_KEY = 'wtf.sort';
 const savedSort = () => {
   try {
@@ -130,7 +144,7 @@ export default function App() {
   }, []);
 
   const {
-    items, version, status, cwd, open, refresh: relist, hold, thumbs, previews, metas, forced, force,
+    items, version, status, cwd, open, refresh: relist, snapshot, restore, hold, thumbs, previews, metas, forced, force,
   } = useListing({ onError: toast, onRemap });
   itemsRef.current = items;
   const [places, setPlaces] = useState([]);
@@ -138,7 +152,7 @@ export default function App() {
   const [view, setView] = useState('grid');
   const [scrollTo, setScrollTo] = useState(null); // a position in `slots`
   const [reveal, setReveal] = useState(null); // a slot to scroll to once it's in `slots`
-  const [history, setHistory] = useState({ back: [], forward: [] });
+  const [history, setHistory] = useState(NO_HISTORY);
   const [renaming, setRenaming] = useState(null); // a slot
   const [menu, setMenu] = useState(null); // { x, y, slot | null, undo }
   const [clip, setClip] = useState(null); // cut items: { dir, items, names }
@@ -164,6 +178,12 @@ export default function App() {
   const setSort = ranked ? setResultSort : setFolderSort;
   useEffect(() => localStorage.setItem(SORT_KEY, JSON.stringify(folderSort)), [folderSort]);
   const filterRef = useRef(null);
+  const [tabs, setTabs] = useState([{ id: 0, source: null, dir: null, name: '' }]);
+  const [tab, setTab] = useState(0); // the active one's id
+  const nextTab = useRef(1);
+  const kept = useRef(new Map()); // the other tabs, by id: see stash
+  const scrollBack = useRef(0);
+  const going = useRef(null); // { path, how, from } while `go` opens it
   const statting = needsStats(filter, sort);
   const place = cwd ? JSON.stringify(cwd.source) : null;
   const stats = useStats({ items, req: cwd?.req, ready: status.state === 'done', needed: statting, place });
@@ -260,6 +280,8 @@ export default function App() {
 
   const go = useCallback(async (path, how = 'push') => {
     const from = cwd?.source;
+    const mine = { path, how, from };
+    going.current = mine;
     setSel(EMPTY);
     setRenaming(null);
     setViewing(false);
@@ -271,21 +293,22 @@ export default function App() {
     }
     try {
       const opened = await open(path);
+      // Gone elsewhere meanwhile, or to another tab: this one's history and
+      // toasts aren't for what's on screen now.
+      if (going.current !== mine) return false;
+      going.current = null;
       if (opened.results) ai.check();
       if (opened.results?.missing) {
         toast(`${plural(opened.results.missing, 'item')} found are gone since they were indexed`, 5000);
       }
-      if (from && !same(opened.source, from)) {
-        setHistory((h) => {
-          if (how === 'push') return { back: [...h.back, from], forward: [] };
-          if (how === 'back') return { back: h.back.slice(0, -1), forward: [...h.forward, from] };
-          if (how === 'forward') return { back: [...h.back, from], forward: h.forward.slice(0, -1) };
-          return h;
-        });
-      }
+      setHistory((h) => stepped(h, how, from, opened.source));
       contentRef.current?.focus();
+      return true;
     } catch (e) {
+      if (going.current !== mine) return false;
+      going.current = null;
       toast(String(e));
+      return false;
     }
   }, [cwd, open, toast, ai.check]);
 
@@ -304,6 +327,91 @@ export default function App() {
   const forward = () => history.forward.length && go(history.forward.at(-1), 'forward');
   const up = () => cwd?.parent && go(cwd.parent);
   const refresh = () => cwd && relist();
+
+  // ── Tabs ────────────────────────────────────────────────────────────
+  // Only the active tab is listed, watched and thumbnailed. The others are
+  // what was on screen when they were left (`kept`, by id), shown again at
+  // once and refreshed behind. The clipboard, the undo stack, hidden files,
+  // grid or list, and the folder sort are the window's, not a tab's.
+  const shownTabs = tabs.map((t) => (t.id === tab && cwd
+    ? { ...t, source: cwd.source, dir: cwd.dir, name: cwd.name } : t));
+
+  /** Put the active tab away. */
+  const stash = () => {
+    const g = going.current; // left before it got there: it goes there next time
+    kept.current.set(tab, {
+      snap: g ? null : snapshot(),
+      history: g ? stepped(history, g.how, g.from, g.path) : history,
+      sel,
+      filter,
+      filtering,
+      resultSort,
+      stats: stats.known.current,
+      scroll: g ? 0 : contentRef.current?.querySelector('.wtf-content')?.scrollTop ?? 0,
+    });
+    const now = g ? tabOf(g.path) : shownTabs.find((t) => t.id === tab);
+    setTabs((ts) => ts.map((t) => (t.id === tab ? { ...now, id: tab } : t)));
+  };
+
+  /** Bring `t` on screen; what's there has been stashed, or is closing. */
+  const show = (t) => {
+    const k = kept.current.get(t.id);
+    kept.current.delete(t.id);
+    going.current = null;
+    pendingSelect.current = null;
+    setTab(t.id);
+    setRenaming(null);
+    setViewing(false);
+    setMenu(null);
+    setScrollTo(null);
+    setReveal(null);
+    setSel(k?.snap ? k.sel : EMPTY);
+    setHistory(k?.history ?? NO_HISTORY);
+    setFilter(k?.filter ?? NO_FILTER);
+    setFiltering(k?.filtering ?? false);
+    setResultSort(k?.resultSort ?? BY_MATCH);
+    if (k?.stats) stats.known.current = k.stats;
+    scrollBack.current = k?.scroll ?? 0;
+    restore(k?.snap ?? null);
+    if (!k?.snap) go(t.source, 'replace');
+    contentRef.current?.focus();
+  };
+  // Before the paint, once the tab's items give the view its height.
+  useLayoutEffect(() => {
+    const el = contentRef.current?.querySelector('.wtf-content');
+    if (el) el.scrollTop = scrollBack.current;
+  }, [tab]);
+
+  const pickTab = (id) => {
+    const t = tabs.find((x) => x.id === id);
+    if (!t || id === tab) return;
+    stash();
+    show(t);
+  };
+  const stepTab = (by) => pickTab(tabs[(tabs.findIndex((t) => t.id === tab) + by + tabs.length) % tabs.length].id);
+  /** `source` in a tab after this one (and after those already opened from it, `behind`). */
+  const openTab = (source, { behind = false } = {}) => {
+    const t = { ...tabOf(source), id: nextTab.current++, from: behind ? tab : null };
+    if (!behind) stash();
+    setTabs((ts) => {
+      let i = ts.findIndex((x) => x.id === tab) + 1;
+      while (behind && ts[i]?.from === tab) i += 1;
+      return [...ts.slice(0, i), t, ...ts.slice(i)];
+    });
+    if (!behind) show(t);
+  };
+  /** Another on the open folder; from search results, on the folder searched, or the first place. */
+  const newTab = () => {
+    const dir = cwd?.dir ?? cwd?.parent ?? places[0]?.path;
+    if (dir) openTab(dir);
+  };
+  const closeTab = (id) => {
+    if (tabs.length < 2) return;
+    const i = tabs.findIndex((t) => t.id === id);
+    setTabs((ts) => ts.filter((t) => t.id !== id));
+    kept.current.delete(id);
+    if (id === tab) show(tabs[i + 1] ?? tabs[i - 1]);
+  };
 
   const activate = useCallback((slot) => {
     const item = items.current[slot];
@@ -326,7 +434,7 @@ export default function App() {
   /** A result in its own folder, selected there. */
   const showInFolder = async (item) => {
     const dir = item.seq?.dir ?? item.path.replace(/[\\/][^\\/]*$/, '');
-    await go(dir);
+    if (!await go(dir)) return;
     pendingSelect.current = { names: new Set([item.name]), at: Date.now() };
     relist();
   };
@@ -556,11 +664,17 @@ export default function App() {
 
   // ── Selection and menus ─────────────────────────────────────────────
 
+  const openTabRef = useRef(null);
+  openTabRef.current = openTab;
   const onPick = useCallback((slot, e) => {
     if (e.button === 2) {
       // Right-click on something already selected keeps the selection.
       setSel((s) => (s.picked.has(slot) ? s : single(slot)));
       return;
+    }
+    if (e.button === 1 && items.current[slot]?.kind === 'dir') {
+      e.preventDefault(); // no autoscroll
+      openTabRef.current(items.current[slot].path, { behind: true });
     }
     if (e.button !== 0) return;
     if (e.shiftKey) {
@@ -574,7 +688,7 @@ export default function App() {
       if (!keep) setSel(single(slot));
       drag.current = { x: e.clientX, y: e.clientY, slot, narrow: keep, active: false };
     }
-  }, [slots, sel]);
+  }, [slots, sel, items]);
 
   // Dragging items onto a folder (in the view or the sidebar) moves them
   // there. Pointer events rather than HTML drag and drop: the webview's
@@ -673,6 +787,7 @@ export default function App() {
         '-',
         { label: 'Select all', keys: 'Ctrl+A', onClick: () => setSel((s) => all(slots, s)) },
         { label: 'Refresh', keys: 'F5', onClick: refresh },
+        { label: 'New tab', keys: 'Ctrl+N', onClick: newTab },
         { label: 'Filter…', keys: 'Ctrl+Shift+F', onClick: openFilter },
         {
           label: 'Sort by',
@@ -726,6 +841,9 @@ export default function App() {
     ];
     return [
       { label: 'Open', keys: 'Enter', disabled: !canOpen, onClick: () => activate(menu.slot) },
+      ...(!many && item?.kind === 'dir'
+        ? [{ label: 'Open in new tab', keys: 'Middle click', onClick: () => openTab(item.path) }]
+        : []),
       ...(!many && item?.thumb
         ? [{ label: 'View large', keys: 'Space', onClick: () => { setSel(single(menu.slot)); setViewing(true); } }]
         : []),
@@ -787,6 +905,12 @@ export default function App() {
         searchRef.current?.focus();
         searchRef.current?.select();
       } else if (ctrl && key === 'h') setShowHidden((s) => !s);
+      else if (ctrl && key === 'n') newTab();
+      else if (ctrl && key === 'w') closeTab(tab);
+      // By code: GTK names Shift+Tab's key otherwise.
+      else if (ctrl && e.code === 'Tab') stepTab(e.shiftKey ? -1 : 1);
+      else if (ctrl && key === 'PageDown') stepTab(1);
+      else if (ctrl && key === 'PageUp') stepTab(-1);
       else if (ctrl && key === '1') setView('grid');
       else if (ctrl && key === '2') setView('list');
       else if (key === 'F5' || (ctrl && key === 'r')) refresh();
@@ -940,8 +1064,9 @@ export default function App() {
         searchRef={searchRef}
       />
       <div className="wtf-body">
-        <Sidebar places={places} cwd={cwd} onNavigate={go} dropOver={dragView?.over} />
+        <Sidebar places={places} cwd={cwd} onNavigate={go} onNewTab={(path) => openTab(path, { behind: true })} dropOver={dragView?.over} />
         <div className="wtf-center">
+        <Tabs tabs={shownTabs} active={tab} onPick={pickTab} onClose={closeTab} onNew={newTab} dropOver={dragView?.over} />
         {filtering && (
           <FilterBar
             filter={filter}

@@ -528,6 +528,18 @@ output = "{name}_mono.wav"
 
 Changes to `[[open_with]]`, `[[task]]` and `[pull]` apply on the next right-click, without a restart.
 
+## Tabs
+
+Middle-click a folder or a place in the sidebar to open it in a tab behind this
+one, or right-click a folder → **Open in new tab**. Ctrl+N opens another on the
+same folder. The tabs show above the files once there are two.
+
+Each keeps its own history, selection, scroll position, filter and search. Cut
+in one and paste in another, or drag files onto a tab to move them to its folder.
+Only the tab you're on is listed and watched; going back to one shows it as you
+left it and refreshes it behind that (a search runs again). Tabs aren't kept when
+WTF closes.
+
 ## Filtering and sorting
 
 The filter button, or Ctrl+Shift+F, opens a bar above the files: part of a name,
@@ -551,6 +563,9 @@ its last frame: its date, and its size times the number of frames.
 | --- | --- |
 | Alt+Left / Alt+Right | Back / forward |
 | Alt+Up, Backspace | Parent folder |
+| Ctrl+N / Ctrl+W | New tab / close tab |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next / previous tab (also Ctrl+Page Down / Up) |
+| Middle-click | Open a folder in a tab behind this one; on a tab, close it |
 | Ctrl+L | Edit path |
 | Ctrl+Shift+F | Filter and sort |
 | Ctrl+H | Show hidden files |
