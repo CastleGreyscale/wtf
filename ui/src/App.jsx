@@ -95,6 +95,9 @@ const forFuk = (task, item) => item.kind === 'dir' || (item.kind === 'file' && (
   || (task === 'hdr' && item.media === 'image' && !NOT_SDR.includes((item.ext ?? '').toLowerCase()))));
 const FUK_TAKES = { hdr: 'SDR → HDR takes movies, 8-bit stills and folders', upres: 'Upres takes movies and folders' };
 const LAST_TASK = 'wtf.task.last';
+/** Named as a frame could be (seq.rs `parse_frame`): not a movie, a sound or a version. */
+const numbered = (item) => item.kind === 'file' && !['video', 'audio'].includes(item.media)
+  && /\d\.[a-z0-9]+$/i.test(item.name) && !/(^|[^a-z])v\d+\.[^.]+$/i.test(item.name);
 /** `dir` is `root` or somewhere under it. */
 const within = (dir, root) => !!dir && !!root && dir.startsWith(root)
   && (dir.length === root.length || /[\\/]/.test(dir[root.length]) || /[\\/]$/.test(root));
@@ -187,7 +190,19 @@ export default function App() {
   const statting = needsStats(filter, sort);
   const place = cwd ? JSON.stringify(cwd.source) : null;
   const stats = useStats({ items, req: cwd?.req, ready: status.state === 'done', needed: statting, place });
-  const { all: every, slots } = useView(items, version, { showHidden, ranked, filter, sort, stats });
+  // Near-copies among results show as one; which are open, or 'all'.
+  const [unstacked, setUnstacked] = useState(null);
+  useEffect(() => setUnstacked(null), [place]);
+  const { all: every, slots, stacks, passing } = useView(items, version, {
+    showHidden, ranked, filter, sort, stats, hits: cwd?.results?.hits, unstacked,
+  });
+  const onStack = useCallback((id) => {
+    setUnstacked((s) => {
+      const open = new Set(s instanceof Set ? s : []);
+      if (!open.delete(id)) open.add(id);
+      return open;
+    });
+  }, []);
   const has = useMemo(() => (filtering ? counts(every.map((i) => items.current[i])) : null), [filtering, every, items]);
   const closeFilter = () => {
     setFilter(NO_FILTER);
@@ -430,6 +445,8 @@ export default function App() {
   const search = (q, within, look = 'all') => go({ search: { q, within, look } });
   /** The search on show, with its weak matches too: a place of its own, so Back undoes it. */
   const showClosest = () => go({ search: { ...cwd.source.search, closest: true } });
+  const showExcluded = () => go({ search: { ...cwd.source.search, excluded: true } });
+  const showUnindexed = (dir) => go({ search: { within: dir, unindexed: true } });
   const findSimilar = (item) => go({ search: { like: item, within: null } });
   /** A result in its own folder, selected there. */
   const showInFolder = async (item) => {
@@ -452,6 +469,18 @@ export default function App() {
       await api.aiIndex(picked);
       const what = picked.length === 1 ? picked[0].name : plural(picked.length, 'item');
       toast(`Indexing ${what} for search: see the footer's tasks`, 3000);
+    } catch (e) {
+      toast(String(e), 7000);
+    }
+  };
+
+  /** Show `picked`'s numbered files as a sequence, or as files. */
+  const regroup = async (picked, together) => {
+    try {
+      const names = await api.groupSet(picked, together);
+      pendingSelect.current = { names: new Set(names), at: Date.now() };
+      relist();
+      toast(together ? `${names.join(', ')}: a sequence from now on` : `${plural(names.length, 'file')} from now on`, 3000);
     } catch (e) {
       toast(String(e), 7000);
     }
@@ -802,6 +831,7 @@ export default function App() {
           '-',
           // The open folder, all the way down (on a share too: it's only read).
           { label: 'Index this folder for search', onClick: () => indexItems([here]), ...aiOff },
+          { label: "Show what isn't indexed here", onClick: () => showUnindexed(cwd.dir), ...aiOff },
           { label: 'Transcribe this folder', onClick: () => transcribeItems([here]), ...aiOff },
         ] : []),
         ...(!readOnly && project?.root !== cwd.dir
@@ -810,6 +840,7 @@ export default function App() {
       ];
     }
     const item = items.current[menu.slot];
+    if (!item) return []; // gone since the menu opened
     const many = sel.picked.size > 1;
     const n = sel.picked.size;
     const launch = (app) => () => api.openWith(item, app.id).then(toast, (e) => toast(String(e), 7000));
@@ -854,6 +885,12 @@ export default function App() {
         : []),
       '-',
       { label: 'Rename…', keys: 'F2', disabled: many, onClick: () => startRename(menu.slot), ...ro },
+      // Only how WTF shows them, so on a share too.
+      ...(pickedItems().every((i) => i.seq)
+        ? [{ label: 'Separate into files', title: "They aren't frames: show each on its own", onClick: () => regroup(pickedItems(), false) }]
+        : pickedItems().every(numbered)
+          ? [{ label: 'Group as sequence', title: 'With all that are numbered like it', onClick: () => regroup(pickedItems(), true) }]
+          : []),
       { label: many ? `Cut ${n} items` : 'Cut', keys: 'Ctrl+X', onClick: cut, ...ro },
       ...(item?.kind === 'dir' && !many
         ? [{ label: 'Paste into folder', disabled: !clip, onClick: () => paste(item.path), ...ro }]
@@ -978,6 +1015,8 @@ export default function App() {
     dropOver: dragView?.over,
     pulled: inProject.size ? inProject : null,
     hits: cwd?.results?.hits ?? null,
+    stacks,
+    onStack,
     re: searched,
     onRename: commitRename,
     onRenameCancel: () => {
@@ -1075,7 +1114,7 @@ export default function App() {
             onSort={setSort}
             ranked={ranked}
             has={has}
-            shown={slots.length}
+            shown={passing}
             total={every.length}
             reading={stats.reading}
             onClose={closeFilter}
@@ -1106,7 +1145,16 @@ export default function App() {
             )
             : <ListView {...shared} sort={sort} onSort={(by) => setSort(sortBy(sort, by))} statOf={statting ? stats.statOf : null} />}
           {ranked && status?.state === 'done' && (
-            <SearchNote cwd={cwd} count={every.length} onClosest={showClosest} />
+            <SearchNote
+              cwd={cwd}
+              count={every.length}
+              stacked={[...stacks.values()].reduce((sum, s) => sum + (s.more ?? 0), 0)}
+              unstacked={unstacked === 'all'}
+              onUnstack={() => setUnstacked((s) => (s === 'all' ? null : 'all'))}
+              onClosest={showClosest}
+              onExcluded={showExcluded}
+              onIndex={() => indexItems(every.map((i) => items.current[i]))}
+            />
           )}
           {isOn(filter) && !slots.length && every.length > 0 && !stats.reading && (
             <div className="wtf-search-none">

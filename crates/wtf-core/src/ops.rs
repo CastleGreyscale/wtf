@@ -49,6 +49,22 @@ impl Target {
         }
     }
 
+    /// The sequence this file would be a frame of, going by its name; a
+    /// sequence is itself.
+    pub fn numbered_like(&self) -> Result<Target, String> {
+        let Target::Path(p) = self else { return Ok(self.clone()) };
+        let name = self.display_name();
+        let (Some(f), Some(dir)) = (parse_frame(&name), p.parent()) else {
+            return Err(format!("{name} isn't numbered like a frame"));
+        };
+        Ok(Target::Sequence {
+            dir: dir.to_path_buf(),
+            prefix: f.prefix.to_owned(),
+            padding: f.padding(),
+            ext: f.ext.to_owned(),
+        })
+    }
+
     /// Where a colour space set for this is kept
     /// (`Thumbnailer::set_colour`): the file, or the sequence's
     /// `dir/prefix####.ext`, which every frame finds.

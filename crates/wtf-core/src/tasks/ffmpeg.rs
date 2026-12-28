@@ -23,8 +23,11 @@
 //! number's is refused even when linked by hand. H.264 is found in a .mov,
 //! not an .mp4, though a video's is in either.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+use crate::ai::exclude::Excludes;
+use crate::ai::names::Names;
 use crate::color::{Space, View};
 use crate::config::Config;
 use crate::item::{MediaClass, media_class};
@@ -887,33 +890,80 @@ pub fn targets_for(targets: Vec<Target>, id: &str, config: &Config) -> Result<Ve
     }
 }
 
-/// The pictures, videos and image sequences in `targets` (folders walked as
-/// `targets_for` does), at most `most` of them: what indexing for search
-/// looks at.
-pub fn media_in(targets: Vec<Target>, most: usize, config: &Config) -> Result<Vec<Target>, String> {
-    let made = |name: &str| made_here(name, config);
-    let keep = |t: &Target| match t {
-        Target::Sequence { .. } => true,
-        Target::Path(p) => matches!(
-            media_class(&p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()),
-            MediaClass::Video | MediaClass::Image
-        ),
-    };
-    expand_with(targets, &made, &keep, most)
+/// What indexing or transcribing found in the folders it was given.
+#[derive(Debug, Default)]
+pub struct Media {
+    pub items: Vec<Target>,
+    /// There, but left out by `[ai] exclude`.
+    pub excluded: Vec<Target>,
+    /// Every folder read that has something in it: an empty one may be a
+    /// share that's down.
+    pub folders: Vec<PathBuf>,
+    /// Folders that couldn't be, and why.
+    pub unread: Vec<(PathBuf, String)>,
 }
 
-/// The videos and sound files in `targets` (folders walked as
-/// `targets_for` does), at most `most`: what transcribing looks at.
-pub fn sound_in(targets: Vec<Target>, most: usize, config: &Config) -> Result<Vec<Target>, String> {
-    let made = |name: &str| made_here(name, config);
-    let keep = |t: &Target| match t {
+/// The pictures, videos and image sequences in `targets`, at most `most` of
+/// them: what indexing for search looks at. Folders are walked as
+/// `targets_for` does, but for what `[ai] exclude` leaves out; a link to a
+/// file counts as one, and a folder that can't be read doesn't stop it.
+pub fn media_in(targets: &[Target], most: usize, config: &Config) -> Result<Media, String> {
+    look_in(targets, most, config, &|t| match t {
+        Target::Sequence { ext, .. } => matches!(class_of(ext), MediaClass::Video | MediaClass::Image),
+        Target::Path(p) => matches!(class_at(p), MediaClass::Video | MediaClass::Image),
+    })
+}
+
+/// The videos and sound files in `targets`, as `media_in` looks for them:
+/// what transcribing looks at.
+pub fn sound_in(targets: &[Target], most: usize, config: &Config) -> Result<Media, String> {
+    look_in(targets, most, config, &|t| match t {
         Target::Sequence { .. } => false,
-        Target::Path(p) => matches!(
-            media_class(&p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()),
-            MediaClass::Video | MediaClass::Audio
-        ),
-    };
-    expand_with(targets, &made, &keep, most)
+        Target::Path(p) => matches!(class_at(p), MediaClass::Video | MediaClass::Audio),
+    })
+}
+
+fn class_of(ext: &str) -> MediaClass {
+    media_class(&ext.to_lowercase())
+}
+
+fn class_at(p: &Path) -> MediaClass {
+    p.extension().map_or(MediaClass::Other, |e| class_of(&e.to_string_lossy()))
+}
+
+fn look_in(
+    targets: &[Target],
+    most: usize,
+    config: &Config,
+    takes: &dyn Fn(&Target) -> bool,
+) -> Result<Media, String> {
+    let names = Names::here(&config.server);
+    let left_out = Excludes::new(&config.ai.exclude, &names);
+    let mut all = Media::default();
+    for t in targets {
+        // Each is its own root: what's picked is never excluded itself.
+        let root = names.canonical(&t.colour_key());
+        let excluded = RefCell::new(Vec::new());
+        let skip = |dir: &Path| {
+            let name = dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+            made_here(&name, config) || left_out.skips(&format!("{}/", names.canonical(dir)), &root)
+        };
+        let keep = |t: &Target| {
+            if !takes(t) {
+                return false;
+            }
+            let out = left_out.skips(&names.canonical(&t.colour_key()), &root);
+            if out {
+                excluded.borrow_mut().push(t.clone());
+            }
+            !out
+        };
+        let mut w = Walk { skip: &skip, keep: &keep, most, lenient: true, found: std::mem::take(&mut all) };
+        w.expand(t.clone())?;
+        all = w.found;
+        all.excluded.extend(excluded.into_inner());
+    }
+    Ok(all)
 }
 
 /// What `keep` keeps in `targets` (folders walked as `targets_for` does),
@@ -950,72 +1000,104 @@ fn expand_with(
     keep: &dyn Fn(&Target) -> bool,
     most: usize,
 ) -> Result<Vec<Target>, String> {
-    let mut out = Vec::new();
+    let skip = |dir: &Path| dir.file_name().is_some_and(|n| skip(&n.to_string_lossy()));
+    let mut w = Walk { skip: &skip, keep, most, lenient: false, found: Media::default() };
     for t in targets {
-        match &t {
-            Target::Path(p) if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) => {
-                walk(p, skip, keep, most, &mut out)?
-            }
-            _ => out.push(t),
-        }
-        if out.len() > most {
-            return Err(format!("More than {most} items: pick fewer folders, or ones further down"));
-        }
+        w.expand(t)?;
     }
-    Ok(out)
+    Ok(w.found.items)
 }
 
-fn walk(
-    dir: &Path,
-    skip: &dyn Fn(&str) -> bool,
-    keep: &dyn Fn(&Target) -> bool,
+/// Folders swapped for what's in them, all the way down.
+struct Walk<'a> {
+    skip: &'a dyn Fn(&Path) -> bool,
+    keep: &'a dyn Fn(&Target) -> bool,
     most: usize,
-    out: &mut Vec<Target>,
-) -> Result<(), String> {
-    use crate::group::{EntryFlags, Grouper};
-    use crate::item::ItemKind;
-    let rd = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut g = Grouper::new(dir);
-    for entry in rd {
-        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
-        let (name, lossy) = match entry.file_name().into_string() {
-            Ok(n) => (n, false),
-            Err(n) => (n.to_string_lossy().into_owned(), true),
-        };
-        // Not followed: a link to a folder above would never end.
-        let Ok(kind) = entry.file_type() else { continue };
-        let flags = EntryFlags { lossy, os_hidden: false };
-        if kind.is_dir() {
-            g.push_dir(name, entry.path(), flags);
-        } else if kind.is_file() {
-            g.push_file(name, entry.path(), flags);
+    /// A folder further down that can't be read is noted, not the end of
+    /// it; and links to files count.
+    lenient: bool,
+    found: Media,
+}
+
+impl Walk<'_> {
+    fn expand(&mut self, t: Target) -> Result<(), String> {
+        match &t {
+            Target::Path(p) if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) => self.walk(p, true),
+            _ => self.push(t),
         }
     }
-    let mut items = g.items();
-    items.sort_by(|a, b| a.name.cmp(&b.name));
-    for item in items {
-        if item.hidden {
-            continue;
+
+    fn push(&mut self, t: Target) -> Result<(), String> {
+        self.found.items.push(t);
+        match self.found.items.len() > self.most {
+            true => Err(format!("More than {} items: pick fewer folders, or ones further down", self.most)),
+            false => Ok(()),
         }
-        let t = match item.kind {
-            ItemKind::Dir if !skip(&item.name) => {
-                walk(&item.path, skip, keep, most, out)?;
+    }
+
+    fn walk(&mut self, dir: &Path, picked: bool) -> Result<(), String> {
+        use crate::item::ItemKind;
+        let mut items = match self.read(dir) {
+            Ok(items) => items,
+            Err(e) if self.lenient && !picked => {
+                self.found.unread.push((dir.to_path_buf(), e.to_string()));
+                return Ok(());
+            }
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        };
+        if !items.is_empty() {
+            self.found.folders.push(dir.to_path_buf());
+        }
+        items.sort_by(|a, b| a.name.cmp(&b.name));
+        for item in items {
+            if item.hidden {
                 continue;
             }
-            ItemKind::Dir => continue,
-            ItemKind::Sequence(s) => {
-                Target::Sequence { dir: s.dir, prefix: s.prefix, padding: s.padding, ext: s.ext }
+            let t = match item.kind {
+                ItemKind::Dir => {
+                    if !(self.skip)(&item.path) {
+                        self.walk(&item.path, false)?;
+                    }
+                    continue;
+                }
+                ItemKind::Sequence(s) => {
+                    Target::Sequence { dir: s.dir, prefix: s.prefix, padding: s.padding, ext: s.ext }
+                }
+                ItemKind::File => Target::Path(item.path),
+            };
+            if (self.keep)(&t) {
+                self.push(t)?;
             }
-            ItemKind::File => Target::Path(item.path),
-        };
-        if keep(&t) {
-            out.push(t);
         }
-        if out.len() > most {
-            return Err(format!("More than {most} items: pick fewer folders, or ones further down"));
-        }
+        Ok(())
     }
-    Ok(())
+
+    fn read(&self, dir: &Path) -> std::io::Result<Vec<crate::item::Item>> {
+        use crate::group::{EntryFlags, Grouper};
+        let mut g = Grouper::new(dir);
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let (name, lossy) = match entry.file_name().into_string() {
+                Ok(n) => (n, false),
+                Err(n) => (n.to_string_lossy().into_owned(), true),
+            };
+            let Ok(kind) = entry.file_type() else { continue };
+            let flags = EntryFlags { lossy, os_hidden: false };
+            // Links to folders aren't followed: one to a folder above would
+            // never end.
+            let linked = || {
+                self.lenient
+                    && kind.is_symlink()
+                    && std::fs::metadata(entry.path()).is_ok_and(|m| m.is_file())
+            };
+            if kind.is_dir() {
+                g.push_dir(name, entry.path(), flags);
+            } else if kind.is_file() || linked() {
+                g.push_file(name, entry.path(), flags);
+            }
+        }
+        Ok(g.items())
+    }
 }
 
 /// An item as ffmpeg reads it.
@@ -1909,6 +1991,61 @@ mod tests {
         assert_eq!(expand("recipe:Mono"), ["shot/mix.wav", "shot/plate.####.exr", "/a.mp4"]);
         assert_eq!(expand("recipe:GIF"), expand("proxy"));
         assert!(targets_for(picked.clone(), "recipe:Gone", &config).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn indexing_leaves_out_what_config_says() {
+        let dir = temp("media");
+        std::fs::create_dir_all(dir.join("p/share")).unwrap();
+        for f in [
+            "p/a.png",
+            "p/preview.png",
+            "p/clip.mov",
+            "p/talk.wav",
+            "p/cache/shot/generated.png",
+            "p/cache/shot/preview.png",
+            "p/Proxy/clip.mov",
+            "p/data.0001.json",
+            "p/data.0002.json",
+        ] {
+            let f = dir.join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b"x").unwrap();
+        }
+        let names = |ts: &[Target]| ts.iter().map(Target::display_name).collect::<Vec<_>>();
+        let look = |at: &str, config: &Config| media_in(&[Target::Path(dir.join(at))], 100, config).unwrap();
+        let config = Config::default();
+        let m = look("p", &config);
+        assert_eq!(names(&m.items), ["a.png", "clip.mov"]);
+        assert_eq!(names(&m.excluded), ["preview.png"]);
+        assert_eq!(m.folders, [dir.join("p")], "nor cache, nor what's empty");
+        // Picked itself, it is.
+        assert_eq!(names(&look("p/cache", &config).items), ["generated.png"]);
+        assert_eq!(names(&look("p/cache/shot/preview.png", &config).items), ["preview.png"]);
+        let all = Config::parse("[ai]\nexclude = []").unwrap();
+        assert_eq!(
+            names(&look("p", &all).items),
+            ["a.png", "generated.png", "preview.png", "clip.mov", "preview.png"]
+        );
+        let sound = sound_in(&[Target::Path(dir.join("p"))], 100, &config).unwrap();
+        assert_eq!(names(&sound.items), ["clip.mov", "talk.wav"]);
+        assert!(media_in(&[Target::Path(dir.join("p"))], 1, &config).is_err(), "too many");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            symlink(dir.join("p/a.png"), dir.join("p/linked.png")).unwrap();
+            symlink(dir.join("p"), dir.join("p/around")).unwrap();
+            std::fs::create_dir(dir.join("p/shut")).unwrap();
+            std::fs::set_permissions(dir.join("p/shut"), PermissionsExt::from_mode(0o000)).unwrap();
+            let m = look("p", &config);
+            assert_eq!(names(&m.items), ["a.png", "clip.mov", "linked.png"]);
+            // (Root reads it all the same.)
+            if std::fs::read_dir(dir.join("p/shut")).is_err() {
+                assert_eq!(m.unread.len(), 1);
+            }
+            std::fs::set_permissions(dir.join("p/shut"), PermissionsExt::from_mode(0o755)).unwrap();
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

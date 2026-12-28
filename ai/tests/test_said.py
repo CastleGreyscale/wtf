@@ -230,14 +230,14 @@ def test_a_phrase_isnt_looked_for_by_meaning_unless_asked(app, client):
     said(app.state.index, "/money.mov", "We ran out of budget.")
     assert search(client, "money", look="said")
     r = client.post("/search", json={"q": '"money"', "look": "said"}).json()
-    assert r == {"hits": [], "more": True, "searched": 1}
+    assert r["hits"] == [] and r["more"] and (r["looked"], r["heard"]) == (0, 1)
     assert search(client, '"money"', look="said", closest=True)[0]["path"] == "/money.mov"
 
 
 def test_only_what_can_be_found_counts_as_searched(app, client):
     put(client, "/red.mov", "red")
     r = client.post("/search", json={"q": "red", "look": "said"}).json()
-    assert r == {"hits": [], "more": False, "searched": 0}
+    assert r["hits"] == [] and not r["more"] and (r["looked"], r["heard"]) == (0, 0)
 
 
 def test_a_short_word_isnt_a_prefix(app, client):

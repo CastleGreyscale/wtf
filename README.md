@@ -15,6 +15,11 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
   sequence grouping with gap detection, places sidebar (shares Thunar's GTK
   bookmarks; drives on Windows), and copyable `####` / `%04d` / `$F4`
   patterns. On Windows, hidden and system files hide like dot files.
+  - Numbered files show as a sequence when there are enough of them: 2 with
+    a dot and four digits or more (`plate.1001.exr`), 20 with one or two
+    digits (`ref_1.png`), otherwise 8. When that's wrong, right-click →
+    **Separate into files** or **Group as sequence**. WTF remembers it, on
+    this machine, and changes nothing on disk.
 - **Milestone 2 (inspection):**
   - Thumbnails, made locally, on-screen items first: EXR (any compression,
     layered files included, shown through an OCIO view: see M6), DPX, PNG, JPEG,
@@ -312,12 +317,40 @@ speaker labels.
 Right-click pictures, videos, sequences or folders → **Tasks → Index for
 search**, or an empty spot in a folder → **Index this folder for search**. The job runs in the footer's task list, walks the folders (up to
 50,000 items) and looks at each item's frames. A still gets one frame. A video
-gets one frame every 4 seconds, up to 12. A sequence gets one every 96 frames,
-also up to 12. The frames are the ones the grid shows, from thumbd for a share
+gets one frame every 4 seconds, up to 12; past 2 minutes, one every 10 seconds,
+up to 60. A sequence gets one every 96 frames, up to 12. The frames are the ones the grid shows, from thumbd for a share
 it serves. Running it again only looks at what's new or changed, so indexing a
 share overnight is one click, and stopping part way loses nothing. If some items
 fail, the task lists them by reason: click one to go to it, **Copy list** for
-all of them, and the retry button tries only those again.
+all of them, and the retry button tries only those again. A folder that can't be
+read is listed too, and the rest still goes in.
+
+To see what's missing, right-click an empty spot → **Show what isn't indexed
+here**: it lists the pictures, videos and sequences below that folder that were
+never indexed, or changed since, with **Index them**.
+
+**Leaving things out.** `[ai] exclude` in `config.toml` lists what indexing,
+transcribing a folder and searching skip. Without it, that's FUK's generations
+and their previews:
+
+```toml
+[ai]
+exclude = ["cache/", "preview.png", "*.thumb.jpg"]
+```
+
+| Pattern | Leaves out |
+| --- | --- |
+| `preview.png`, `*_wip.*` | Files or folders of that name, anywhere |
+| `cache/` | Folders of that name, and everything in them |
+| `renders/old/` | An `old` folder in a `renders` folder |
+| `~/Projects/attic/`, `/mnt/server/stock/` | That one place |
+
+`*` is anything within a name, `?` one character, `**` anything at all, and
+capitals don't matter. Your list replaces the default one, so keep the entries
+you still want; `[]` leaves nothing out. A change counts from the next search,
+for what's already indexed too. It holds below the folder you pick, never for
+that folder itself: to search your generations, open a `cache` folder and search
+in it, or press **Include them** in the results.
 
 Then type in the search field (Ctrl+F), say "night exterior wet street". The
 results come in a grid of their own, best first. Each cell names its folder and,
@@ -326,6 +359,12 @@ at that point. **All** searches everything indexed; click it to search **In**
 the open folder and below. Right-click a picture → **Find similar** finds what
 looks like it. In results, **Show in folder** goes to an item's folder to work
 on it; nothing can be renamed, moved or deleted in the results themselves.
+
+Near-copies, such as a movie and its web version, show as one picture with
+**+6 alike** on it; another pose or angle stays a picture of its own. Click it
+to see the others, or **Unfold** above the results for all of them. That line
+also says how many matches there are (the best 2,000 are shown) and how many
+`[ai] exclude` left out.
 
 Only real matches are shown, for words and for **Find similar**. When something indexed comes near but isn't good
 enough, WTF says weaker matches were left out, and **Show them** adds them
@@ -494,6 +533,7 @@ start = true                 # start it here when an AI feature is first used
 command = []                 # how ([] = WTF's ai/.venv python -m wtf_ai serve);
                              # WTF adds --port, --parent-pid and --index-dir
 index_dir = ""               # where the index lives; "" = WTF's data folder
+exclude = ["cache/", "preview.png", "*.thumb.jpg"]  # left out of indexing and searches
 
 [[open_with]]
 name = "Nuke"

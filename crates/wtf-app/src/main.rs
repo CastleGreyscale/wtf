@@ -372,6 +372,20 @@ async fn colour_set(target: TargetDto, space: Option<String>, app: State<'_, App
     blocking(move || thumbs.set_colour(&Target::from(target).colour_key(), space)).await
 }
 
+/// Show `targets`' numbered files as a sequence (`together`) or as files,
+/// from now on; the names to select once the folder is listed again. WTF
+/// keeps this for itself: nothing on disk changes, so a share is fine.
+#[tauri::command]
+async fn group_set(
+    targets: Vec<TargetDto>,
+    together: bool,
+    app: State<'_, App>,
+) -> Result<Vec<String>, String> {
+    let thumbs = app.core.thumbnailer();
+    let targets: Vec<Target> = targets.into_iter().map(Target::from).collect();
+    blocking(move || thumbs.set_grouping(&targets, together)).await
+}
+
 /// The apps an item can be opened in: configured ones, then the desktop's.
 #[tauri::command]
 async fn open_with_list(target: TargetDto) -> Result<Vec<ChoiceDto>, String> {
@@ -553,8 +567,8 @@ async fn ai_unload(ai: State<'_, AiState>) -> Result<AiStatusDto, String> {
     .await
 }
 
-/// How many results a search shows.
-const SEARCH_LIMIT: usize = 200;
+/// How many results a search shows, at most; it says when there were more.
+const SEARCH_LIMIT: usize = 2000;
 
 /// What the AI jobs work with.
 fn indexer(app: &App, ai: &AiState, fuk: &FukState) -> Arc<wtf_core::ai::search::Indexer> {
@@ -645,11 +659,21 @@ async fn ai_search(
     fuk: State<'_, FukState>,
 ) -> Result<ResultsDto, String> {
     use wtf_core::ai::search;
+    let ix = indexer(&app, &ai, &fuk);
     let (ai, fuk) = (ai.0.clone(), fuk.0.clone());
-    let SearchDto { q, like, within: dir, look, closest } = search;
+    let SearchDto { q, like, within: dir, look, closest, excluded, unindexed } = search;
     let within: Vec<PathBuf> = dir.iter().map(PathBuf::from).collect();
-    let (name, found, items) = blocking(move || {
+    let (name, found, items, of) = blocking(move || {
         let config = config_now();
+        if let (true, Some(dir)) = (unindexed, within.first()) {
+            let (paths, of) = search::unindexed(&ix, &config, dir)?;
+            let items = wtf_core::group::find_items(&paths);
+            let hits = paths.into_iter().map(|p| (p, search::Hit::default())).collect();
+            let found = search::Found { hits, ..Default::default() };
+            let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy().into_owned();
+            return Ok((format!("Not indexed in {name}"), found, items, Some(of)));
+        }
+        let reach = search::Reach { closest, excluded, limit: SEARCH_LIMIT };
         let (name, found) = match (q.as_deref().map(str::trim), like) {
             (Some(q), _) if !q.is_empty() => {
                 let look = look.as_deref().unwrap_or("all");
@@ -661,19 +685,19 @@ async fn ai_search(
                     "said" => format!("{quoted} in what's said"),
                     _ => quoted,
                 };
-                (name, search::search(&ai, &config, q, look, closest, &within, SEARCH_LIMIT)?)
+                (name, search::search(&ai, &config, q, look, &within, reach)?)
             }
             (_, Some(like)) => {
                 let like = Target::from(like);
                 (
                     format!("Like {}", like.display_name()),
-                    search::similar(&ai, &config, &like, closest, &within, SEARCH_LIMIT)?,
+                    search::similar(&ai, &config, &like, &within, reach)?,
                 )
             }
             _ => return Err("Search for what?".into()),
         };
-        let paths: Vec<PathBuf> = found.hits.iter().map(|(p, _)| p.clone()).collect();
-        let items = wtf_core::group::find_items(&paths);
+        let mut found = found;
+        let items = search::items(&mut found.hits);
         // A search is quick and asked for, so it doesn't wait for FUK; but
         // it doesn't leave its models on the GPU under FUK's job either.
         std::thread::spawn(move || {
@@ -681,15 +705,21 @@ async fn ai_search(
                 let _ = ai.unload(&config.ai);
             }
         });
-        Ok((name, found, items))
+        Ok((name, found, items, None))
     })
     .await?;
-    let search::Found { hits, more, searched } = found;
+    let search::Found { hits, counts } = found;
     let (mut found, mut scores, mut missing) = (Vec::new(), Vec::new(), 0);
     for ((_, hit), item) in hits.into_iter().zip(items) {
         match item {
             Some(item) => {
-                scores.push(dto::HitDto { slot: found.len(), score: hit.score, t: hit.t, line: hit.line });
+                scores.push(dto::HitDto {
+                    slot: found.len(),
+                    score: hit.score,
+                    t: hit.t,
+                    line: hit.line,
+                    stack: hit.stack,
+                });
                 found.push(item);
             }
             None => missing += 1,
@@ -711,8 +741,8 @@ async fn ai_search(
         storage: (&opened.storage).into(),
         hits: scores,
         missing,
-        more,
-        searched,
+        counts,
+        of,
     })
 }
 
@@ -888,11 +918,8 @@ fn subtitle_jobs(
     let opts = spec.transcribe_opts();
     let format = spec.codec().unwrap_or("srt").to_owned();
     let place = spec.spec()?.place;
-    let targets = tasks::ffmpeg::sound_in(
-        targets.into_iter().map(Target::from).collect(),
-        tasks::ffmpeg::MOST,
-        &config,
-    )?;
+    let targets: Vec<Target> = targets.into_iter().map(Target::from).collect();
+    let targets = tasks::ffmpeg::sound_in(&targets, tasks::ffmpeg::MOST, &config)?.items;
     let (mut rows, mut jobs) = (Vec::new(), Vec::new());
     for t in targets {
         let name = t.display_name();
@@ -1076,6 +1103,7 @@ fn main() {
             nuke_reads,
             colour_spaces,
             colour_set,
+            group_set,
             audio_play,
             audio_stop,
             audio_clock,

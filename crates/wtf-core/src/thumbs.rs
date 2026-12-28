@@ -31,8 +31,10 @@ use image::{DynamicImage, ImageDecoder, ImageEncoder, RgbImage};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::color::{self, Look, Space, Transform, View};
+use crate::group;
 use crate::item::{MediaClass, media_class};
 use crate::meta::{self, Format, Meta};
+use crate::ops::Target;
 use crate::seq;
 use crate::service::{Fetch, Service};
 use crate::storage;
@@ -201,7 +203,8 @@ impl Cache {
                  path BLOB PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, ver INTEGER NOT NULL,
                  meta TEXT NOT NULL, last_used INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS entries_lru ON entries (last_used);
-             CREATE TABLE IF NOT EXISTS colour (item TEXT PRIMARY KEY, space TEXT NOT NULL);"
+             CREATE TABLE IF NOT EXISTS colour (item TEXT PRIMARY KEY, space TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS grouping (item TEXT PRIMARY KEY, together INTEGER NOT NULL);"
         ))
         .map_err(|e| e.to_string())?;
         Ok(Cache {
@@ -313,6 +316,27 @@ impl Cache {
         .map_err(|e| e.to_string())
     }
 
+    /// Every grouping set by hand (`Thumbnailer::set_grouping`).
+    pub fn groupings(&self) -> Vec<(PathBuf, bool)> {
+        let db = self.db();
+        let Ok(mut q) = db.prepare("SELECT item, together FROM grouping") else { return Vec::new() };
+        q.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn put_grouping(&self, item: &Path, together: Option<bool>) -> Result<(), String> {
+        let key = item.to_str().ok_or("a name that isn't valid text can't be kept")?;
+        let db = self.db();
+        match together {
+            Some(t) => db
+                .execute("INSERT OR REPLACE INTO grouping (item, together) VALUES (?1, ?2)", params![key, t]),
+            None => db.execute("DELETE FROM grouping WHERE item = ?1", params![key]),
+        }
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
     pub fn total_bytes(&self) -> u64 {
         self.db()
             .query_row("SELECT COALESCE(SUM(bytes), 0) FROM thumbs", [], |r| r.get::<_, i64>(0))
@@ -382,6 +406,9 @@ impl Thumbnailer {
     pub fn new(cache: Cache, tools: Tools) -> Thumbnailer {
         let colours =
             cache.colours().into_iter().filter_map(|(p, s)| Some((p, Space::from_name(&s)?))).collect();
+        for (item, together) in cache.groupings() {
+            group::set_by_hand(&item, Some(together));
+        }
         Thumbnailer {
             cache,
             tools,
@@ -417,6 +444,38 @@ impl Thumbnailer {
             None => set.remove(item),
         };
         Ok(())
+    }
+
+    /// Show the numbered files of `targets` as sequences (`together`) or as
+    /// files, from now on; the names they then go by. A file stands for all
+    /// those numbered like it.
+    pub fn set_grouping(&self, targets: &[Target], together: bool) -> Result<Vec<String>, String> {
+        let mut items: Vec<(Target, String)> = Vec::new();
+        for t in targets {
+            let seq = t.numbered_like()?;
+            // A hundred files picked are one sequence, read once.
+            if !items.iter().any(|(s, _)| *s == seq) {
+                items.push((seq, t.display_name()));
+            }
+        }
+        let mut names = Vec::new();
+        for (seq, picked) in items {
+            let Target::Sequence { prefix, padding, .. } = &seq else { continue };
+            let frames = seq.frames()?;
+            if together && frames.len() < 2 {
+                return Err(format!("Nothing else here is numbered like {picked}"));
+            }
+            let item = seq.colour_key();
+            // What its names say anyway needn't be kept.
+            let said = (together != (frames.len() >= group::needed(prefix, *padding))).then_some(together);
+            self.cache.put_grouping(&item, said)?;
+            group::set_by_hand(&item, said);
+            match together {
+                true => names.push(seq.display_name()),
+                false => names.extend(frames.into_iter().map(|(_, n)| n)),
+            }
+        }
+        Ok(names)
     }
 
     /// The cache's folder: tasks run ffmpeg here, to name the cubes, the
@@ -962,6 +1021,46 @@ pub fn srgb_encode(v: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouping_by_hand_is_kept() {
+        let dir = std::env::temp_dir().join(format!("wtf-grouping-{}", std::process::id()));
+        let media = dir.join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        for i in 1..=9 {
+            std::fs::write(media.join(format!("faces{i:04}.png")), b"x").unwrap();
+        }
+        std::fs::write(media.join("lone_1.png"), b"x").unwrap();
+        let open = || Thumbnailer::new(Cache::open(&dir.join("cache"), 1 << 20).unwrap(), Tools::find());
+        let shown = || {
+            let mut g = group::Grouper::new(&media);
+            for e in std::fs::read_dir(&media).unwrap().flatten() {
+                g.push_file(e.file_name().into_string().unwrap(), e.path(), Default::default());
+            }
+            g.items().len()
+        };
+        let t = open();
+        assert_eq!(shown(), 2);
+        let seq =
+            Target::Sequence { dir: media.clone(), prefix: "faces".into(), padding: 4, ext: "png".into() };
+        let files = t.set_grouping(std::slice::from_ref(&seq), false).unwrap();
+        assert_eq!((files.len(), files[0].as_str(), shown()), (9, "faces0001.png", 10));
+        // Kept for the next run.
+        drop(t);
+        group::set_by_hand(&seq.colour_key(), None);
+        let t = open();
+        assert_eq!(shown(), 10);
+        // All of them picked: one sequence again, and nothing left to keep.
+        let picked: Vec<Target> = files.iter().map(|n| Target::Path(media.join(n))).collect();
+        assert_eq!(t.set_grouping(&picked, true).unwrap(), ["faces####.png"]);
+        assert_eq!((shown(), t.cache.groupings().len()), (2, 0));
+        for (name, why) in [("lone_1.png", "Nothing else"), ("clip_1.mov", "isn't numbered")] {
+            let e = t.set_grouping(&[Target::Path(media.join(name))], true).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+        drop(t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     pub fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("wtf-thumbs-{}-{name}", std::process::id()));

@@ -10,8 +10,7 @@ const remote = (path) => path.startsWith('/mnt/server');
 const PROJECT = `${HOME}/shows/demo`;
 const START = `${PROJECT}/sh010`;
 
-function seq(dir, prefix, ext, first, last, gaps = []) {
-  const pad = 4;
+function seq(dir, prefix, ext, first, last, gaps = [], pad = 4) {
   const missing = gaps.reduce((n, [a, b]) => n + b - a + 1, 0);
   const span = last - first + 1;
   const name = `${prefix}${'#'.repeat(pad)}.${ext}`;
@@ -20,7 +19,7 @@ function seq(dir, prefix, ext, first, last, gaps = []) {
   return {
     name, path: frame(first), kind: 'seq', hidden: false,
     ext, media: 'image', thumb: frame(Math.round((first + last) / 2)),
-    remake: (d, p = prefix, e = ext) => seq(d, p, e, first, last, gaps),
+    remake: (d, p = prefix, e = ext) => seq(d, p, e, first, last, gaps, pad),
     seq: {
       range: `[${first}–${last}]`, count: span - missing, span, missing, gaps: fmt(gaps), padding: pad, dir, prefix,
       first, last, gapList: gaps,
@@ -139,6 +138,7 @@ export async function call(cmd, args) {
     case 'ai_status': return aiState;
     case 'ai_start': return aiStart();
     case 'ai_unload': return aiUnload();
+    case 'group_set': return groupSet(args.targets, args.together);
     case 'ai_index': return aiIndex(args.targets);
     case 'ai_transcribe': return aiTranscribe(args.targets);
     case 'ai_transcript': return aiTranscript(args.target.path);
@@ -182,13 +182,18 @@ if (typeof window !== 'undefined') window.mockChange = mockChange;
  * words as one; none is a weak match, for `closest` only; like an
  * item, by sharing its type. Its answer is a listing of the hits.
  */
-export async function aiSearch({ q, like, within, look = 'all', closest = false }, onEvent) {
+export async function aiSearch({
+  q, like, within, look = 'all', closest = false, excluded = false, unindexed = false,
+}, onEvent) {
   if (aiState.state !== 'ready') await aiStart();
+  if (unindexed) return notIndexed(within, onEvent);
   aiState = { ...aiState, loaded: ['siglip2'] };
   await new Promise((r) => setTimeout(r, 150));
   const words = [...(q ?? '').toLowerCase().matchAll(/"([^"]+)"|[^\s"]+/g)].map((m) => m[1] ?? m[0]);
   let more = false;
+  let hidden = 0;
   const looked = new Set();
+  const heard = new Set();
   const likeItem = like && take(like).item;
   const hash = (str) => [...str].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 997, 7) / 997;
   const hits = [];
@@ -214,6 +219,12 @@ export async function aiSearch({ q, like, within, look = 'all', closest = false 
       }
       score = 0.2 + n * 0.1 + hash(item.name) * 0.05;
     }
+    // Standing in for [ai] exclude: anything in renders/.
+    if (!excluded && item.path.includes('/renders/') && !within?.includes('/renders')) {
+      hidden += 1;
+      looked.delete(item.path);
+      continue;
+    }
     hits.push({ item, score });
   }
   // What's said: a transcript line with one of the words (as said.py's
@@ -222,7 +233,7 @@ export async function aiSearch({ q, like, within, look = 'all', closest = false 
     const wanted = words.filter((w) => w.length >= 3);
     for (const [path, tx] of transcripts) {
       if (within && !path.startsWith(`${within}/`)) continue;
-      looked.add(path);
+      heard.add(path);
       const line = tx.lines.find((l) => wanted.some((w) => l.text.toLowerCase().includes(w)));
       if (!line) continue;
       const dir = path.slice(0, path.lastIndexOf('/'));
@@ -238,6 +249,13 @@ export async function aiSearch({ q, like, within, look = 'all', closest = false 
     }
   }
   hits.sort((a, b) => b.score - a.score);
+  // Near-copies, to the mock: stills of the same version, behind the best.
+  const copyOf = (h) => (h.line ? null : h.item.name.match(/^still_\d+_(v\d)/)?.[1] ?? null);
+  const best = new Map();
+  hits.forEach((h, n) => copyOf(h) && !best.has(copyOf(h)) && best.set(copyOf(h), n));
+  hits.forEach((h, n) => { h.place = best.get(copyOf(h)) ?? n; });
+  hits.sort((a, b) => a.place - b.place);
+  hits.forEach((h) => { if (copyOf(h)) h.stack = hits.findIndex((o) => o.place === h.place); });
   const items = hits.map((h) => h.item);
   const r = ++req;
   Object.values(current.timers).flat().forEach(clearTimeout);
@@ -257,11 +275,71 @@ export async function aiSearch({ q, like, within, look = 'all', closest = false 
       score: h.score,
       t: h.line ? h.line.start : h.item.seq ? Math.round((h.item.seq.first + h.item.seq.last) / 2) : h.item.media === 'video' ? 4.2 : null,
       line: h.line ?? null,
+      stack: h.stack ?? null,
     })),
     missing: 0,
+    total: hits.length,
     more,
-    searched: looked.size,
+    excluded: hidden,
+    looked: looked.size,
+    heard: heard.size,
+    of: null,
   };
+}
+
+/** What's in `dir` that the mock index hasn't looked at. */
+function notIndexed(dir, onEvent) {
+  const found = [];
+  const walk = (d, depth) => {
+    for (const i of folderItems(d)) {
+      if (i.hidden) continue;
+      if (i.kind === 'dir') {
+        if (!MADE_HERE.has(i.name) && i.name !== 'renders' && depth < 3) walk(i.path, depth + 1);
+      } else if (i.kind === 'seq' || i.media === 'video' || i.media === 'image') found.push(i);
+    }
+  };
+  walk(dir, 1);
+  const items = found.filter((i) => !indexed.has(i.path)).map(({ remake, ...i }) => i);
+  const r = ++req;
+  Object.values(current.timers).flat().forEach(clearTimeout);
+  current = { req: r, dir: null, onEvent, timers: { thumbs: [], inspect: [] } };
+  setTimeout(() => {
+    onEvent({ type: 'batch', req: r, start: 0, added: items, updated: [] });
+    onEvent({ type: 'done', req: r, elapsedMs: 1, errors: 0, stats: { entries: items.length, items: items.length, dirs: 0, files: items.length, sequences: 0, frames: 0 } });
+  }, 30);
+  return {
+    req: r, name: `Not indexed in ${dir.split('/').pop()}`, within: dir, storage: { remote: false, fs: null, label: 'Local' },
+    hits: items.map((_, slot) => ({ slot, score: 0, t: null, line: null, stack: null })),
+    missing: 0, total: 0, more: false, excluded: 0, looked: 0, heard: 0, of: found.length,
+  };
+}
+
+/** Numbered files as a sequence, or a sequence as files. */
+function groupSet(targets, together) {
+  const names = [];
+  for (const t of targets) {
+    // Grouped already, with one before it.
+    if (together && names.length && !folderItems(dirOf(t)).some((i) => i.name === nameOf(t))) continue;
+    const { item, dir } = take(t);
+    const list = folderItems(dir);
+    let made;
+    if (!together) {
+      const { prefix, first, last, padding } = item.seq;
+      made = [];
+      for (let f = first; f <= last && made.length < 100; f++) made.push(file(dir, `${prefix}${String(f).padStart(padding, '0')}.${item.ext}`));
+      disk.set(dir, [...list.filter((i) => i !== item && i.path !== item.path), ...made]);
+    } else {
+      const m = item.name.match(/^(.*?)(\d+)\.(\w+)$/);
+      const like = list.filter((i) => i.kind === 'file' && i.name.startsWith(m[1]) && i.name.endsWith(`.${m[3]}`)
+        && /^\d+$/.test(i.name.slice(m[1].length, -m[3].length - 1)) && i.name.length === item.name.length);
+      if (like.length < 2) throw `Nothing else here is numbered like ${item.name}`;
+      const n = like.map((i) => Number(i.name.slice(m[1].length, -m[3].length - 1)));
+      made = [seq(dir, m[1], m[3], Math.min(...n), Math.max(...n), [], m[2].length)];
+      disk.set(dir, [...list.filter((i) => !like.includes(i)), ...made]);
+    }
+    names.push(...made.map((i) => i.name));
+  }
+  return names;
 }
 
 export async function openDir(path, onEvent) {
