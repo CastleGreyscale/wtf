@@ -1386,6 +1386,12 @@ pub struct SearchDto {
     /// Weak matches too.
     #[serde(default)]
     pub closest: bool,
+    /// What `[ai] exclude` leaves out too.
+    #[serde(default)]
+    pub excluded: bool,
+    /// Not a search: what in `within` isn't indexed.
+    #[serde(default)]
+    pub unindexed: bool,
 }
 
 /// What a search found, as a listing (its items arrive on the Channel, in
@@ -1401,10 +1407,11 @@ pub struct ResultsDto {
     pub hits: Vec<HitDto>,
     /// Found but gone from disk since it was indexed.
     pub missing: usize,
-    /// Weaker matches were left out (`closest` asks for them).
-    pub more: bool,
-    /// How many items there were to find it in.
-    pub searched: usize,
+    /// How many matched, what was left out, how many there were to look in.
+    #[serde(flatten)]
+    pub counts: wtf_core::ai::search::Counts,
+    /// What isn't indexed: out of how many.
+    pub of: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -1415,6 +1422,8 @@ pub struct HitDto {
     pub t: Option<f64>,
     /// Found in what's said: the line.
     pub line: Option<wtf_core::ai::search::HitLine>,
+    /// Near-copies share one.
+    pub stack: Option<usize>,
 }
 
 /// The AI backend for the footer: "ready", "starting", "off" (with why),

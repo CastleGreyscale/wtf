@@ -107,8 +107,12 @@ fn transcribe_all(
 ) -> Result<(), String> {
     ix.ai.ensure(&config.ai)?;
     let names = Names::here(&config.server);
-    let items = ffmpeg::sound_in(targets.to_vec(), MOST_ITEMS, config)?;
+    let found = ffmpeg::sound_in(targets, MOST_ITEMS, config)?;
+    let items = found.items;
     p.total(items.len() as u64);
+    for (dir, why) in found.unread {
+        p.failed(&Target::Path(dir), &why);
+    }
     let mut done = 0u64;
     for batch in items.chunks(CHECK_BATCH) {
         let mut keyed = Vec::new();
@@ -463,6 +467,7 @@ mod tests {
                 start: true,
                 command: Vec::new(),
                 index_dir: dir.join("index").to_string_lossy().into(),
+                ..AiConfig::default()
             },
             ..Config::default()
         };
@@ -509,8 +514,10 @@ mod tests {
         assert!(transcript(&ai, &config, &Target::Path(media.join("silent.mp4"))).unwrap().is_none());
 
         // Searching what's said: its words, then their meaning.
-        let found =
-            |q: &str| super::super::search::search(&ai, &config, q, "said", false, &[], 10).unwrap().hits;
+        let found = |q: &str| {
+            let reach = super::super::search::Reach { closest: false, excluded: false, limit: 10 };
+            super::super::search::search(&ai, &config, q, "said", &[], reach).unwrap().hits
+        };
         let hits = found("compositing");
         assert_eq!(hits.len(), 1, "{hits:?}");
         let (path, hit) = &hits[0];

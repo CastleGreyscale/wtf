@@ -132,6 +132,15 @@ class Index:
             self._db.execute(
                 "DELETE FROM items WHERE kind = 'sequence' AND path LIKE ?", (f"%.{ext}",)
             )
+        # Every video had 12 looks at most; one over two minutes gets more now
+        # (WTF's ai/search.rs `looks`). Its key forgotten, it's looked at again.
+        if not self._db.execute("SELECT 1 FROM meta WHERE k = 'long_looks'").fetchone():
+            self._db.execute(
+                "UPDATE items SET key = '' WHERE kind = 'video' AND id IN "
+                "(SELECT item FROM frames GROUP BY item, model "
+                "HAVING COUNT(*) = 12 AND MAX(t) > 115)"
+            )
+            self._db.execute("INSERT INTO meta VALUES ('long_looks', '1')")
         self._db.commit()
         self._lock = threading.Lock()
         # Bumped on every change: searchers rebuild when it moves.
@@ -180,6 +189,25 @@ class Index:
             n = self._db.executemany("DELETE FROM items WHERE path = ?", [(p,) for p in paths])
             self.version += 1
             return n.rowcount
+
+    def settle(self, folders: list[str], there: list[str]) -> int:
+        """`folders` were just read, and hold `there`: forget what else the
+        index has in them (deleted, renamed, or files that were taken for a
+        sequence). What has a transcript stays: that took a while, and its
+        speakers' names were typed. How many went."""
+        dirs, keep = set(folders), set(there)
+        with self._lock, self._db:
+            gone = [
+                (i,)
+                for i, path in self._db.execute(
+                    "SELECT id, path FROM items WHERE id NOT IN (SELECT item FROM transcripts)"
+                )
+                if path not in keep and path.rpartition("/")[0] in dirs
+            ]
+            self._db.executemany("DELETE FROM items WHERE id = ?", gone)
+            if gone:
+                self.version += 1
+        return len(gone)
 
     def frames(self, model: str, dims: int) -> Frames:
         with self._lock:

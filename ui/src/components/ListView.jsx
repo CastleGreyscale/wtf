@@ -3,7 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { CircleCheck } from 'lucide-react';
 import ItemIcon from './ItemIcon.jsx';
 import RenameField from './RenameField.jsx';
-import { rowClass } from './Grid.jsx';
+import { rowClass, StackBadge } from './Grid.jsx';
 import { bytesText, dateText, thousands, typeText } from '../format.js';
 import { sourceOf } from '../api.js';
 
@@ -11,7 +11,7 @@ const ROW_H = 24;
 
 export default function ListView({
   items, slots, sel, onPick, onMenu, onActivate, scrollTo, cut, renaming, onRename, onRenameCancel, dropOver, pulled,
-  sort, onSort, statOf,
+  sort, onSort, statOf, stacks, onStack,
 }) {
   const scroller = useRef(null);
   const v = useVirtualizer({
@@ -51,7 +51,7 @@ export default function ListView({
           return (
             <div
               key={slot}
-              className={`wtf-list-row wtf-list-cols${stats}${item.kind === 'dir' ? ' dir' : ''}${rowClass(slot, sel, cut, item, dropOver)}`}
+              className={`wtf-list-row wtf-list-cols${stats}${item.kind === 'dir' ? ' dir' : ''}${rowClass(slot, sel, cut, item, dropOver, stacks?.get(slot))}`}
               data-drop={item.kind === 'dir' ? item.path : undefined}
               style={{ transform: `translateY(${row.start}px)` }}
               onMouseDown={(e) => onPick(slot, e)}
@@ -63,6 +63,7 @@ export default function ListView({
                 {renaming === slot
                   ? <RenameField item={item} onCommit={(n) => onRename(slot, n)} onCancel={onRenameCancel} />
                   : <span title={item.name}>{item.name}</span>}
+                <StackBadge stack={stacks?.get(slot)} onStack={onStack} />
                 {pulled?.has(sourceOf(item)) && (
                   <CircleCheck size={13} strokeWidth={2.2} className="wtf-pulled-row" aria-label="Already pulled into the project" />
                 )}

@@ -70,7 +70,7 @@ export function useListing({ onError, onRemap }) {
   }, []);
 
   /**
-   * List `path`: a folder, or a search ({ search: { q | like, within, look, closest } }),
+   * List `path`: a folder, or a search ({ search: { q | like, within, look, closest, ... } }),
    * whose results come as a listing too. With `keep`, the current items
    * stay up until the new listing is done (a refresh); otherwise the view
    * clears at once.
@@ -281,7 +281,8 @@ function results(r, source) {
     storage: r.storage,
     source,
     results: {
-      name: r.name, within: r.within, missing: r.missing, more: r.more, searched: r.searched,
+      name: r.name, within: r.within, missing: r.missing, of: r.of ?? null,
+      total: r.total, more: r.more, excluded: r.excluded, looked: r.looked, heard: r.heard,
       hits: new Map(r.hits.map((h) => [h.slot, h])),
     },
   };
@@ -297,8 +298,15 @@ export function current(map, slot, item) {
  * Slots to show: `all`, hidden files left out (never from search results,
  * `ranked`), and `slots`, those of them that pass `filter`, as `sort` has it
  * ('match': as they came). `stats` is useStats's.
+ *
+ * Near-copies among results (`hits` with the same `stack`) show as one, the
+ * best that passes, unless `unstacked` ('all', or a Set of stacks) says
+ * otherwise. `stacks`: that one's slot → { id, more: how many others, open };
+ * an open one's others → { of: its id }. `passing` counts them all.
  */
-export function useView(items, version, { showHidden, ranked = false, filter = NO_FILTER, sort = BY_NAME, stats }) {
+export function useView(items, version, {
+  showHidden, ranked = false, filter = NO_FILTER, sort = BY_NAME, stats, hits = null, unstacked = null,
+}) {
   const all = useMemo(() => {
     const list = items.current;
     const out = [];
@@ -306,16 +314,32 @@ export function useView(items, version, { showHidden, ranked = false, filter = N
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, version, showHidden, ranked]);
-  const slots = useMemo(() => {
+  const { slots, stacks, passing } = useMemo(() => {
     const list = items.current;
     const now = Date.now();
-    const out = isOn(filter) ? all.filter((i) => passes(list[i], filter, stats.statOf(list[i]), now)) : all.slice();
+    const pass = isOn(filter) ? all.filter((i) => passes(list[i], filter, stats.statOf(list[i]), now)) : all;
+    const first = new Map(); // stack → the slot that stands for it
+    const found = new Map();
+    const out = pass.filter((i) => {
+      const id = hits?.get(i)?.stack;
+      if (id == null) return true;
+      const open = unstacked === 'all' || !!unstacked?.has(id);
+      if (!first.has(id)) {
+        first.set(id, i);
+        found.set(i, { id, more: 0, open });
+        return true;
+      }
+      found.get(first.get(id)).more += 1;
+      if (open) found.set(i, { of: id });
+      return open;
+    });
+    for (const [slot, s] of found) if (s.more === 0) found.delete(slot);
     if (sort.by !== 'match') {
       const compare = comparer(sort, stats.statOf);
       out.sort((a, b) => compare(list[a], list[b]));
     }
-    return out;
+    return { slots: out, stacks: found, passing: pass.length };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, all, filter, sort, stats.tick]);
-  return { all, slots };
+  }, [items, all, filter, sort, stats.tick, hits, unstacked]);
+  return { all, slots, stacks, passing };
 }

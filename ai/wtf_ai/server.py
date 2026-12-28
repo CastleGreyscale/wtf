@@ -8,11 +8,15 @@
     POST /items/check   which of these (path, key) still need looking at
     POST /items/frames  an item's frames (JPEGs, base64): embedded and stored
     POST /items/forget  drop items from the index
+    POST /items/settle  folders as they are now: what else was in them goes
     POST /search        items matching words, best first: in their pictures, in
                         what's said (exact words and meaning), fused by rank;
-                        with the time matched, and the line for speech; how
-                        many items were searched, and whether weaker matches
-                        were left out ("more"; "closest" asks for them)
+                        with the time matched, and the line for speech.
+                        Near-copies follow the best of them ("stack"). How
+                        many matched ("total"), how many `exclude` left out
+                        ("excluded"), whether weaker matches were ("more";
+                        "closest" asks for them), and how many items were
+                        looked at ("looked") and listened to ("heard")
     POST /similar       items looking like one already indexed, answered the same way
     GET  /index/stats   how much is indexed
     POST /transcripts/check  which of these still need transcribing
@@ -49,7 +53,7 @@ from wtf_ai.index import Index
 from wtf_ai.models import MODELS
 from wtf_ai.said import Ranked, Said, allowed, fuse, plain
 from wtf_ai.said import hits as said_hits
-from wtf_ai.search import Hit, Searcher, cut
+from wtf_ai.search import NEAR_TOP, Excluder, Hit, Searcher, cut, stacked
 from wtf_ai.sentences import Sentences
 from wtf_ai.transcribe import Line, Transcriber, free_gpu, names, read_wav, render
 
@@ -90,16 +94,32 @@ class Forget(BaseModel):
     paths: list[str]
 
 
+class Exclude(BaseModel):
+    """`[ai] exclude` as regexes (see search.Excluder)."""
+
+    names: str | None = None
+    places: str | None = None
+
+
+class Settle(BaseModel):
+    # Folders just read, and every item that's in them.
+    folders: list[str]
+    items: list[str]
+
+
 class Search(BaseModel):
     q: str = Field(min_length=1)
     # Folders (or items) to search within; all of the index when empty.
     under: list[str] = []
     kinds: list[str] = []
-    limit: int = Field(100, ge=1, le=2000)
+    limit: int = Field(100, ge=1, le=5000)
     # What to look in: pictures ("seen"), what's said, or both.
     look: str = Field("all", pattern="^(all|seen|said)$")
     # Weak matches too, after the real ones.
     closest: bool = False
+    exclude: Exclude = Exclude()
+    # What `exclude` leaves out too.
+    excluded: bool = False
 
 
 class TranscriptCheck(BaseModel):
@@ -126,9 +146,11 @@ class Similar(BaseModel):
     path: str
     under: list[str] = []
     kinds: list[str] = []
-    limit: int = Field(100, ge=1, le=2000)
+    limit: int = Field(100, ge=1, le=5000)
     # Those not much like it too, after the ones that are.
     closest: bool = False
+    exclude: Exclude = Exclude()
+    excluded: bool = False
 
 
 @functools.cache
@@ -225,47 +247,72 @@ def create_app(
     def forget(body: Forget) -> dict:
         return {"forgotten": index.forget(body.paths)}
 
+    @app.post("/items/settle")
+    def settle(body: Settle) -> dict:
+        return {"forgotten": index.settle(body.folders, body.items)}
+
     @app.post("/search")
     def search(body: Search) -> dict:
         with gate.use():
             return find(body)
 
-    def find(body: Search) -> dict:
+    def scope(body: Search | Similar):
+        """Items by id, which of them to look in, and which `exclude` keeps
+        out of that."""
         info = index.items()
-        ok = allowed(info, body.under, body.kinds)
-        ids = {path: item for item, (path, _) in info.items()}
+        x = None if body.excluded else Excluder(body.exclude.names, body.exclude.places)
+        ok, out = allowed(info, body.under, body.kinds, x)
+        return info, {path: item for item, (path, _) in info.items()}, ok, out
+
+    def find(body: Search) -> dict:
+        info, ids, ok, kept_out = scope(body)
         see, hear = body.look != "said", body.look != "seen"
         # What there is to find it in: says "nothing indexed" from "no match".
-        there = searcher.items() if see else set()
-        if hear:
-            there |= index.said()
-        out = {"hits": [], "more": False, "searched": sum(map(ok, there))}
+        out = {
+            "hits": [], "total": 0, "more": False, "excluded": 0,
+            "looked": sum(map(ok, searcher.items())) if see else 0,
+            "heard": sum(map(ok, index.said())) if hear else 0,
+        }
         q = plain(body.q)
-        if not re.search(r"\w", q) or not out["searched"]:
+        if not re.search(r"\w", q) or not any(ok(i) or kept_out(i) for i in info):
             return out
 
         def ranked(hits: list[Hit]) -> list[Ranked]:
-            return [Ranked(ids[h.path], h.score, None, h.t) for h in hits if h.path in ids]
+            return [Ranked(ids[h.path], h.score, None, h.t) for h in hits]
 
+        # Every match counts, so nothing is cut before they're fused.
+        every = len(info)
         seen: list[Hit] = []
         if see and not searcher.empty():
-            seen = searcher.search(images.text(q), None, body.under, body.kinds)
-        strong, weak = cut(seen)
+            seen = [h for h in searcher.search(images.text(q), None) if h.path in ids]
+        strong, weak = cut([h for h in seen if ok(ids[h.path])])
         words, loose, meaning, left = [], [], [], set()
         if hear:
-            words, loose = said.words(body.q, body.limit, ok)
-            meaning, left = said.meaning(body.q, body.limit, ok)
-        found = fuse([ranked(strong)[: body.limit], words, meaning], body.limit)
+            words, loose = said.words(body.q, every, ok)
+            meaning, left = said.meaning(body.q, every, ok)
+        found = fuse([ranked(strong), words, meaning], every)
+        # What's kept out, by the same measure (its meaning aside).
+        others = [h for h in seen if kept_out(ids[h.path])]
+        least = strong[0].score - NEAR_TOP if strong else 0.0
+        hidden = {ids[h.path] for h in cut(others)[0] if h.score >= least}
+        if hear:
+            hidden |= {r.item for r in said.words(body.q, every, kept_out)[0]}
         left |= {r.item for r in ranked(weak)} | {r.item for r in loose}
         left -= {item for item, _, _ in found}
+        shown = stacked(said_hits(index, info, found[: body.limit]), searcher.vecs)
         if body.closest and left:
             # The matches as they were, then the rest, nearest first.
-            near = said.meaning(body.q, body.limit, ok, closest=True)[0] if hear else []
+            near = said.meaning(body.q, every, ok, closest=True)[0] if hear else []
             rest = [[r for r in rs if r.item in left] for rs in (ranked(weak), loose, near)]
-            found += fuse(rest, body.limit - len(found))
-        else:
-            out["more"] = bool(left)
-        out["hits"] = [h.to_dict() for h in said_hits(index, info, found)]
+            also = stacked(
+                said_hits(index, info, fuse(rest, max(0, body.limit - len(shown)))), searcher.vecs
+            )
+            for h in also:
+                h.stack = None if h.stack is None else h.stack + len(shown)
+            shown += also
+        out["more"] = bool(left) and not body.closest and len(shown) < body.limit
+        out["total"], out["excluded"] = len(found), len(hidden)
+        out["hits"] = [h.to_dict() for h in shown]
         return out
 
     @app.post("/similar")
@@ -273,13 +320,19 @@ def create_app(
         vecs = index.item_vecs(body.path, siglip.MODEL)
         if vecs is None:
             raise HTTPException(404, f"{body.path} isn't indexed for search yet")
-        hits = searcher.search(vecs, None, body.under, body.kinds, exclude=body.path)
+        _, ids, ok, kept_out = scope(body)
+        near = [h for h in searcher.search(vecs, None, exclude=body.path) if h.path in ids]
+        hits = [h for h in near if ok(ids[h.path])]
         strong, weak = cut(hits, alike=True)
-        shown = hits if body.closest else strong
+        hidden, _ = cut([h for h in near if kept_out(ids[h.path])], alike=True)
+        shown = stacked((hits if body.closest else strong)[: body.limit], searcher.vecs)
         return {
-            "hits": [h.to_dict() for h in shown[: body.limit]],
-            "more": bool(weak) and not body.closest,
-            "searched": len(hits),
+            "hits": [h.to_dict() for h in shown],
+            "total": len(strong),
+            "more": bool(weak) and not body.closest and len(shown) < body.limit,
+            "excluded": len(hidden),
+            "looked": len(hits),
+            "heard": 0,
         }
 
     @app.get("/index/stats")

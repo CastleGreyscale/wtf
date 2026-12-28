@@ -6,9 +6,15 @@
 //!   batches, and only the new or changed ones are looked at again. Their
 //!   frames are made as the grid shows them (thumbd's, when it serves
 //!   them), at preview size, and sent to the backend, which embeds them.
+//! - **Left out.** `[ai] exclude` (`exclude`): not indexed, and not found if
+//!   they were before, except in a folder that's picked itself.
+//! - **Gone.** A folder that's walked is settled after: what the index still
+//!   has there but the disk doesn't (deleted, renamed, or a sequence that's
+//!   files now) is forgotten, unless it has a transcript.
 //! - **Frames.** A still: one. A video: one per `EVERY` seconds, up to
-//!   `MOST_FRAMES`, spread over it. A sequence: one per `EVERY_FRAMES`
-//!   frames, the same way. Each is stored with where it is: seconds into a
+//!   `FRAMES`, spread over it; a longer one gets one per `EVERY_LONG`
+//!   seconds, up to `MOST_FRAMES`. A sequence: one per `EVERY_FRAMES`
+//!   frames, up to `FRAMES`. Each is stored with where it is: seconds into a
 //!   video, a sequence's frame number; a hit says which, so the large view
 //!   opens there.
 //! - **Results** come back as canonical paths (`names`), turned into local
@@ -23,10 +29,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::Ai;
+use super::exclude::Excludes;
 use super::names::Names;
 use crate::config::{AiConfig, Config};
 use crate::fuk::Fuk;
-use crate::item::{MediaClass, media_class};
+use crate::group::{find_items, frame_of};
+use crate::item::{Item, MediaClass, media_class};
 use crate::meta::{self, Format};
 use crate::ops::Target;
 use crate::tasks::{Job, Output, Progress, Run, Work, ffmpeg};
@@ -34,8 +42,12 @@ use crate::thumbs::{ThumbSize, Thumbnailer};
 
 /// The most a run of Index for search takes: a big share, overnight.
 pub const MOST_ITEMS: usize = 50_000;
-/// Frames per item, at most.
-pub const MOST_FRAMES: usize = 12;
+/// Frames per item, but for a long video.
+pub const FRAMES: usize = 12;
+/// A long video's, at most: ten minutes' worth at one per `EVERY_LONG`.
+/// Hour-long ones are rare, and get these spread thinner.
+pub const MOST_FRAMES: usize = 60;
+const EVERY_LONG: f64 = 10.0;
 /// A video gets a frame per this many seconds; a sequence per this many frames.
 const EVERY: f64 = 4.0;
 const EVERY_FRAMES: usize = 96;
@@ -43,7 +55,7 @@ const EVERY_FRAMES: usize = 96;
 const CHECK_BATCH: usize = 256;
 
 /// What a search found: the item here, and where in it.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Hit {
     pub path: String,
     /// "image" | "video" | "sequence" | "audio"
@@ -56,6 +68,9 @@ pub struct Hit {
     /// Found in what's said: the line.
     #[serde(default)]
     pub line: Option<HitLine>,
+    /// Near-copies of each other share one: the place of the first of them.
+    #[serde(default)]
+    pub stack: Option<usize>,
 }
 
 /// The line of a transcript a search found.
@@ -74,18 +89,31 @@ pub const LOOKS: [&str; 3] = ["all", "seen", "said"];
 #[derive(Deserialize)]
 struct Hits {
     hits: Vec<Hit>,
-    #[serde(default)]
-    more: bool,
-    #[serde(default)]
-    searched: usize,
+    #[serde(flatten)]
+    counts: Counts,
+}
+
+/// What a search says about itself.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Counts {
+    /// Weaker matches were left out: `closest` asks for them too.
+    pub more: bool,
+    /// How many matched; more than there are hits when the limit cut them.
+    pub total: usize,
+    /// Matches `[ai] exclude` left out: `excluded` asks for them too.
+    pub excluded: usize,
+    /// How many items there were to find it in, by their pictures...
+    pub looked: usize,
+    /// ...and by their transcripts.
+    pub heard: usize,
 }
 
 impl Hits {
     fn here(self, names: &Names) -> Found {
         Found {
             hits: self.hits.into_iter().map(|h| (names.local(&h.path), h)).collect(),
-            more: self.more,
-            searched: self.searched,
+            counts: self.counts,
         }
     }
 }
@@ -93,12 +121,10 @@ impl Hits {
 /// A search's answer.
 #[derive(Debug, Default)]
 pub struct Found {
-    /// Best first: (where it is here, the hit).
+    /// Best first, near-copies behind the best of them: (where it is here,
+    /// the hit).
     pub hits: Vec<(PathBuf, Hit)>,
-    /// Weaker matches were left out: `closest` asks for them too.
-    pub more: bool,
-    /// How many items there were to find it in.
-    pub searched: usize,
+    pub counts: Counts,
 }
 
 /// What the AI jobs need: the backend, the thumbnailer (its frames, its
@@ -112,6 +138,23 @@ pub struct Indexer {
 }
 
 impl Indexer {
+    /// Ask the backend, starting it again if it has gone: a night's work
+    /// shouldn't end at one hiccup.
+    fn ask<T: serde::de::DeserializeOwned>(
+        &self,
+        config: &AiConfig,
+        route: &str,
+        body: &serde_json::Value,
+    ) -> Result<T, String> {
+        match self.ai.post(config, route, body) {
+            Err(e) if e.starts_with("Can't reach") => {
+                self.ai.ensure(config)?;
+                self.ai.post(config, route, body)
+            }
+            r => r,
+        }
+    }
+
     /// Wait while FUK is using the GPU, our models off it meanwhile.
     pub(super) fn wait_for_gpu(&self, config: &AiConfig, p: &Progress) {
         if !self.ai.shares_gpu(config) {
@@ -162,8 +205,12 @@ fn index(targets: &[Target], ix: &Indexer, config: &Config, p: &Progress) -> Res
     let ai = &config.ai;
     ix.ai.ensure(ai)?;
     let names = Names::here(&config.server);
-    let items = ffmpeg::media_in(targets.to_vec(), MOST_ITEMS, config)?;
+    let found = ffmpeg::media_in(targets, MOST_ITEMS, config)?;
+    let items = &found.items;
     p.total(items.len() as u64);
+    for (dir, why) in &found.unread {
+        p.failed(&Target::Path(dir.clone()), why);
+    }
     let mut done = 0u64;
     for batch in items.chunks(CHECK_BATCH) {
         if p.cancelled() {
@@ -179,13 +226,7 @@ fn index(targets: &[Target], ix: &Indexer, config: &Config, p: &Progress) -> Res
                 }
             })
             .collect();
-        let check = json!({ "items": keyed.iter().map(|(_, n, k)| json!({"path": n, "key": k})).collect::<Vec<_>>() });
-        #[derive(Deserialize)]
-        struct Todo {
-            todo: Vec<String>,
-        }
-        let todo: Todo = ix.ai.post(ai, "/items/check", &check)?;
-        let todo: std::collections::HashSet<String> = todo.todo.into_iter().collect();
+        let todo = todo(ix, ai, keyed.iter().map(|(_, n, k)| (n.as_str(), k.as_str())))?;
         for (t, name, k) in &keyed {
             if p.cancelled() {
                 return Ok(());
@@ -204,7 +245,7 @@ fn index(targets: &[Target], ix: &Indexer, config: &Config, p: &Progress) -> Res
                         if p.cancelled() {
                             return Ok(());
                         }
-                        match ix.ai.post::<serde_json::Value>(ai, "/items/frames", &body) {
+                        match ix.ask::<serde_json::Value>(ai, "/items/frames", &body) {
                             Ok(_) => {}
                             // The backend gone: no use going on.
                             Err(e) if e.starts_with("Can't reach") => return Err(e),
@@ -220,7 +261,54 @@ fn index(targets: &[Target], ix: &Indexer, config: &Config, p: &Progress) -> Res
         done += (batch.len() - keyed.len()) as u64;
         p.done(done);
     }
+    if !found.folders.is_empty() {
+        let there = found.items.iter().chain(&found.excluded).map(|t| names.canonical(&t.colour_key()));
+        let body = json!({
+            "folders": found.folders.iter().map(|d| names.canonical(d)).collect::<Vec<_>>(),
+            "items": there.collect::<Vec<_>>(),
+        });
+        ix.ask::<serde_json::Value>(ai, "/items/settle", &body)?;
+    }
     p.outcome("indexed")
+}
+
+/// Of `items` (name, key), the names not looked at as they are now.
+fn todo<'a>(
+    ix: &Indexer,
+    config: &AiConfig,
+    items: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<std::collections::HashSet<String>, String> {
+    #[derive(Deserialize)]
+    struct Todo {
+        todo: Vec<String>,
+    }
+    let items: Vec<_> = items.map(|(n, k)| json!({"path": n, "key": k})).collect();
+    let todo: Todo = ix.ask(config, "/items/check", &json!({ "items": items }))?;
+    Ok(todo.todo.into_iter().collect())
+}
+
+/// What in the folder `dir`, all the way down, isn't indexed (or has changed
+/// since), and how many pictures, videos and sequences there are.
+/// `[ai] exclude`'s don't count.
+pub fn unindexed(ix: &Indexer, config: &Config, dir: &Path) -> Result<(Vec<PathBuf>, usize), String> {
+    ix.ai.ensure(&config.ai)?;
+    let names = Names::here(&config.server);
+    let found = ffmpeg::media_in(&[Target::Path(dir.to_path_buf())], MOST_ITEMS, config)?;
+    let mut out = Vec::new();
+    for batch in found.items.chunks(CHECK_BATCH * 8) {
+        let keyed: Vec<(PathBuf, String, String)> = batch
+            .iter()
+            .map(|t| {
+                let path = t.colour_key();
+                let name = names.canonical(&path);
+                // Unreadable: never indexed under this.
+                (path, name, key(t).unwrap_or_default())
+            })
+            .collect();
+        let todo = todo(ix, &config.ai, keyed.iter().map(|(_, n, k)| (n.as_str(), k.as_str())))?;
+        out.extend(keyed.into_iter().filter(|(_, n, _)| todo.contains(n)).map(|(p, _, _)| p));
+    }
+    Ok((out, found.items.len()))
 }
 
 /// What changes when the item does: size and mtime; a sequence's frame
@@ -251,7 +339,12 @@ pub fn spread(n: f64, count: usize) -> Vec<f64> {
 
 /// How many frames an item of `n` seconds (or frames, `per` each) gets.
 fn how_many(n: f64, per: f64) -> usize {
-    ((n / per).ceil() as usize).clamp(1, MOST_FRAMES)
+    ((n / per).ceil() as usize).clamp(1, FRAMES)
+}
+
+/// How many a video of `d` seconds gets.
+fn looks(d: f64) -> usize {
+    how_many(d, EVERY).max(((d / EVERY_LONG) as usize).min(MOST_FRAMES))
 }
 
 /// Frames to embed: where each is (`Hit::t`) and the JPEG.
@@ -286,7 +379,7 @@ pub fn frames(t: &Target, thumbs: &Thumbnailer) -> Result<(&'static str, Frames)
                         // Unknown length: the frame its thumbnail shows.
                         return Ok(("video", vec![(None, grab(p, None)?)]));
                     };
-                    let at = spread(d, how_many(d, EVERY));
+                    let at = spread(d, looks(d));
                     Ok((
                         "video",
                         at.into_iter()
@@ -310,45 +403,92 @@ fn under(names: &Names, within: &[PathBuf]) -> Vec<String> {
     within.iter().map(|d| names.canonical(d)).collect()
 }
 
+/// The items `hits` found, as the browser lists them; None for one that's
+/// gone. Files have been taken for a sequence, and the other way round, since
+/// they were indexed: a hit in a sequence that's files now is the file it
+/// matched, and one that's in a sequence now is that sequence, once.
+pub fn items(hits: &mut Vec<(PathBuf, Hit)>) -> Vec<Option<Item>> {
+    let find = |hits: &[(PathBuf, Hit)]| find_items(&hits.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>());
+    let mut items = find(hits);
+    let mut apart = false;
+    for ((path, hit), _) in hits.iter_mut().zip(&items).filter(|(_, i)| i.is_none()) {
+        if hit.kind == "sequence"
+            && let Some(t) = hit.t
+            && let Some(file) = frame_of(path, t as u64)
+        {
+            (*path, hit.t, apart) = (file, None, true);
+        }
+    }
+    if apart {
+        items = find(hits);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let once: Vec<bool> = items
+        .iter()
+        .map(|i| i.as_ref().is_none_or(|i| seen.insert((i.path.clone(), i.name.clone()))))
+        .collect();
+    let mut keep = once.iter();
+    hits.retain(|_| *keep.next().unwrap());
+    let mut keep = once.iter();
+    items.retain(|_| *keep.next().unwrap());
+    items
+}
+
+/// What a search leaves out unless asked, and how many it shows.
+#[derive(Debug, Clone, Copy)]
+pub struct Reach {
+    /// Weak matches too, after the real ones.
+    pub closest: bool,
+    /// What `[ai] exclude` leaves out too.
+    pub excluded: bool,
+    pub limit: usize,
+}
+
+fn body(config: &Config, names: &Names, within: &[PathBuf], reach: Reach) -> serde_json::Value {
+    json!({
+        "under": under(names, within),
+        "closest": reach.closest,
+        "exclude": Excludes::new(&config.ai.exclude, names).to_json(),
+        "excluded": reach.excluded,
+        "limit": reach.limit,
+    })
+}
+
 /// Items matching `q` (words in quotes: that phrase). `look`, one of LOOKS:
-/// in pictures ("seen"), what's said, or both. `closest`: weak matches too,
-/// after the real ones.
+/// in pictures ("seen"), what's said, or both.
 pub fn search(
     ai: &Ai,
     config: &Config,
     q: &str,
     look: &str,
-    closest: bool,
     within: &[PathBuf],
-    limit: usize,
+    reach: Reach,
 ) -> Result<Found, String> {
     if !LOOKS.contains(&look) {
         return Err(format!("Search in what? \"{look}\""));
     }
     ai.ensure(&config.ai)?;
     let names = Names::here(&config.server);
-    let body =
-        json!({"q": q, "look": look, "closest": closest, "under": under(&names, within), "limit": limit});
+    let mut body = body(config, &names, within, reach);
+    body["q"] = q.into();
+    body["look"] = look.into();
     let found: Hits = ai.post(&config.ai, "/search", &body)?;
     Ok(found.here(&names))
 }
 
-/// Items that look like `item`, best first. `closest`: those that
-/// hardly do too, after them.
+/// Items that look like `item`, best first; `closest`: those that hardly
+/// do too, after them.
 pub fn similar(
     ai: &Ai,
     config: &Config,
     item: &Target,
-    closest: bool,
     within: &[PathBuf],
-    limit: usize,
+    reach: Reach,
 ) -> Result<Found, String> {
     ai.ensure(&config.ai)?;
     let names = Names::here(&config.server);
-    let body = json!({
-        "path": names.canonical(&item.colour_key()), "closest": closest,
-        "under": under(&names, within), "limit": limit,
-    });
+    let mut body = body(config, &names, within, reach);
+    body["path"] = names.canonical(&item.colour_key()).into();
     let found: Hits = ai.post(&config.ai, "/similar", &body)?;
     Ok(found.here(&names))
 }
@@ -449,6 +589,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Indexed as a sequence, files since; and the other way round.
+    #[test]
+    fn hits_find_items_grouped_differently_since() {
+        let dir = std::env::temp_dir().join(format!("wtf-regrouped-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["outfit_1.jpg", "outfit_2.jpg", "sh.0001.exr", "sh.0002.exr"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let hit =
+            |name: &str, kind: &str, t| (dir.join(name), Hit { kind: kind.into(), t, ..Hit::default() });
+        let mut hits = vec![
+            hit("outfit_#.jpg", "sequence", Some(2.0)),
+            hit("sh.0002.exr", "image", None),
+            hit("gone.jpg", "image", None),
+            hit("sh.####.exr", "sequence", Some(1.0)),
+        ];
+        let found = items(&mut hits);
+        let names: Vec<_> = found.iter().map(|i| i.as_ref().map(|i| i.name.as_str())).collect();
+        assert_eq!(names, [Some("outfit_2.jpg"), Some("sh.####.exr"), None]);
+        assert_eq!((hits.len(), hits[0].1.t), (3, None), "a file has no frame to open at");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn frames_are_spread_over_an_item() {
         assert_eq!(spread(10.0, 2), vec![2.5, 7.5]);
@@ -456,7 +619,9 @@ mod tests {
         // A short clip gets one; a long one at most MOST_FRAMES.
         assert_eq!(how_many(1.5, EVERY), 1);
         assert_eq!(how_many(20.0, EVERY), 5);
-        assert_eq!(how_many(3600.0, EVERY), MOST_FRAMES);
+        assert_eq!([1.5, 20.0, 48.0, 119.0].map(looks), [1, 5, 12, 12]);
+        // Past two minutes, one per ten seconds; an hour's are spread thin.
+        assert_eq!([180.0, 590.0, 3600.0, 7200.0].map(looks), [18, 59, 60, 60]);
         assert_eq!(how_many(48.0, EVERY_FRAMES as f64), 1);
         assert_eq!(how_many(240.0, EVERY_FRAMES as f64), 3);
     }
@@ -521,6 +686,7 @@ mod tests {
                 start: true,
                 command: Vec::new(),
                 index_dir: dir.join("index").to_string_lossy().into(),
+                ..AiConfig::default()
             },
             ..Config::default()
         };
@@ -546,8 +712,9 @@ mod tests {
         let v = run(&tasks);
         assert_eq!((v.status, v.error.as_deref(), v.frames, v.frames_done), (Status::Done, None, 4, 4));
 
+        let reach = |closest| Reach { closest, excluded: false, limit: 10 };
         let look = |q: &str, closest: bool, within: &[PathBuf]| {
-            search(&ai, &config, q, "all", closest, within, 10)
+            search(&ai, &config, q, "all", within, reach(closest))
                 .unwrap()
                 .hits
                 .into_iter()
@@ -567,14 +734,14 @@ mod tests {
         assert_eq!(look("red", true, &sub), vec!["red_square.png".to_owned(), "green_disc.png".to_owned()]);
         // Not there, however it's written: no match, but the closest if asked.
         for q in ["cat", "Cat", "\"fire truck\""] {
-            let found = search(&ai, &config, q, "all", false, &[], 10).unwrap();
-            assert!(found.hits.is_empty() && found.more, "{q}: {found:?}");
-            assert_eq!(found.searched, 4);
+            let found = search(&ai, &config, q, "all", &[], reach(false)).unwrap();
+            assert!(found.hits.is_empty() && found.counts.more, "{q}: {found:?}");
+            assert_eq!((found.counts.looked, found.counts.heard), (4, 0));
             assert_eq!(look(q, true, &[]).len(), 4);
         }
         // Like the red disc: the other three, never itself.
         let like =
-            similar(&ai, &config, &Target::Path(media.join("red_disc.png")), true, &[], 10).unwrap().hits;
+            similar(&ai, &config, &Target::Path(media.join("red_disc.png")), &[], reach(true)).unwrap().hits;
         assert_eq!(like.len(), 3);
         assert!(like.iter().all(|(p, _)| !p.ends_with("red_disc.png")));
         assert!(like.iter().all(|(p, _)| p.exists()), "{like:?}");
@@ -582,6 +749,20 @@ mod tests {
         // Again: nothing changed, nothing looked at (fast), still done.
         let v = run(&tasks);
         assert_eq!((v.status, v.frames_done), (Status::Done, 4));
+
+        // One renamed, one new, one deleted, and FUK's by-products.
+        assert_eq!(unindexed(&ix, &config, &media).unwrap(), (vec![], 4));
+        std::fs::rename(media.join("red_disc.png"), media.join("ball.png")).unwrap();
+        std::fs::remove_file(media.join("sub/green_disc.png")).unwrap();
+        std::fs::create_dir(media.join("cache")).unwrap();
+        paint("cache/generated.png", [220, 20, 20], true);
+        paint("preview.png", [220, 20, 20], true);
+        assert_eq!(unindexed(&ix, &config, &media).unwrap(), (vec![media.join("ball.png")], 3));
+        run(&tasks);
+        assert_eq!(unindexed(&ix, &config, &media).unwrap(), (vec![], 3));
+        let found = search(&ai, &config, "a red circle", "seen", &[], reach(true)).unwrap();
+        assert_eq!(found.counts.looked, 3, "the old names are forgotten: {found:?}");
+        assert_eq!(top("a red circle", &[])[0], "ball.png");
         ai.stop();
         drop(tasks);
         std::fs::remove_dir_all(&dir).unwrap();
