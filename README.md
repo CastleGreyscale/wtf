@@ -128,8 +128,15 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     then its codec and a size:
     - **Review**: H.264 (mp4, plays anywhere), H.265 10-bit or AV1 10-bit.
     - **Proxies**: half-size ProRes Proxy (or H.264, DNxHR LB) in `Proxy/`
-      beside each source, under the source's own name
-      (`Proxy/sh010_plate.mov`), which is where Resolve looks for them. A
+      beside each source, under the name and timecode Resolve matches by:
+      `Proxy/clip.mov` for `clip.mp4`, and `Proxy/plate.[1001-1124].mov` for
+      frames 1001 to 1124 of `plate.####.exr`, starting at the frames' own
+      timecode, or zero without one. Resolve links them as it imports the
+      source, so make them first; for clips already in a project, right-click
+      them there → **Link Proxy Media**. (Keep Resolve's **Use timecode** on
+      *Embedded in the source clip*, its default. A sequence with missing
+      frames comes into Resolve as several clips, which one proxy can't
+      match.) A
       proxy that's newer than its source is left alone, so running it
       again on a folder only makes what's new or changed; an older one is
       made again in its place.
@@ -528,6 +535,18 @@ output = "{name}_mono.wav"
 
 Changes to `[[open_with]]`, `[[task]]` and `[pull]` apply on the next right-click, without a restart.
 
+## Tabs
+
+Middle-click a folder or a place in the sidebar to open it in a tab behind this
+one, or right-click a folder → **Open in new tab**. Ctrl+N opens another on the
+same folder. The tabs show above the files once there are two.
+
+Each keeps its own history, selection, scroll position, filter and search. Cut
+in one and paste in another, or drag files onto a tab to move them to its folder.
+Only the tab you're on is listed and watched; going back to one shows it as you
+left it and refreshes it behind that (a search runs again). Tabs aren't kept when
+WTF closes.
+
 ## Filtering and sorting
 
 The filter button, or Ctrl+Shift+F, opens a bar above the files: part of a name,
@@ -551,6 +570,9 @@ its last frame: its date, and its size times the number of frames.
 | --- | --- |
 | Alt+Left / Alt+Right | Back / forward |
 | Alt+Up, Backspace | Parent folder |
+| Ctrl+N / Ctrl+W | New tab / close tab |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next / previous tab (also Ctrl+Page Down / Up) |
+| Middle-click | Open a folder in a tab behind this one; on a tab, close it |
 | Ctrl+L | Edit path |
 | Ctrl+Shift+F | Filter and sort |
 | Ctrl+H | Show hidden files |

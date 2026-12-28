@@ -186,6 +186,45 @@ select option, select optgroup { background: var(--input-bg); color: var(--color
 
 .wtf-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .wtf-main { flex: 1; position: relative; min-width: 0; min-height: 0; outline: none; }
+/* Open folders, over the view only: the header and sidebar stay put. */
+.wtf-tabs {
+  flex: none;
+  display: flex;
+  height: 26px;
+  background: var(--color-background);
+  border-bottom: 1px solid var(--color-border);
+}
+.wtf-tabs-strip { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.wtf-tabs-strip::-webkit-scrollbar { display: none; }
+.wtf-tab {
+  flex: 0 1 180px;
+  min-width: 90px;
+  display: flex;
+  align-items: center;
+  border-right: 1px solid var(--color-border);
+  box-shadow: inset 0 2px transparent;
+  color: var(--color-text-secondary);
+}
+.wtf-tab:hover { background: var(--color-surface-hover); }
+.wtf-tab.active { background: var(--color-surface); box-shadow: inset 0 2px var(--color-accent-strong); color: var(--color-text); }
+.wtf-tab-name, .wtf-tab-x, .wtf-tab-new { padding: 0; background: none; border: none; color: inherit; cursor: pointer; }
+.wtf-tab-name {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs-sm);
+  padding-left: var(--spacing-sm);
+  font-size: var(--font-size-sm);
+  text-align: left;
+}
+.wtf-tab-name svg { flex: none; }
+.wtf-tab-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtf-tab-x { flex: none; display: flex; padding: var(--spacing-xs); margin-right: var(--spacing-2xs); opacity: 0.6; }
+.wtf-tab-x:hover { opacity: 1; }
+.wtf-tab-new { flex: none; width: 28px; display: flex; align-items: center; justify-content: center; color: var(--color-text-secondary); }
+.wtf-tab-new:hover { background: var(--color-surface-hover); color: var(--color-text); }
 .wtf-filter {
   flex: none;
   display: flex;
@@ -536,7 +575,7 @@ select option, select optgroup { background: var(--input-bg); color: var(--color
 .wtf-menu-sep { height: 1px; margin: var(--spacing-xs) 0; background: var(--color-border); }
 
 /* Dragging items to a folder. */
-.wtf-cell.drop, .wtf-list-row.drop, .wtf-place.drop {
+.wtf-cell.drop, .wtf-list-row.drop, .wtf-place.drop, .wtf-tab.drop {
   background: var(--color-accent-dim);
   box-shadow: inset 0 0 0 1px var(--color-accent);
 }

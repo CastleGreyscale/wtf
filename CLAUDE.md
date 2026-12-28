@@ -85,8 +85,11 @@ Footage → Files to leave room for wider scope).
     first). Removed on failure or cancel (kills the children). `unique`
     adds ` (2)` against disk and queued outputs; `writable` refuses share
     paths. NTSC rates go to ffmpeg as `24000/1001` (`rate_text`).
-    A preset with `keep_name` (Proxies) names outputs `{base}.{ext}` and
-    sets `Job.replace`: no ` (2)`, the finished file renames over an
+    A preset with `keep_name` (Proxies) names outputs `{base}.{ext}`,
+    a sequence's `{prefix}[{first}-{last}].{ext}` (Resolve's own name for
+    it, always .mov) starting at the frames' own timecode, else 0: what
+    Resolve links by, see the notes at the top of `ffmpeg.rs`,
+    and sets `Job.replace`: no ` (2)`, the finished file renames over an
     older one, and the commands skip a target whose output is
     `up_to_date` (newer than the file, or every frame). `targets_for`
     swaps folders in a selection for what's in them that the task takes,
@@ -315,9 +318,14 @@ Footage → Files to leave room for wider scope).
   `useListing.js` (slots, throttled re-sort, hidden filter, per-slot
   thumbs/previews/metas, refresh in place, `hold` while renaming),
   `selection.js` (the multi-selection: picked slots, focus, anchor),
-  `components/` (Header, Sidebar, Grid, ListView, Detail, Footer, Toasts,
+  `components/` (Header, Sidebar, `Tabs`, Grid, ListView, Detail, Footer, Toasts,
   `ContextMenu`, `RenameField`, `Transfers` with `usePulls`, `PullDialog`,
   `Viewer`: the large view, keyed by item path, driven by the selection).
+  Tabs are the UI's alone: the core still has one open listing. `App.jsx`
+  `stash`es the active tab (`useListing`'s `snapshot`, selection, history,
+  filter, scroll) and `show`s another through `restore`, which puts the
+  snapshot up and relists in place. `going` marks a folder still opening, so
+  a tab left before it arrived goes there when next shown.
   The Viewer's keys are a window capture listener that stops what it
   handles, so the grid and App shortcuts don't also see them. Its Input
   picker bumps a `look` counter: the play session reopens at the head
