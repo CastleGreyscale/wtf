@@ -84,8 +84,8 @@
 .site-header .sister-logo {
     width: 44px; height: 44px; border-radius: 10px; display: grid; place-items: center; overflow: hidden;
 }
-.site-header .sister-logo.fuk { background: #773396; box-shadow: 0 8px 24px -8px rgba(119, 51, 150, .7); }
-.site-header .sister-logo.fuk img { width: 30px; height: auto; }
+.site-header .sister-logo.fuk { box-shadow: 0 8px 24px -8px rgba(168, 85, 247, .45); }
+.site-header .sister-logo.fuk img { width: 44px; height: 44px; }
 .site-header .sister-logo.dammit img { width: 44px; height: 44px; }
 .site-header .sister b { display: block; color: #f5f5f5; font-size: .95rem; line-height: 1.3; }
 .site-header .sister small { display: block; font-size: .75rem; line-height: 1.4; }

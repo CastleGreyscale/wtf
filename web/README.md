@@ -16,7 +16,7 @@ python3 -m http.server -d web 8080    # then open http://127.0.0.1:8080
 | `css/header.css` | Header, nav and the **Sisters** menu (FUK and DAMMIT; add new siblings as more `.sister` entries). |
 | `css/landing.css` | Everything else. Tokens are at the top. |
 | `js/landing.js` | Reveal-on-scroll, copy buttons, sisters menu, and the five demos. |
-| `images/` | `wtf_wordmark.svg` (header and footer), `wtf_mark.svg` (same as `favicon.svg`), `og_img.png` (1200×630 link preview), `sisters/` (FUK's and DAMMIT's marks, as their own sites show them). |
+| `images/` | `wtf_wordmark.svg` (header and footer), `wtf_mark.svg` (same as `favicon.svg`), `og_img.png` (1200×630 link preview), `sisters/` (FUK's, DAMMIT's and the CUSS marks, copied from the CUSS site's `web/images/`). |
 
 ## The logo
 
@@ -26,6 +26,10 @@ itself. So `wtf_wordmark.svg` and `wtf_mark.svg` are outlines: they came from th
 the VectorCraft master (`assets/branding/cuss/wtf.vectorcraft`), turned into paths with
 `pdftocairo -svg`, and filled with the brand orange. Don't put the font on the site. To change
 the logo, export it again from VectorCraft the same way.
+
+`wtf_mark.svg` follows DAMMIT's mark, like every CUSS app mark: the letters in the brand
+orange on near-black with 12% of the orange mixed in (`#26170E`). The CUSS site's
+`web/images/apps/` holds all four; copy from there.
 
 ## The demos
 
