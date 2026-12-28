@@ -486,9 +486,10 @@ mod tests {
 
     #[test]
     fn frames_by_number() {
-        let f = |p: &str, n| frame_of(Path::new(p), n).map(|p| p.to_string_lossy().into_owned());
-        assert_eq!(f("/s/plate.####.exr", 42).as_deref(), Some("/s/plate.0042.exr"));
-        assert_eq!(f("/s/a#b_#.jpg", 7).as_deref(), Some("/s/a#b_7.jpg"));
+        // As paths: Windows joins with `\`.
+        let f = |p: &str, n| frame_of(Path::new(p), n);
+        assert_eq!(f("/s/plate.####.exr", 42), Some("/s/plate.0042.exr".into()));
+        assert_eq!(f("/s/a#b_#.jpg", 7), Some("/s/a#b_7.jpg".into()));
         assert_eq!(f("/s/plain.jpg", 7), None);
     }
 
