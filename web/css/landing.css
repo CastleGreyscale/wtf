@@ -271,6 +271,8 @@ code, kbd { font-family: var(--mono); }
 .section-head p a, .fine a { color: var(--accent-text); text-decoration: none; }
 .section-head p a:hover, .fine a:hover { text-decoration: underline; }
 
+/* Evens out the lines above the tied last words (tieTail in landing.js). */
+main p, .ticks li > span, .roadmap li, .reqs small, .foot-brand p, .foot-base span, .sister em, .lane li span { text-wrap: pretty; }
 .fine { font-size: .85rem; color: var(--dim); line-height: 1.6; }
 .fine code { font-size: .8rem; color: var(--muted); }
 

@@ -18,7 +18,7 @@ python3 -m http.server -d web 8080    # then open http://127.0.0.1:8080
 | `index.html` | The page. Canonical, `og:url` and `og:image` assume `https://wtf-ai.io/`. |
 | `css/header.css` | Header, nav and the **Sisters** menu (FUK and DAMMIT; add new siblings as more `.sister` entries). |
 | `css/landing.css` | Everything else. Tokens are at the top. |
-| `js/landing.js` | Reveal-on-scroll, copy buttons, sisters menu, and the five demos. |
+| `js/landing.js` | Reveal-on-scroll, copy buttons, sisters menu, the five demos, and `tieTail`, which keeps the last line of a text block from being one or two words. |
 | `media/` | The shots in the demos (see below). |
 | `images/` | `wtf_wordmark.svg` (header and footer), `wtf_mark.svg` (same as `favicon.svg`), `og_img.png` (1200×630 link preview), `sisters/` (FUK's, DAMMIT's and the CUSS marks, copied from the CUSS site's `web/images/`). |
 

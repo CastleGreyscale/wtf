@@ -28,6 +28,33 @@
         document.querySelectorAll('.reveal').forEach((el) => el.classList.add('in'));
     }
 
+    /* ---------------- no short last lines ----------------
+       Ties the last few words of each text block together, so no line is left
+       holding just one or two. It reads the copy as written, so edit it freely. */
+    const tieTail = (el, minWords = 3, maxChars = 30) => {
+        const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walk.nextNode()) nodes.push(walk.currentNode);
+        const text = nodes.map((n) => n.data).join('').trimEnd();
+        let cut = text.length, words = 0;
+        for (const t of [...text.matchAll(/\S+/g)].reverse()) {
+            if (words >= minWords || (words && text.length - t.index > maxChars)) break;
+            cut = t.index;
+            if (/[\p{L}\p{N}]/u.test(t[0])) words++;   // an arrow isn't a word
+        }
+        let at = 0;
+        for (const n of nodes) {
+            const from = Math.max(0, cut - at);
+            at += n.data.length;
+            // Commands stay as they are: a no-break space would break them when pasted.
+            if (from >= n.data.length || n.parentElement.closest('code')) continue;
+            n.data = n.data.slice(0, from)
+                + n.data.slice(from).replace(/\s+/g, '\u00a0').replace(/-(?=\w)/g, '-\u2060');
+        }
+    };
+    document.querySelectorAll('main p, .ticks li > span, .roadmap li, .reqs small, .foot-brand p, .foot-base span, .sister em, .lane li span')
+        .forEach((el) => tieTail(el));
+
     /* ---------------- sisters menu ----------------
        Hover opens it on pointer devices (CSS). Click/keyboard toggles .open. */
     const sis = document.querySelector('.sisters');
@@ -767,6 +794,7 @@
         function draw() {
             const T = TASKS[task], n = (runs[task] || 0) + 1;
             note.innerHTML = T.note;
+            tieTail(note);
             plan.innerHTML = '';
             rows = SEL.map((s) => {
                 const o = T.out(s, n);
