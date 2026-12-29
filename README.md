@@ -429,7 +429,9 @@ there quotes change nothing.
 
 The pill in the field picks what to look in: **Seen+said** (both), **Seen**
 (pictures only) or **Said** (transcripts only). Pick one when a search for a
-picture brings in speech you didn't want, or the other way round.
+picture brings in speech you didn't want, or the other way round. It stays as
+you left it, also after a restart; when it finds nothing, the page says what
+wasn't searched, with a button to search both.
 
 Transcripts made before this get their meaning worked out on the first
 search, once.
