@@ -9,3 +9,9 @@
 __pycache__/
 /ai/.pytest_cache
 /ai/.ruff_cache
+
+selects.txt
+
+# The website's pictures live on the site, not in git
+/web/images/
+/web/media/

@@ -18,13 +18,13 @@
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://wtf-ai.io/">
     <meta property="og:title" content="WTF - Where's The Footage?">
-    <meta property="og:description" content="A sequence-aware media browser for VFX: one shot, not 240 files. RAM playback through ACES, pulls, proxies and search by what's seen and said.">
+    <meta property="og:description" content="A sequence-aware media browser for VFX: one shot, not 420 files. RAM playback through ACES, pulls, proxies and search by what's seen and said.">
     <meta property="og:image" content="https://wtf-ai.io/images/og_img.png">
 
     <!-- Twitter -->
     <meta property="twitter:card" content="summary_large_image">
     <meta property="twitter:title" content="WTF - Where's The Footage?">
-    <meta property="twitter:description" content="A sequence-aware media browser for VFX: one shot, not 240 files. RAM playback through ACES, pulls, proxies and search by what's seen and said.">
+    <meta property="twitter:description" content="A sequence-aware media browser for VFX: one shot, not 420 files. RAM playback through ACES, pulls, proxies and search by what's seen and said.">
     <meta property="twitter:image" content="https://wtf-ai.io/images/og_img.png">
 
     <!-- Structured Data -->
@@ -115,8 +115,8 @@
 <section class="hero">
     <div class="wrap hero-inner">
         <a class="pill" href="#search"><b>NEW</b> Search footage by what's seen and said</a>
-        <h1>240 frames. <em>One shot.</em></h1>
-        <p class="hero-sub">WTF is a media browser for VFX and post. It shows an image sequence as the one shot it is, gaps and all, plays it from RAM through an ACES view, pulls it into your project and turns it into reviews, proxies and subtitles. It reads your asset server and never writes to it.</p>
+        <h1>One browser to <em>rule them all.</em></h1>
+        <p class="hero-sub">WTF is a media browser for VFX and post. Find it, play it, pull it into your project. Your server stays exactly as you left it.</p>
         <div class="hero-cta">
             <a class="btn btn-primary" href="#install">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
@@ -134,7 +134,7 @@
         <div class="window reveal" id="browser">
             <div class="window-bar">
                 <div class="window-title">WTF · <b>/mnt/assets/rain_street/plates</b></div>
-                <div class="window-tag">drawn in your browser</div>
+                <div class="window-tag">shots made in FUK</div>
             </div>
             <div class="browser">
                 <aside class="places" aria-label="Places">
@@ -174,8 +174,8 @@
         <div class="split-copy reveal">
             <div class="section-head">
                 <div class="eyebrow" data-n="01">Browse &amp; pull</div>
-                <h2>A sequence is one thing. So is every gap in it.</h2>
-                <p>WTF groups numbered frames into one item with its range and every missing frame. The header is read without decoding a pixel: channels, layers, compression, colour space, timecode. Copy the path the way your app wants it, or pull the whole shot into your project.</p>
+                <h2>It’s a sequence, not 420 files.</h2>
+                <p>A sequence shows up as one item, with its range, its header and every missing frame.</p>
             </div>
             <ul class="ticks">
                 <li><span><b>Patterns your apps read.</b> <code>####</code>, <code>%04d</code> or <code>$F4</code>, or Nuke Read nodes with their frame range, ready to paste into the Node Graph.</span></li>
@@ -188,7 +188,7 @@
 
         <div class="demo reveal" id="seq-demo">
             <div class="demo-bar">
-                <span class="demo-file"><b>sh010_plate.####.exr</b> · 238 of 240 frames</span>
+                <span class="demo-file"><b>sh010_plate.####.exr</b> · 418 of 420 frames</span>
                 <div class="seg sm" role="group" aria-label="Copy as">
                     <button type="button" data-copyas="hash" class="hot" aria-pressed="true">####</button>
                     <button type="button" data-copyas="printf" class="hot" aria-pressed="false">%04d</button>
@@ -197,9 +197,9 @@
                     <button type="button" data-copyas="pull" class="hot" aria-pressed="false">Pull</button>
                 </div>
             </div>
-            <div class="framestrip" role="img" aria-label="Frames 1001 to 1240; 1131 and 1132 are missing">
+            <div class="framestrip" role="img" aria-label="Frames 1001 to 1420; 1131 and 1132 are missing">
                 <canvas aria-hidden="true"></canvas>
-                <div class="framestrip-scale"><span>1001</span><span class="gap-lbl">1131–1132 missing</span><span>1240</span></div>
+                <div class="framestrip-scale"><span>1001</span><span class="gap-lbl">1131–1132 missing</span><span>1420</span></div>
             </div>
             <div class="clip">
                 <div class="clip-head"><span class="clip-what">Copy path</span><button type="button" class="copy" data-copy-clip>Copy</button></div>
@@ -207,11 +207,11 @@
             </div>
             <dl class="header-table" aria-label="Read from the file header">
                 <div><dt>Format</dt><dd>OpenEXR · half float · PIZ</dd></div>
-                <div><dt>Size</dt><dd>3840 × 2160 · data window = display</dd></div>
+                <div><dt>Size</dt><dd>3840 × 1646 · data window = display</dd></div>
                 <div><dt>Channels</dt><dd>R G B A · depth.Z</dd></div>
                 <div><dt>Colour</dt><dd>ACEScg <small>from the header</small></dd></div>
                 <div><dt>Timecode</dt><dd>01:00:41:17 · 24 fps</dd></div>
-                <div><dt>Frames</dt><dd>1001–1240 · <span class="miss">1131–1132 missing</span></dd></div>
+                <div><dt>Frames</dt><dd>1001–1420 · <span class="miss">1131–1132 missing</span></dd></div>
             </dl>
         </div>
     </div>
@@ -222,7 +222,7 @@
     <div class="wrap split flip">
         <div class="demo reveal" id="viewer" tabindex="0" aria-label="Large view demo. J, K and L play, Left and Right step.">
             <div class="demo-bar">
-                <span class="demo-file"><b>sh040_street.####.exr</b> · 1001–1072 · Linear Rec.709</span>
+                <span class="demo-file"><b>sh040_flamethrower.####.exr</b> · 1001–1124 · Linear Rec.709</span>
                 <div class="seg sm" role="group" aria-label="View">
                     <button type="button" data-view="aces" class="hot" aria-pressed="true">ACES 1.0 SDR</button>
                     <button type="button" data-view="untonemapped" class="hot" aria-pressed="false">Un-tone-mapped</button>
@@ -234,7 +234,7 @@
                 <div class="hud"><span class="hud-frame">1001</span><span class="hud-speed"></span></div>
                 <div class="missing-msg" hidden>Frame <b></b> is missing</div>
             </div>
-            <div class="scrub" role="slider" tabindex="0" aria-label="Frame" aria-valuemin="1001" aria-valuemax="1072" aria-valuenow="1001">
+            <div class="scrub" role="slider" tabindex="0" aria-label="Frame" aria-valuemin="1001" aria-valuemax="1124" aria-valuenow="1001">
                 <canvas aria-hidden="true"></canvas>
             </div>
             <div class="transport">
@@ -243,7 +243,7 @@
                     <button type="button" data-key="k" aria-label="Play or pause (K)"><kbd>K</kbd><svg class="i-pause" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
                     <button type="button" data-key="l" aria-label="Play forward (L)"><kbd>L</kbd><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg></button>
                 </div>
-                <span class="time">1001 / 1072</span>
+                <span class="time">1001 / 1124</span>
                 <span class="transport-note">Click here, then J K L and the arrows work as in WTF.</span>
             </div>
             <div class="readout">&nbsp;</div>
@@ -252,16 +252,16 @@
         <div class="split-copy reveal">
             <div class="section-head">
                 <div class="eyebrow" data-n="02">View &amp; play</div>
-                <h2>Plays from RAM. Looks the way it will in Nuke.</h2>
-                <p>Space opens the selection large. Frames fill RAM from the playhead, so stepping and J/K/L playback are instant once they're in, like a compositor's RAM preview. EXR goes through OCIO's own ACES views, as Resolve or Nuke set up for ACES show it on an sRGB monitor.</p>
+                <h2>ACES and EXRs and RAM previews, oh my!</h2>
+                <p>Frames load into RAM and show through an ACES view, so you can step, scrub and J/K/L without waiting.</p>
             </div>
             <ul class="ticks">
-                <li><span><b>A scrub bar that tells you things.</b> Green for what's in RAM, red for missing frames. Step onto a gap and it says so.</span></li>
+                <li><span><b>A scrub bar that tells you things.</b> Space opens the selection large. Green for what's in RAM, red for missing frames. Step onto a gap and it says so.</span></li>
                 <li><span><b>ACES everywhere.</b> Grid, hover-scrub, detail panel, large view and playback all use the same view: ACES 1.0 or 2.0 SDR. The configs are built in, so there's no OCIO to install.</span></li>
                 <li><span><b>Camera log, graded.</b> Tell it a clip is LogC, S-Log3, Log3G10, V-Log, Apple Log or another, and it shows graded instead of flat.</span></li>
                 <li><span><b>Pixels when you need them.</b> It opens from a picture about 2.5K across. Zoom past that and the full-resolution frame loads.</span></li>
             </ul>
-            <p class="fine" style="margin-top:1rem">The demo renders scene-linear frames in your browser, fills a RAM cache from the playhead and tone-maps with a close fit of ACES 1.0. WTF uses OCIO's transforms themselves. In WTF a 4K H.264 clip fills at 160+ frames a second, 4K ProRes from a share at about 110. <a href="https://github.com/CastleGreyscale/wtf#keys" target="_blank" rel="noopener">All the keys &rarr;</a></p>
+            <p class="fine" style="margin-top:1rem">The demo fills a RAM cache in your browser from the playhead. Its frames are small SDR pictures, taken back to linear with a close fit of ACES 1.0 so the views differ as they would on an EXR. WTF uses OCIO's transforms themselves. In WTF a 4K H.264 clip fills at 160+ frames a second, 4K ProRes from a share at about 110. <a href="https://github.com/CastleGreyscale/wtf#keys" target="_blank" rel="noopener">All the keys &rarr;</a></p>
         </div>
     </div>
 </section>
@@ -272,8 +272,8 @@
         <div class="split-copy reveal">
             <div class="section-head">
                 <div class="eyebrow" data-n="03">Tasks</div>
-                <h2>Reviews, proxies and frames. Nothing overwritten.</h2>
-                <p>Select files, sequences or whole folders and pick a task. WTF lists every output name before anything runs, then works through them with ffmpeg in the background, a couple at a time, with progress, cancel and try again.</p>
+                <h2>Media Encoder?<br>I hardly know her.</h2>
+                <p>Pick files, sequences or whole folders, check the output names, and ffmpeg works through them in the background.</p>
             </div>
             <ul class="ticks">
                 <li><span><b>Proxies where Resolve looks.</b> Half-size ProRes Proxy in <code>Proxy/</code> under the source's own name. A proxy newer than its source is left alone, so running it again on a folder only makes what's new.</span></li>
@@ -321,11 +321,11 @@
             </div>
             <div class="search-box">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                <span class="search-q" aria-live="polite">night exterior wet street</span>
+                <span class="search-q" aria-live="polite">cigarette</span>
                 <kbd>Ctrl F</kbd>
             </div>
             <div class="chips" role="group" aria-label="Example searches">
-                <button type="button" data-q="0" aria-pressed="true">night exterior wet street</button>
+                <button type="button" data-q="0" aria-pressed="true">cigarette</button>
                 <button type="button" data-q="1" aria-pressed="false">money problems</button>
                 <button type="button" data-q="2" aria-pressed="false">sunset over dunes</button>
             </div>
@@ -336,8 +336,8 @@
         <div class="split-copy reveal">
             <div class="section-head">
                 <div class="eyebrow" data-n="04">Search &amp; transcripts</div>
-                <h2>Find a shot by what's in it, or what's said in it.</h2>
-                <p>Index folders once, overnight if you like, and search them by description. Transcribe interviews and search what's said, by its exact words or by its meaning, in 100+ languages. It all runs on your own GPU.</p>
+                <h2>WTF did I put that shot?</h2>
+                <p>Search by what's in the picture or what's said, in 100+ languages, on your own GPU.</p>
             </div>
             <ul class="ticks">
                 <li><span><b>Seen.</b> SigLIP 2 looks at each item's frames: one for a still, one every 4 s of video, one every 96 frames of a sequence. Right-click a picture for <b>Find similar</b>.</span></li>
@@ -355,8 +355,8 @@
     <div class="wrap">
         <div class="section-head reveal">
             <div class="eyebrow" data-n="05">Under the hood</div>
-            <h2>Built on what the studio already trusts.</h2>
-            <p>A Rust core with a Tauri and React UI, the same stack as the rest of CUSS. ffmpeg for pictures and sound, OCIO's own ACES configs for colour, and open models checked for commercial use.</p>
+            <h2>Nothing weird under the hood.</h2>
+            <p>A Rust core, ffmpeg for pictures and sound, OCIO's ACES configs for colour, and open models checked for commercial use.</p>
         </div>
         <div class="lineup reveal">
             <div class="lane">
@@ -404,8 +404,8 @@
     <div class="wrap">
         <div class="section-head reveal">
             <div class="eyebrow" data-n="06">Works with your tools</div>
-            <h2>Between the asset server and the comp.</h2>
-            <p>WTF runs beside your file manager, not instead of your apps. It hands each one what it expects.</p>
+            <h2>Plays well with others.</h2>
+            <p>WTF hands each app what it expects.</p>
         </div>
         <div class="cards">
             <a class="card reveal" href="https://fuk-ai.io/" target="_blank" rel="noopener">
@@ -438,7 +438,7 @@
     <div class="wrap">
         <div class="section-head reveal">
             <div class="eyebrow" data-n="07">Principles</div>
-            <h2>Built like FUK, for your footage.</h2>
+            <h2>House rules.</h2>
         </div>
         <div class="principles">
             <div class="principle reveal">
@@ -474,8 +474,8 @@
     <div class="wrap">
         <div class="section-head reveal">
             <div class="eyebrow" data-n="08">Status</div>
-            <h2>Where it's at.</h2>
-            <p>Active development. Everything above is built. What's left is mostly time in real projects.</p>
+            <h2>WTF is it up to?</h2>
+            <p>Everything above is built. What's left is mostly time in real projects.</p>
         </div>
 
         <div class="status reveal">
@@ -519,13 +519,13 @@
         <div class="split-copy reveal">
             <div class="section-head">
                 <div class="eyebrow" data-n="09">Get started</div>
-                <h2>Build it, then point it at a show.</h2>
-                <p>There's no installer yet, so WTF builds from source with Rust and bun. Pictures need ffmpeg: if FUK or DAMMIT is installed, WTF finds theirs. Search and transcripts are an optional extra. <a href="https://github.com/CastleGreyscale/wtf#build-and-run" target="_blank" rel="noopener">Full build guide &rarr;</a></p>
+                <h2>Build it.<br>Point it at a show.</h2>
+                <p>There's no installer yet, so it builds from source with Rust and bun. <a href="https://github.com/CastleGreyscale/wtf#build-and-run" target="_blank" rel="noopener">Full build guide &rarr;</a></p>
             </div>
             <dl class="reqs">
                 <div class="req"><dt>System</dt><dd>Linux or Windows 10/11<small>WebKitGTK 4.1 on Linux · WebView2 on Windows</small></dd></div>
                 <div class="req"><dt>Build</dt><dd>Rust 1.93+ and bun<small>Visual Studio Build Tools on Windows</small></dd></div>
-                <div class="req"><dt>Pictures</dt><dd>ffmpeg + ffprobe<small>PNG, JPEG and TIFF work without</small></dd></div>
+                <div class="req"><dt>Pictures</dt><dd>ffmpeg + ffprobe<small>WTF finds FUK's or DAMMIT's if installed · PNG, JPEG and TIFF work without</small></dd></div>
                 <div class="req"><dt>AI, optional</dt><dd>NVIDIA GPU + uv<small>driver 580+ for CUDA 13</small></dd></div>
             </dl>
         </div>

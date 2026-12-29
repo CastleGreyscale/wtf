@@ -339,7 +339,7 @@ code, kbd { font-family: var(--mono); }
 .framestrip { padding: .9rem .85rem .5rem; background: var(--panel); }
 .framestrip canvas { width: 100%; height: 34px; }
 .framestrip-scale { position: relative; display: flex; justify-content: space-between; margin-top: .4rem; font: .66rem/1 var(--mono); color: var(--dim); }
-.framestrip-scale .gap-lbl { position: absolute; left: 54.2%; transform: translateX(-50%); color: var(--red); white-space: nowrap; }
+.framestrip-scale .gap-lbl { position: absolute; left: 31.2%; transform: translateX(-50%); color: var(--red); white-space: nowrap; }
 .clip { margin: .4rem .85rem .85rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); overflow: hidden; }
 .clip-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .45rem .5rem .45rem .75rem; border-bottom: 1px solid var(--line-soft); font: .68rem/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
 .clip-text { padding: .75rem; min-height: 4.9rem; overflow-x: auto; font: .8rem/1.55 var(--mono); color: var(--text); white-space: pre; }
@@ -440,7 +440,7 @@ code, kbd { font-family: var(--mono); }
 }
 .chips button:hover { color: var(--text); border-color: var(--line-hi); }
 .chips button[aria-pressed="true"] { color: var(--accent-text); border-color: rgba(var(--accent-a),.45); background: rgba(var(--accent-a),.08); }
-.hits { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8rem .7rem; padding: .85rem; min-height: 300px; align-content: start; }
+.hits { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8rem .7rem; padding: .85rem; min-height: 300px; max-height: 580px; overflow-y: auto; scrollbar-width: thin; align-content: start; }
 .hit { animation: rise .35s ease both; min-width: 0; }
 .hit .thumb .where { position: absolute; right: 4px; bottom: 4px; padding: .16rem .3rem; border-radius: 3px; font: 500 .56rem/1 var(--mono); color: #fff; background: rgba(0,0,0,.65); }
 .hit-name { margin-top: .4rem; font-size: .74rem; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

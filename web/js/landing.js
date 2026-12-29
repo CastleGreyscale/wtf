@@ -1,11 +1,10 @@
 /* WTF landing page: the browser, sequence, viewer, tasks and search demos.
-   No footage is shipped. Every picture is rendered here from a few small
-   scene-linear "plates" (a rainy street at night, desert dunes at dusk, a
-   forest, an interview room), with real highlights well over 1.0, and shown
-   through the same choice of views WTF offers: an ACES 1.0 SDR look (Stephen
-   Hill's fit of the RRT + sRGB ODT, MIT licence, from his BakingLab), the
-   un-tone-mapped sRGB view, or no view at all. WTF itself uses OCIO's own
-   ACES transforms; this fit is close, not identical.
+   The shots in media/ were made in FUK: a poster and a 20-frame scrub sheet for
+   each clip in the hero, the viewer's frames, and stills for the search. The
+   other pictures are rendered here from small scene-linear "plates" (dunes at
+   dusk, an interview room) through an ACES 1.0 SDR look (Stephen Hill's fit of
+   the RRT + sRGB ODT, MIT licence, from his BakingLab). WTF itself uses OCIO's
+   own ACES transforms; this fit is close, not identical.
    The viewer demo really does what WTF's large view does: it fills a RAM
    cache from the playhead, plays from it with J/K/L, drops frames that
    aren't in yet, and flags missing frames on the scrub bar. */
@@ -108,6 +107,39 @@
         d[i + 3] = 255;
     }
 
+    /* The viewer's frames are SDR pictures. Undoing the ACES fit gives scene-linear
+       values that look the same through it, with the fire over 1.0. */
+    const LIN = new Float32Array(256);
+    for (let i = 0; i < 256; i++) { const v = i / 255; LIN[i] = v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+    const UNRRT = new Float32Array(1025);
+    for (let i = 0; i <= 1024; i++) {
+        const y = Math.min(i / 1024, 0.92);      // higher, and clipped yellows come back green
+        const a = 1 - 0.983729 * y, b = 0.0245786 - 0.4329510 * y, c = -0.000090537 - 0.238081 * y;
+        UNRRT[i] = Math.max(0, (-b + Math.sqrt(b * b - 4 * a * c)) / (2 * a));
+    }
+    const unrrt = (y) => UNRRT[(clamp(y, 0, 1) * 1024 + 0.5) | 0];
+    function inv3(m) {
+        const [a, b, c, d, e, f, g, h, i] = m;
+        const A = e * i - f * h, B = f * g - d * i, C = d * h - e * g, det = a * A + b * B + c * C;
+        return [A, c * h - b * i, b * f - c * e, B, a * i - c * g, c * d - a * f, C, b * g - a * h, a * e - b * d].map((v) => v / det);
+    }
+    const UNIN = inv3([0.59719, 0.35458, 0.04823, 0.07600, 0.90834, 0.01566, 0.02840, 0.13383, 0.83777]);
+    const UNOUT = inv3([1.60475, -0.53108, -0.07367, -0.10208, 1.10813, -0.00605, -0.00327, -0.07276, 1.07602]);
+    /** Turn display-ready pixels back into linear, in place, then show them through `view`. */
+    function reView(d, view) {
+        const I = UNIN, O = UNOUT, px = [0, 0, 0];
+        for (let i = 0; i < d.length; i += 4) {
+            const r = LIN[d[i]], g = LIN[d[i + 1]], b = LIN[d[i + 2]];
+            const x = unrrt(O[0] * r + O[1] * g + O[2] * b);
+            const y = unrrt(O[3] * r + O[4] * g + O[5] * b);
+            const z = unrrt(O[6] * r + O[7] * g + O[8] * b);
+            px[0] = I[0] * x + I[1] * y + I[2] * z;
+            px[1] = I[3] * x + I[4] * y + I[5] * z;
+            px[2] = I[6] * x + I[7] * y + I[8] * z;
+            display(px, view, d, i);
+        }
+    }
+
     /* =====================================================================
        Scenes: each returns a function (u, v, px) for frame time t in [0, 1]
        ===================================================================== */
@@ -116,89 +148,6 @@
     const fract = (x) => x - Math.floor(x);
 
     const SCENES = {
-        /* A rainy street at night: lamps, lit windows, a car's headlights,
-           all reflected in the wet road. Lamps peak around 20, headlights 40. */
-        street(t, seed) {
-            const H = 0.6;
-            const lamps = [];
-            for (let i = 0; i < 4; i++) lamps.push([0.09 + 0.27 * i + 0.05 * hash(seed * 3 + i), 0.33 + 0.03 * hash(seed + i * 7)]);
-            const bld = [];
-            for (let b = 0; b < 8; b++) bld.push(0.12 + 0.3 * hash(b * 3.7 + seed * 11));
-            const cx = -0.14 + 1.26 * t, cy = 0.7;
-            const heads = [[cx + 0.1, cy - 0.006], [cx + 0.085, cy - 0.002]];
-            const rainT = t * 2.4;
-            return (u, v, px) => {
-                let r, g, b;
-                if (v < H) {
-                    const s = v / H;
-                    r = 0.012 + 0.018 * s; g = 0.016 + 0.02 * s; b = 0.035 + 0.03 * s;
-                    const gl = Math.exp(-(H - v) * 16);
-                    r += 0.09 * gl; g += 0.05 * gl; b += 0.02 * gl;
-                    const bi = Math.min(7, Math.floor(u * 8)), top = H - bld[bi];
-                    if (v > top) {
-                        r = 0.006; g = 0.006; b = 0.008;
-                        const wx = u * 48, wy = (v - top) * 44;
-                        const fx = wx - Math.floor(wx), fy = wy - Math.floor(wy);
-                        if (fx > 0.28 && fx < 0.72 && fy > 0.3 && fy < 0.78) {
-                            const id = Math.floor(wx) * 97 + Math.floor(wy) * 13 + seed * 31;
-                            if (hash(id) > 0.6) {
-                                const k = 0.2 + 1.4 * hash(id + 0.5);
-                                if (hash(id + 1.3) > 0.8) { r += 0.45 * k; g += 0.6 * k; b += 0.9 * k; } else { r += k; g += 0.62 * k; b += 0.3 * k; }
-                            }
-                        }
-                    }
-                } else {
-                    const d = (v - H) / (1 - H);
-                    r = 0.006 + 0.012 * d; g = 0.006 + 0.012 * d; b = 0.008 + 0.014 * d;
-                    // lane dashes in perspective
-                    const lane = Math.abs((u - 0.5) * A) - (v - H) * 0.05;
-                    if (lane < (v - H) * 0.035 && fract((1 / (v - H + 0.02)) * 0.6 + t * 3) < 0.5) { r += 0.03; g += 0.03; b += 0.028; }
-                }
-                for (let i = 0; i < 4; i++) {
-                    const lx = lamps[i][0], ly = lamps[i][1];
-                    if (v > ly && v < H + 0.004 && Math.abs((u - lx) * A) < 0.0024) { r = 0.004; g = 0.004; b = 0.005; }
-                }
-                if (v > cy - 0.04 && v < cy + 0.012 && u > cx && u < cx + 0.1) { r = 0.004; g = 0.004; b = 0.005; }
-                const refl = v > H ? 0.6 * (1 - 0.5 * (v - H) / (1 - H)) : 0;
-                const vm = 2 * H - v;
-                for (let i = 0; i < 4; i++) {
-                    const lx = lamps[i][0], ly = lamps[i][1];
-                    const dx = (u - lx) * A, dy = v - ly, d2 = dx * dx + dy * dy;
-                    if (d2 < 0.08) {
-                        const k = 20 * Math.exp(-d2 * 5000) + 1.1 * Math.exp(-d2 * 90);
-                        r += k; g += 0.62 * k; b += 0.3 * k;
-                    }
-                    if (refl) {
-                        const rx = dx * 2.2, ry = (vm - ly) * 0.28, rd = rx * rx + ry * ry;
-                        if (rd < 0.03) { const k = refl * 5 * Math.exp(-rd * 700); r += k; g += 0.62 * k; b += 0.3 * k; }
-                    }
-                }
-                for (let i = 0; i < 2; i++) {
-                    const hx = heads[i][0], hy = heads[i][1];
-                    const dx = (u - hx) * A, dy = v - hy, d2 = dx * dx + dy * dy;
-                    if (d2 < 0.08) {
-                        const k = 40 * Math.exp(-d2 * 9000) + 1.4 * Math.exp(-d2 * 160);
-                        r += 0.85 * k; g += 0.92 * k; b += k;
-                    }
-                    if (u > hx && dy > -0.02 && dy < 0.05) {          // the beam on the wet road ahead
-                        const k = 0.5 * Math.exp(-(dy - 0.02) * (dy - 0.02) * 2500) * Math.exp(-(u - hx) * 5);
-                        r += 0.85 * k; g += 0.92 * k; b += k;
-                    }
-                    if (refl) {
-                        const rx = dx * 2.6, ry = (vm - hy) * 0.3, rd = rx * rx + ry * ry;
-                        if (rd < 0.03) { const k = refl * 7 * Math.exp(-rd * 900); r += 0.85 * k; g += 0.92 * k; b += k; }
-                    }
-                }
-                const col = Math.floor(u * 240), fu = u * 240 - col;
-                if (fu < 0.12) {
-                    const pos = hash(col * 0.77 + seed) + rainT * (0.7 + 0.6 * hash(col * 1.31));
-                    const fr = fract(v * 1.3 - pos);
-                    if (fr < 0.05) { const k = 0.06 * (1 - fr / 0.05); r += k; g += 1.05 * k; b += 1.2 * k; }
-                }
-                px[0] = r; px[1] = g; px[2] = b;
-            };
-        },
-
         /* Dunes at dusk, backlit by a low sun (about 60 at its core). */
         desert(t, seed) {
             const H = 0.6;
@@ -223,47 +172,6 @@
                         break;
                     }
                 }
-                px[0] = r; px[1] = g; px[2] = b;
-            };
-        },
-
-        /* A misty forest, backlit by the sun behind the trees (about 1.6 at
-           its brightest), trunks fading into the haze with distance. */
-        forest(t, seed) {
-            const trunks = [];
-            for (let i = 0; i < 16; i++) {
-                const dp = 0.15 + 0.85 * hash(i * 9.7 + seed);
-                trunks.push([hash(i * 5.1 + seed), 0.003 + 0.022 * dp * (0.6 + 0.6 * hash(i * 2.3 + seed)), dp]);
-            }
-            trunks.sort((p, q) => p[2] - q[2]);
-            const sx = 0.55 + 0.2 * hash(seed + 4);
-            return (u, v, px) => {
-                const up = 1 - v;
-                const gu = u - sx, gv = v - 0.28;
-                const sun = Math.exp(-(gu * gu * 7 + gv * gv * 6));
-                const mist = 0.35 + 0.65 * up;
-                let r = (0.08 + 1.5 * sun) * mist, g = (0.11 + 1.45 * sun) * mist, b = (0.08 + 1.0 * sun) * mist;
-                const ground = 0.76 + 0.025 * Math.sin(u * 9 + seed);
-                if (v > ground) {
-                    const k = Math.exp(-(v - ground) * 9);
-                    r = 0.02 + 0.12 * k; g = 0.028 + 0.14 * k; b = 0.012 + 0.08 * k;
-                }
-                for (let i = 0; i < trunks.length; i++) {
-                    const x0 = trunks[i][0], wd = trunks[i][1], dp = trunks[i][2];
-                    const xx = fract(x0 - t * 0.1 * dp);
-                    const e = (u - xx) / wd;
-                    if (e > -1 && e < 1 && v < ground + 0.07 * dp) {
-                        const rim = Math.max(0, Math.abs(e) - 0.6) * 2.5 * sun * 1.4;
-                        const fog = Math.pow(1 - dp, 1.4) * 0.9;
-                        r = (0.018 + rim) * (1 - fog) + r * fog;
-                        g = (0.016 + 0.95 * rim) * (1 - fog) + g * fog;
-                        b = (0.01 + 0.7 * rim) * (1 - fog) + b * fog;
-                    }
-                }
-                const canopy = 0.1 + 0.06 * Math.sin(u * 31 + seed) * Math.sin(u * 7) + 0.03 * Math.sin(u * 83);
-                if (v < canopy) { const k = clamp((canopy - v) * 30, 0, 1); r = r * (1 - k) + 0.012 * k; g = g * (1 - k) + 0.024 * k; b = b * (1 - k) + 0.01 * k; }
-                const sh = Math.sin(Math.atan2(v - 0.05, u - sx) * 22 + seed);
-                if (sh > 0.8 && v > 0.12) { const k = (sh - 0.8) * 1.2 * up * (0.2 + sun); r += k; g += 0.92 * k; b += 0.65 * k; }
                 px[0] = r; px[1] = g; px[2] = b;
             };
         },
@@ -337,6 +245,27 @@
         }
     }
 
+    /* Pictures from media/, each fetched once. */
+    const pics = new Map();
+    function pic(name) {
+        if (!pics.has(name)) {
+            pics.set(name, new Promise((done, fail) => {
+                const im = new Image();
+                im.onload = () => done(im);
+                im.onerror = fail;
+                im.src = `media/${name}.webp`;
+            }));
+        }
+        return pics.get(name);
+    }
+    /** Draw `im` (or its sx, sy, sw, sh part) whole inside the canvas, as WTF fits a thumbnail. */
+    function fit(canvas, im, sx = 0, sy = 0, sw = im.naturalWidth, sh = im.naturalHeight) {
+        const ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height;
+        const k = Math.min(w / sw, h / sh), dw = sw * k, dh = sh * k;
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(im, sx, sy, sw, sh, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    }
+
     function thumb(cls) {
         const t = el('div', 'thumb' + (cls ? ' ' + cls : ''));
         const c = document.createElement('canvas');
@@ -349,26 +278,26 @@
        ===================================================================== */
     const ITEMS = [
         {
-            kind: 'seq', name: 'sh010_plate.####.exr', badge: 'EXR', scene: 'street', seed: 1,
-            first: 1001, last: 1240, missing: [1131, 1132], frameSize: '31.4 MB', stem: 'sh010_plate', ext: 'exr',
-            meta: [['Format', 'OpenEXR · half · PIZ'], ['Size', '3840 × 2160'], ['Channels', 'R G B A · depth.Z'],
+            kind: 'seq', name: 'sh010_plate.####.exr', badge: 'EXR', pic: 'sh010',
+            first: 1001, last: 1420, missing: [1131, 1132], frameSize: '23.9 MB', stem: 'sh010_plate', ext: 'exr',
+            meta: [['Format', 'OpenEXR · half · PIZ'], ['Size', '3840 × 1646'], ['Channels', 'R G B A · depth.Z'],
                 ['Colour', 'ACEScg <small>from the header</small>'], ['Timecode', '01:00:41:17 · 24 fps'],
-                ['Frames', '238 of 240 · <span class="miss">1131–1132 missing</span>']],
+                ['Frames', '418 of 420 · <span class="miss">1131–1132 missing</span>']],
         },
         {
-            kind: 'seq', name: 'sh020_plate.####.exr', badge: 'EXR', scene: 'desert', seed: 2,
-            first: 1001, last: 1096, missing: [], frameSize: '24.9 MB', stem: 'sh020_plate', ext: 'exr',
-            meta: [['Format', 'OpenEXR · half · DWAA'], ['Size', '4096 × 2160'], ['Channels', 'R G B'],
+            kind: 'seq', name: 'sh020_plate.####.exr', badge: 'EXR', pic: 'sh020',
+            first: 1001, last: 1096, missing: [], frameSize: '18.9 MB', stem: 'sh020_plate', ext: 'exr',
+            meta: [['Format', 'OpenEXR · half · DWAA'], ['Size', '4096 × 1638'], ['Channels', 'R G B'],
                 ['Colour', 'Linear Rec.709 <small>(assumed)</small>'], ['Timecode', '02:14:08:03 · 24 fps'], ['Frames', '96 · none missing']],
         },
         {
-            kind: 'seq', name: 'sh030_cleanplate.####.dpx', badge: 'DPX', scene: 'forest', seed: 3,
-            first: 1001, last: 1150, missing: [], frameSize: '33.2 MB', stem: 'sh030_cleanplate', ext: 'dpx',
-            meta: [['Format', 'DPX · 10-bit'], ['Size', '3840 × 2160'], ['Transfer', 'Printing density'],
+            kind: 'seq', name: 'sh030_plate.####.dpx', badge: 'DPX', pic: 'sh030',
+            first: 1001, last: 1150, missing: [], frameSize: '32.4 MB', stem: 'sh030_plate', ext: 'dpx',
+            meta: [['Format', 'DPX · 10-bit'], ['Size', '3840 × 2112'], ['Transfer', 'Printing density'],
                 ['Colour', 'As stored'], ['Timecode', '03:02:11:00 · 25 fps'], ['Frames', '150 · none missing']],
         },
         {
-            kind: 'video', name: 'interview_A001.mov', badge: 'MOV', scene: 'room', seed: 4, sub: '04:12 · 3840×2160', size: '41.6 GB',
+            kind: 'video', name: 'interview_A001.mov', badge: 'MOV', pic: 'interview', sub: '04:12 · 3840×2160', size: '41.6 GB',
             meta: [['Codec', 'ProRes 422 HQ · 10-bit'], ['Size', '3840 × 2160 · 23.976 fps'], ['Sound', '2 ch · 48 kHz · 24-bit'],
                 ['Timecode', '14:22:05:11'], ['Length', '00:04:12']],
         },
@@ -379,7 +308,7 @@
         { kind: 'dir', name: 'reference', sub: '23 items', meta: [['Folder', '23 items'], ['On', 'the server: read-only']] },
     ];
     const SAMPLES = 20;                 // hover-scrub frames per clip, as in WTF
-    const TW = 256, TH = 144;           // thumbnail canvas size
+    const TW = 320, TH = 180;           // thumbnail canvas size
     const frames = (it) => it.last - it.first + 1 - it.missing.length;
     const subline = (it) => {
         if (it.kind === 'seq') {
@@ -400,31 +329,6 @@
         cellsEl.setAttribute('role', 'listbox');
         cellsEl.setAttribute('aria-label', 'Items in this folder');
 
-        // Hover-scrub: a clip's 20 samples are made only when it's hovered:
-        // the one under the cursor first, then the rest, nearest first.
-        const scrubQueue = new Set();
-        let scrubbing = false;
-        function pumpScrub() {
-            if (scrubbing) return;
-            scrubbing = true;
-            const step = () => {
-                const t0 = performance.now();
-                for (const job of scrubQueue) {
-                    const it = job.it;
-                    let best = -1, bd = 1e9;
-                    for (let i = 0; i < SAMPLES; i++) {
-                        if (!it.samples[i] && Math.abs(i - it.want) < bd) { best = i; bd = Math.abs(i - it.want); }
-                    }
-                    if (best < 0 || !it.hovered) { scrubQueue.delete(job); continue; }
-                    it.samples[best] = render(it.scene, TW, TH, best / (SAMPLES - 1), it.seed, 'aces');
-                    if (best === it.want) it.ctx.putImageData(it.samples[best], 0, 0);
-                    if (performance.now() - t0 > 8) break;
-                }
-                if (scrubQueue.size) requestAnimationFrame(step); else scrubbing = false;
-            };
-            requestAnimationFrame(step);
-        }
-
         let selected = 0;
         const cellEls = [];
         ITEMS.forEach((it, idx) => {
@@ -440,27 +344,28 @@
                 box.appendChild(el('span', 'badge', it.badge));
                 if (it.kind === 'audio') drawWave(canvas, it.seed);
                 else {
-                    it.ctx = canvas.getContext('2d');
-                    it.samples = new Array(SAMPLES).fill(null);
-                    it.poster = render(it.scene, TW, TH, 6 / (SAMPLES - 1), it.seed, 'aces');
-                    it.samples[6] = it.poster;
-                    it.ctx.putImageData(it.poster, 0, 0);
+                    // Hover-scrub: a clip's 20 samples (one 5 × 4 sheet) are fetched only when it's hovered.
+                    it.want = -1;
+                    const poster = () => pic(it.pic).then((im) => { if (it.want < 0) fit(canvas, im); }).catch(() => {});
+                    const sample = () => pic(it.pic + '_scrub').then((im) => {
+                        if (it.want < 0) return;
+                        const w = im.naturalWidth / 5, h = im.naturalHeight / 4;
+                        fit(canvas, im, (it.want % 5) * w, Math.floor(it.want / 5) * h, w, h);
+                    }).catch(() => {});
+                    poster();
                     const line = el('span', 'scrubline');
                     box.appendChild(line);
-                    const job = { it };
                     box.addEventListener('pointermove', (e) => {
                         const r = box.getBoundingClientRect();
                         const i = clamp(Math.floor(((e.clientX - r.left) / r.width) * SAMPLES), 0, SAMPLES - 1);
                         line.style.width = ((i + 1) / SAMPLES) * 100 + '%';
-                        it.hovered = true;
                         if (i === it.want) return;
                         it.want = i;
-                        if (it.samples[i]) it.ctx.putImageData(it.samples[i], 0, 0);
-                        else { scrubQueue.add(job); pumpScrub(); }
+                        sample();
                     });
                     box.addEventListener('pointerleave', () => {
-                        it.hovered = false; it.want = -1;
-                        it.ctx.putImageData(it.poster, 0, 0);
+                        it.want = -1;
+                        poster();
                     });
                 }
             }
@@ -492,8 +397,8 @@
             if (it.canvas) {
                 const { box, canvas } = thumb();
                 canvas.width = TW; canvas.height = TH;
-                canvas.getContext('2d').drawImage(it.canvas, 0, 0);
-                if (it.poster) canvas.getContext('2d').putImageData(it.poster, 0, 0);
+                if (it.pic) pic(it.pic).then((im) => fit(canvas, im)).catch(() => {});
+                else canvas.getContext('2d').drawImage(it.canvas, 0, 0);
                 detailEl.appendChild(box);
             }
             detailEl.appendChild(el('h5', '', esc(it.name)));
@@ -556,7 +461,7 @@
     const seqDemo = document.getElementById('seq-demo');
     if (seqDemo) {
         const SRC = '/mnt/assets/rain_street/plates';
-        const D = { first: 1001, last: 1240, missing: [1131, 1132] };
+        const D = { first: 1001, last: 1420, missing: [1131, 1132] };
         const CLIPS = {
             hash: ['Copy path · ####', `${SRC}/sh010_plate.####.exr`],
             printf: ['Copy path · printf', `${SRC}/sh010_plate.%04d.exr`],
@@ -566,7 +471,7 @@
                 ` origfirst ${D.first}\n origlast ${D.last}\n origset true\n xpos 0\n ypos 0\n}`],
             pull: ['Pull to rain_street · Ctrl+P',
                 `from  ${SRC}/sh010_plate.####.exr\nto    ~/shows/rain_street/02_assets/02_images/sh010_plate/\n` +
-                `      238 files · 7.3 GB · each checked by size\n      logged in .wtf/pulls.toml`],
+                `      418 files · 10.0 GB · each checked by size\n      logged in .wtf/pulls.toml`],
         };
         const what = seqDemo.querySelector('.clip-what');
         const text = seqDemo.querySelector('.clip-text');
@@ -611,8 +516,8 @@
        ===================================================================== */
     const viewer = document.getElementById('viewer');
     if (viewer) {
-        const W = 512, H = 288;
-        const FIRST = 1001, LAST = 1072, N = LAST - FIRST + 1;
+        const W = 640, H = 360;
+        const FIRST = 1001, LAST = 1124, N = LAST - FIRST + 1;
         const MISSING = new Set([1041, 1042]);
         const stage = viewer.querySelector('.stage canvas');
         stage.width = W; stage.height = H;
@@ -630,19 +535,53 @@
         let view = 'aces';
         let cache = new Array(N).fill(null);
         let cached = 0, frame = FIRST, speed = 0, acc = 0, dropped = 0, shown = -1;
-        let fillStart = 0, fillDone = 0, fillMs = 0, visible = false, started = false;
+        let fillDone = 0, fillMs = 0, visible = false, started = false;
 
-        const tOf = (f) => (f - FIRST) / (N - 1);
+        const LANES = 6;                // frames on their way at once
+        const WARM = 24;                // a second in RAM before it plays by itself
+        const pending = new Set(), failed = new Set();
+        let gen = 0, autoplay = false;
+        const work = document.createElement('canvas');
+        work.width = W; work.height = H;
+        const wctx = work.getContext('2d', { willReadFrequently: true });
+        /** Fetch and decode one frame, put it through the view and keep it. */
+        async function load(f) {
+            const g = gen;
+            pending.add(f);
+            try {
+                const res = await fetch(`media/sh040/${f}.webp`);
+                if (!res.ok) throw new Error(res.status);
+                let pix = await createImageBitmap(await res.blob());
+                if (g !== gen) { pix.close(); return; }
+                if (view !== 'aces') {
+                    wctx.drawImage(pix, 0, 0, W, H);
+                    pix.close();
+                    pix = wctx.getImageData(0, 0, W, H);
+                    reView(pix.data, view);
+                }
+                cache[f - FIRST] = pix;
+                cached++; fillDone++;
+            } catch (_) {
+                if (g === gen) failed.add(f);
+            } finally {
+                if (g === gen) pending.delete(f);
+            }
+        }
+        function put(p) {
+            if (p instanceof ImageData) sctx.putImageData(p, 0, 0); else sctx.drawImage(p, 0, 0, W, H);
+        }
         function resetCache() {
+            gen++; pending.clear(); failed.clear();
+            cache.forEach((p) => p && p.close && p.close());
             cache = new Array(N).fill(null);
-            cached = 0; fillStart = performance.now(); fillDone = 0; shown = -1;
+            cached = 0; fillDone = 0; shown = -1;
         }
         /** Next frame to fill: from the playhead, in the play direction, wrapping. */
         function nextToFill() {
             const dir = speed < 0 ? -1 : 1;
             for (let k = 0; k < N; k++) {
                 const f = FIRST + ((((frame - FIRST) + dir * k) % N) + N) % N;
-                if (!MISSING.has(f) && !cache[f - FIRST]) return f;
+                if (!MISSING.has(f) && !cache[f - FIRST] && !pending.has(f) && !failed.has(f)) return f;
             }
             return -1;
         }
@@ -680,12 +619,7 @@
                 sctx.fillStyle = '#2b2b2b'; sctx.fillRect(0, 0, W, H);
                 shown = frame;
             } else if (cache[i] && shown !== frame) {
-                sctx.putImageData(cache[i], 0, 0);
-                shown = frame;
-            } else if (!cache[i] && speed === 0 && shown !== frame) {
-                // Paused on a frame that isn't in yet: make it now, as WTF does on a step.
-                cache[i] = render('street', W, H, tOf(frame), 7, view); cached++;
-                sctx.putImageData(cache[i], 0, 0);
+                put(cache[i]);
                 shown = frame;
             }
             hudFrame.textContent = frame;
@@ -709,14 +643,11 @@
             if (!visible) { last = 0; requestAnimationFrame(tick); return; }
             const dt = last ? Math.min(0.1, (now - last) / 1000) : 0;
             last = now;
-            // Fill RAM from the playhead, within a slice of this frame's time.
-            const t0 = performance.now();
+            // Fill RAM from the playhead, a few frames at a time.
             let f;
-            while (performance.now() - t0 < 9 && (f = nextToFill()) >= 0) {
-                const s = performance.now();
-                cache[f - FIRST] = render('street', W, H, tOf(f), 7, view);
-                cached++; fillDone++; fillMs += performance.now() - s;
-            }
+            while (pending.size < LANES && (f = nextToFill()) >= 0) load(f);
+            if (pending.size) fillMs += dt * 1000;
+            if (autoplay && !started && cached >= WARM) { started = true; speed = 1; }
             if (speed) {
                 acc += dt * 24 * Math.abs(speed);
                 while (acc >= 1) {
@@ -769,7 +700,7 @@
         if ('IntersectionObserver' in window) {
             new IntersectionObserver((es) => {
                 visible = es.some((e) => e.isIntersecting);
-                if (visible && !started && !reduceMotion) { started = true; speed = 1; }
+                if (visible && !reduceMotion) autoplay = true;
             }, { threshold: 0.25 }).observe(viewer);
         } else visible = true;
         resetCache();
@@ -926,36 +857,39 @@
     const searchDemo = document.getElementById('search-demo');
     if (searchDemo) {
         // Example results. `why`: seen, said or both; `q` the line it matched.
-        const H = (name, folder, scene, seed, t, where, why, q, weak) => ({ name, folder, scene, seed, t, where, why, q, weak });
+        // The picture is one from media/, or a rendered scene as [scene, seed, t], or a waveform's seed.
+        const H = (name, folder, pict, where, why, q, weak) => ({ name, folder, pict, where, why, q, weak });
         const QUERIES = [
             {
-                text: 'night exterior wet street',
+                text: 'cigarette',
                 seen: [
-                    H('sh010_plate.####.exr', 'assets/rain_street/plates', 'street', 1, 0.3, '1067', 'seen'),
-                    H('sh040_street.####.exr', 'assets/rain_street/plates', 'street', 7, 0.6, '1033', 'seen'),
-                    H('broll_rain.mp4', 'assets/stock/city', 'street', 11, 0.15, '00:12', 'seen'),
-                    H('city_night_04.mov', 'assets/stock/city', 'street', 19, 0.85, '01:40', 'seen'),
+                    H('sh050_plate.####.dpx', 'assets/rain_street/plates', 'sh050', '1001', 'seen'),
+                    H('study_cat_037.png', 'assets/rain_street/stills', 'study_cat_037', '', 'seen'),
+                    H('redroom_022.png', 'assets/lookdev/redroom', 'redroom_022', '', 'seen'),
+                    H('gatonoir_12b.png', 'assets/gatonoir/selects', 'gatonoir_12b', '', 'seen'),
+                    H('bar_noir_001.png', 'assets/lookdev/bar', 'bar_noir_001', '', 'seen'),
+                    H('sh020_plate.####.exr', 'assets/rain_street/plates', 'sh020', '1001', 'seen'),
+                    H('gatonoir_b_09.png', 'assets/gatonoir/selects', 'gatonoir_b_09', '', 'seen'),
+                    H('neon_cross_014.png', 'assets/lookdev/neon', 'neon_cross_014', '', 'seen'),
                 ],
                 said: [
-                    H('interview_A001.mov', 'shows/rain_street/interviews', 'room', 4, 0.4, '02:51', 'said',
-                        'we shot the whole <mark>wet street</mark> sequence over two <mark>nights</mark>'),
-                    H('interview_B002.mov', 'shows/rain_street/interviews', 'room', 9, 0.7, '00:47', 'said',
-                        'after rain, after dark, the road turns into a mirror'),
+                    H('interview_A001.mov', 'shows/rain_street/interviews', 'interview', '00:02', 'said',
+                        'it was very hard to teach a cat to smoke <mark>cigarettes</mark>, but we didn’t want to use any CGI'),
                 ],
-                both: [0, 's0', 1, 2, 's1', 3],
+                both: [0, 's0', 1, 2, 3, 4, 5, 6, 7],
             },
             {
                 text: 'money problems',
                 seen: [
-                    H('office_insert_02.mov', 'assets/stock/office', 'room', 21, 0.2, '00:03', 'seen', null, true),
-                    H('sh020_plate.####.exr', 'assets/desert/plates', 'desert', 2, 0.5, '1040', 'seen', null, true),
+                    H('office_insert_02.mov', 'assets/stock/office', ['room', 21, 0.2], '00:03', 'seen', null, true),
+                    H('sh020_plate.####.exr', 'assets/desert/plates', ['desert', 2, 0.5], '1040', 'seen', null, true),
                 ],
                 said: [
-                    H('interview_A001.mov', 'shows/rain_street/interviews', 'room', 4, 0.2, '01:05', 'said',
+                    H('interview_A001.mov', 'shows/rain_street/interviews', 'interview', '01:05', 'said',
                         'the <mark>money</mark> side was always tight'),
-                    H('interview_B002.mov', 'shows/rain_street/interviews', 'room', 9, 0.55, '03:12', 'said',
+                    H('interview_B002.mov', 'shows/rain_street/interviews', ['room', 9, 0.55], '03:12', 'said',
                         'we ran out of budget halfway through the shoot'),
-                    H('producer_call.wav', 'shows/rain_street/audio', null, 6, 0, '00:22', 'said',
+                    H('producer_call.wav', 'shows/rain_street/audio', 6, '00:22', 'said',
                         'so the <mark>problem</mark> is the overage on day three'),
                 ],
                 both: ['s0', 's1', 's2', 0, 1],
@@ -963,13 +897,13 @@
             {
                 text: 'sunset over dunes',
                 seen: [
-                    H('sh020_plate.####.exr', 'assets/desert/plates', 'desert', 2, 0.1, '1012', 'seen'),
-                    H('dunes_drone_03.mov', 'assets/stock/desert', 'desert', 13, 0.55, '00:31', 'seen'),
-                    H('sh021_plate.####.exr', 'assets/desert/plates', 'desert', 17, 0.9, '1080', 'seen'),
-                    H('desert_timelapse.mov', 'assets/stock/desert', 'desert', 23, 0.3, '00:08', 'seen'),
+                    H('sh020_plate.####.exr', 'assets/desert/plates', ['desert', 2, 0.1], '1012', 'seen'),
+                    H('dunes_drone_03.mov', 'assets/stock/desert', ['desert', 13, 0.55], '00:31', 'seen'),
+                    H('sh021_plate.####.exr', 'assets/desert/plates', ['desert', 17, 0.9], '1080', 'seen'),
+                    H('desert_timelapse.mov', 'assets/stock/desert', ['desert', 23, 0.3], '00:08', 'seen'),
                 ],
                 said: [
-                    H('interview_A001.mov', 'shows/rain_street/interviews', 'room', 4, 0.8, '03:40', 'said',
+                    H('interview_A001.mov', 'shows/rain_street/interviews', 'interview', '03:40', 'said',
                         'we waited for golden hour out on the sand'),
                 ],
                 both: [0, 1, 's0', 2, 3],
@@ -992,14 +926,16 @@
                 const li = el('li', 'hit' + (h.weak ? ' weak' : ''));
                 li.style.animationDelay = `${i * 40}ms`;
                 const { box, canvas } = thumb();
-                canvas.width = 192; canvas.height = 108;
-                const key = `${h.scene}:${h.seed}:${h.t}`;
-                if (!h.scene) drawWave(canvas, h.seed);
+                const drawn = Array.isArray(h.pict);
+                canvas.width = drawn ? 192 : 384; canvas.height = drawn ? 108 : 216;
+                if (typeof h.pict === 'string') pic(h.pict).then((im) => fit(canvas, im)).catch(() => {});
+                else if (typeof h.pict === 'number') drawWave(canvas, h.pict);
                 else {
-                    if (!thumbs.has(key)) thumbs.set(key, render(h.scene, 192, 108, h.t, h.seed, 'aces'));
+                    const key = h.pict.join(':'), [scene, seed, t] = h.pict;
+                    if (!thumbs.has(key)) thumbs.set(key, render(scene, 192, 108, t, seed, 'aces'));
                     canvas.getContext('2d').putImageData(thumbs.get(key), 0, 0);
                 }
-                box.appendChild(el('span', 'where', esc(h.where)));
+                if (h.where) box.appendChild(el('span', 'where', esc(h.where)));
                 li.appendChild(box);
                 li.appendChild(el('div', 'hit-name', esc(h.name)));
                 const sub = el('div', 'hit-sub');
@@ -1010,7 +946,7 @@
                 hits.appendChild(li);
             });
             const weak = list.filter((h) => h.weak).length;
-            readout.innerHTML = `<span><b>${list.length}</b> results</span>` + (
+            readout.innerHTML = `<span><b>${list.length}</b> ${list.length === 1 ? 'result' : 'results'}</span>` + (
                 mode === 'both' ? '<span>seen and said, ranked together (RRF, k = 60)</span>'
                     : mode === 'seen' ? '<span>pictures only: SigLIP 2</span>' : '<span>transcripts only: exact words + meaning</span>') +
                 (weak ? `<span class="warn">${weak === list.length ? 'nothing close by eye: try Said' : `${weak} weak`}</span>` : '');
