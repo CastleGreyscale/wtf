@@ -8,7 +8,7 @@ const plural = (n, one, many = `${one}s`) => `${thousands(n)} ${n === 1 ? one : 
  * into one, matches past the most it answers, those config.toml's
  * `[ai] exclude` leaves out, and weak ones. Nothing is left out unsaid.
  */
-export default function SearchNote({ cwd, count, stacked, unstacked, onUnstack, onClosest, onExcluded, onIndex }) {
+export default function SearchNote({ cwd, count, stacked, unstacked, onUnstack, onClosest, onExcluded, onBoth, onIndex }) {
   const { name, within, missing, of, total = 0, more, excluded = 0, looked = 0, heard = 0 } = cwd.results;
   const { q, look, unindexed } = cwd.source?.search ?? {};
   const button = (label, onClick) => (
@@ -78,10 +78,13 @@ export default function SearchNote({ cwd, count, stacked, unstacked, onUnstack, 
     const ways = [look !== 'said' && 'Index for search (pictures)', look !== 'seen' && 'Transcribe (what\'s said)'];
     hint = `Right-click files or folders → Tasks → ${ways.filter(Boolean).join(' or ')}.`;
   }
+  // The pill stays as it was left, and is easily forgotten.
+  const half = q && { said: ["Only what's said was searched", 'Search pictures too'], seen: ['Only pictures were searched', "Search what's said too"] }[look];
   return (
     <div className="wtf-search-none">
       <strong>{title}</strong>
       <span>{hint}</span>
+      {half && <span>{half[0]}. {button(half[1], onBoth)}</span>}
       {leftOut && <span>{leftOut}. {button('Include them', onExcluded)}</span>}
       {more && button('Show closest anyway', onClosest)}
     </div>

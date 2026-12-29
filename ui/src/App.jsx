@@ -5,7 +5,7 @@ import { current, useListing, useView } from './useListing.js';
 import {
   EMPTY, all, inOrder, range, remapSel, single, these, toggle,
 } from './selection.js';
-import Header from './components/Header.jsx';
+import Header, { LOOK_KEY } from './components/Header.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import Tabs from './components/Tabs.jsx';
 import Grid from './components/Grid.jsx';
@@ -446,6 +446,11 @@ export default function App() {
   /** The search on show, with its weak matches too: a place of its own, so Back undoes it. */
   const showClosest = () => go({ search: { ...cwd.source.search, closest: true } });
   const showExcluded = () => go({ search: { ...cwd.source.search, excluded: true } });
+  /** The search on show, in pictures and what's said, and so from now on. */
+  const searchBoth = () => {
+    localStorage.setItem(LOOK_KEY, 'all');
+    go({ search: { ...cwd.source.search, look: 'all' } });
+  };
   const showUnindexed = (dir) => go({ search: { within: dir, unindexed: true } });
   const findSimilar = (item) => go({ search: { like: item, within: null } });
   /** A result in its own folder, selected there. */
@@ -1153,6 +1158,7 @@ export default function App() {
               onUnstack={() => setUnstacked((s) => (s === 'all' ? null : 'all'))}
               onClosest={showClosest}
               onExcluded={showExcluded}
+              onBoth={searchBoth}
               onIndex={() => indexItems(every.map((i) => items.current[i]))}
             />
           )}
