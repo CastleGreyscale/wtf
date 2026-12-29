@@ -18,7 +18,7 @@ const LOOKS = {
   said: ['Said', 'Only what\'s said in transcripts: click for both'],
 };
 const NEXT_LOOK = { all: 'seen', seen: 'said', said: 'all' };
-const LOOK_KEY = 'wtf.search.look';
+export const LOOK_KEY = 'wtf.search.look';
 
 function SearchField({ cwd, onSearch, searchRef }) {
   const results = cwd?.results;
