@@ -37,13 +37,20 @@ Part of the Castle Greyscale toolset with FUK and DAMMIT.
     (they're watched); server shares are re-read every 30 s, names only,
     and the NFS client's own folder cache (`acdirmax`, 60 s by default) can
     add to that. The selection and scroll position stay put.
-  - Rename (F2, in place), move (cut and paste, or drag onto a folder or a
-    sidebar place) and move to the trash (Delete), for several items at
-    once (Ctrl/Shift+click). A sequence counts as one item: renaming
+  - New folder (the header's button, or right-click on empty space), rename
+    (F2, in place), copy and paste, move (cut and paste, or drag onto a
+    folder or a sidebar place) and move to the trash (Delete), for several
+    items at once (Ctrl/Shift+click). A sequence counts as one item: renaming
     `plate.####.exr` renames every frame, and a failure part way puts back
-    the frames already done. Ctrl+Z undoes renames and moves, and brings
-    trashed files back from the trash.
-  - Never on a server share: those stay read-only.
+    the frames already done. Ctrl+Z undoes renames and moves, brings
+    trashed files back from the trash, moves a pasted copy to the trash and
+    removes a new folder that's still empty.
+  - Cut and copied files are on the system's clipboard: paste them in your
+    file manager, or its files here. Copies run in the footer's transfers,
+    with pause and cancel, beside any pulls. Pasted in the same folder, a
+    copy gets a new name (`ref_copy.mov`, `plate_copy.####.exr`); anywhere
+    else, nothing already there is replaced.
+  - Never on a server share: those stay read-only. Copying from one works.
   - Open with: apps from `config.toml` (below) with sequence-aware
     commands, plus, on Linux, the desktop's installed apps for the type
     (your default first). Double-click uses a configured `default`, else
@@ -625,10 +632,12 @@ its last frame: its date, and its size times the number of frames.
 | Arrows, Home/End, Page Up/Down | Move the selection (Shift extends it) |
 | Ctrl+click, Shift+click, Ctrl+A | Add to the selection, select a range, select all |
 | Enter, double-click | Open a folder or file |
+| Ctrl+Shift+N | New folder |
 | F2 | Rename |
+| Ctrl+C, then Ctrl+V | Copy (in the same folder too, under a new name) |
 | Ctrl+X, then Ctrl+V | Move (cut, then paste in another folder) |
 | Delete | Move to the trash |
-| Ctrl+Z | Undo the last rename, move or trash |
+| Ctrl+Z | Undo the last new folder, rename, move, copy or trash |
 | Ctrl+Shift+C | Copy the selection's paths (a sequence's as `####`) |
 | Ctrl+P | Pull the selection to the project |
 | Ctrl+T | Run a task on the selection (the last one used) |

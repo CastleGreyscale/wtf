@@ -1,5 +1,5 @@
-//! Local file operations (spec: local file ops): rename, move, move to the
-//! trash, and a session undo stack for all three.
+//! Local file operations (spec: local file ops): new folder, rename, move,
+//! copy, move to the trash, and a session undo stack for them all.
 //!
 //! - Server shares are read-only to WTF: every operation classifies the
 //!   folders it would write to and refuses a share before touching
@@ -10,14 +10,20 @@
 //! - Renames and moves of several files check every destination first, and
 //!   undo the ones already done if a later one fails, so a sequence is
 //!   never left half renamed.
+//! - Copies run in the transfer queue (`pull`), for its progress, pause and
+//!   cancel; what's worked out here is where they land. A copy pasted beside
+//!   its original gets a name of its own (`plate_copy.####.exr`).
 //! - Undo reverses the last operation: renames and moves move back,
-//!   trashed files are restored from the trash.
+//!   trashed files are restored from the trash, copies go to the trash, and
+//!   a new folder goes if it's still empty.
 
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::config::Verify;
+use crate::pull::{self, CopyRequest, JobId, Puller};
 use crate::seq::parse_frame;
 use crate::storage;
 
@@ -138,18 +144,33 @@ enum Done {
     /// Files put in the trash: their absolute paths, as the trash records
     /// them, and when (Unix seconds, a second early to be safe).
     Trashed { what: String, paths: Vec<PathBuf>, since: i64, dir: Option<PathBuf>, names: Vec<String> },
+    /// A copy given to the queue, and what it makes: files and folders.
+    Copied { job: JobId, made: Vec<PathBuf>, dir: PathBuf },
+    /// A new folder.
+    Made(PathBuf),
 }
 
 /// The session's undo stack. One per app.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Ops {
     history: Mutex<Vec<Done>>,
     /// Held while an operation runs: two at once could each pass the other's
     /// clash checks.
     running: Mutex<()>,
+    /// The transfer queue, which does the copying.
+    copies: OnceLock<Arc<Puller>>,
 }
 
 impl Ops {
+    /// Copy through `queue` from now on (once, at startup).
+    pub fn copy_through(&self, queue: Arc<Puller>) {
+        let _ = self.copies.set(queue);
+    }
+
+    fn unfinished(&self, job: JobId) -> bool {
+        self.copies.get().is_some_and(|q| q.unfinished(job))
+    }
+
     fn one_at_a_time(&self) -> std::sync::MutexGuard<'_, ()> {
         self.running.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -164,10 +185,102 @@ impl Ops {
 
     /// What Undo would undo, for the menu: "Undo rename".
     pub fn undo_label(&self) -> Option<String> {
-        let h = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        let mut h = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        self.drop_empty_copies(&mut h);
         h.last().map(|d| match d {
             Done::Moved { what, .. } | Done::Trashed { what, .. } => format!("Undo {what}"),
+            Done::Copied { .. } => "Undo copy".into(),
+            Done::Made(_) => "Undo new folder".into(),
         })
+    }
+
+    /// Copies that left nothing (cancelled before the first file, or
+    /// deleted since) aren't worth an undo.
+    fn drop_empty_copies(&self, h: &mut Vec<Done>) {
+        while let Some(Done::Copied { job, made, .. }) = h.last()
+            && !self.unfinished(*job)
+            && !made.iter().any(|p| p.symlink_metadata().is_ok())
+        {
+            h.pop();
+        }
+    }
+
+    /// Make a folder in `dir`, named "New folder" or the first "New folder 2",
+    /// "New folder 3"... that's free; the UI then asks for its name.
+    pub fn new_folder(&self, dir: &Path) -> Result<Outcome, String> {
+        let _running = self.one_at_a_time();
+        writable(dir)?;
+        for n in 1.. {
+            let name = if n == 1 { "New folder".to_owned() } else { format!("New folder {n}") };
+            let path = dir.join(&name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => {
+                    self.push(Done::Made(path));
+                    return Ok(Outcome {
+                        message: String::new(),
+                        dir: Some(dir.to_path_buf()),
+                        select: vec![name],
+                    });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("Couldn't make a folder in {}: {e}", dir.display())),
+            }
+        }
+        unreachable!("some name is free")
+    }
+
+    /// Queue a copy of items into the folder `dest`; they can be anywhere,
+    /// a server share too. In their own folder they get new names
+    /// (`free_name`); elsewhere a clash stops it, as for a move.
+    pub fn copy_to(&self, targets: &[Target], dest: &Path, verify: Verify) -> Result<Outcome, String> {
+        let _running = self.one_at_a_time();
+        let queue = self.copies.get().ok_or("Nothing here can copy")?;
+        if targets.is_empty() {
+            return Err("Nothing to copy".into());
+        }
+        if !dest.is_dir() {
+            return Err(format!("Not a folder: {}", dest.display()));
+        }
+        writable(dest)?;
+        let dest_real = std::fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf());
+        // What this and copies still running will make counts as there.
+        let mut taken = queue.claimed();
+        let mut pairs = Vec::new();
+        let mut names = Vec::new();
+        for t in targets {
+            let dir = t.dir().ok_or("Can't copy a drive or root folder")?;
+            let files = t.files()?;
+            if let Target::Path(p) = t
+                && p.is_dir()
+                && std::fs::canonicalize(p).is_ok_and(|real| dest_real.starts_with(real))
+            {
+                return Err(format!("Can't copy {} into itself", p.display()));
+            }
+            let (name, landing) = if same_dir(dir, dest) {
+                free_name(t, &files, dest, &taken)?
+            } else {
+                let to = files.iter().filter_map(|f| Some(dest.join(f.file_name()?))).collect();
+                (t.display_name(), to)
+            };
+            for (from, to) in files.into_iter().zip(landing) {
+                if to.symlink_metadata().is_ok() || !taken.insert(to.clone()) {
+                    return Err(format!("{} already exists", to.display()));
+                }
+                pairs.push((from, to));
+            }
+            names.push(name);
+        }
+        let originals: Vec<String> = targets.iter().map(Target::display_name).collect();
+        let source = match targets {
+            [one] => pull::source_text(one),
+            many => many[0].dir().map_or_else(String::new, |d| d.to_string_lossy().into_owned()),
+        };
+        let made = pairs.iter().map(|(_, to)| to.clone()).collect();
+        let name = count_text(&originals);
+        let message = format!("Copying {name} to {}", folder_name(dest));
+        let job = queue.copy(CopyRequest { name, source, dest: dest.to_path_buf(), pairs, verify })?;
+        self.push(Done::Copied { job, made, dir: dest.to_path_buf() });
+        Ok(Outcome { message, dir: Some(dest.to_path_buf()), select: names })
     }
 
     /// Rename one item. For a sequence, `new_name` is a pattern with the
@@ -295,8 +408,36 @@ impl Ops {
     /// Undo the last operation.
     pub fn undo(&self) -> Result<Outcome, String> {
         let _running = self.one_at_a_time();
-        let done = self.history.lock().unwrap_or_else(|e| e.into_inner()).pop().ok_or("Nothing to undo")?;
+        let done = {
+            let mut h = self.history.lock().unwrap_or_else(|e| e.into_inner());
+            self.drop_empty_copies(&mut h);
+            if let Some(Done::Copied { job, .. }) = h.last()
+                && self.unfinished(*job)
+            {
+                return Err("That copy hasn't finished: cancel it in the footer's transfers first".into());
+            }
+            h.pop().ok_or("Nothing to undo")?
+        };
         match done {
+            Done::Copied { made, dir, .. } => {
+                writable(&dir)?;
+                let there: Vec<PathBuf> = made.into_iter().filter(|p| p.symlink_metadata().is_ok()).collect();
+                trash::delete_all(&there).map_err(|e| format!("Couldn't move the copy to the trash: {e}"))?;
+                Ok(Outcome { message: "Undid copy: it's in the trash".into(), dir: None, select: vec![] })
+            }
+            Done::Made(path) => {
+                if let Some(dir) = path.parent() {
+                    writable(dir)?;
+                }
+                // Only ever an empty folder: remove_dir refuses any other.
+                std::fs::remove_dir(&path).map_err(|e| match e.kind() {
+                    io::ErrorKind::DirectoryNotEmpty => {
+                        format!("{} isn't empty any more", folder_name(&path))
+                    }
+                    _ => format!("Couldn't remove {}: {e}", path.display()),
+                })?;
+                Ok(Outcome { message: "Undid new folder".into(), dir: None, select: vec![] })
+            }
             Done::Moved { what, pairs, back_dir, back } => {
                 let reverse: Vec<(PathBuf, PathBuf)> =
                     pairs.into_iter().rev().map(|(from, to)| (to, from)).collect();
@@ -350,6 +491,58 @@ fn restore(paths: &[PathBuf], since: i64) -> Result<(), String> {
 #[cfg(not(any(target_os = "windows", all(unix, not(target_os = "macos"), not(target_os = "ios")))))]
 fn restore(_paths: &[PathBuf], _since: i64) -> Result<(), String> {
     Err("Restore it from the trash by hand: this system has no way to do it from here".into())
+}
+
+/// A name for a copy of `t` beside it in `dir`, and where its `files` go:
+/// `ref_copy.mov`, then `ref_copy2.mov`; a copy's copy counts on from it. For
+/// a sequence it goes before the frame number: `plate_copy.####.exr`.
+fn free_name(
+    t: &Target,
+    files: &[PathBuf],
+    dir: &Path,
+    taken: &HashSet<PathBuf>,
+) -> Result<(String, Vec<PathBuf>), String> {
+    let free = |p: &Path| p.symlink_metadata().is_err() && !taken.contains(p);
+    for n in 1..10_000 {
+        let suffix = if n == 1 { "_copy".to_owned() } else { format!("_copy{n}") };
+        let (name, landing): (String, Vec<PathBuf>) = match t {
+            Target::Path(p) => {
+                let name = t.display_name();
+                let (stem, ext) = match name.rfind('.') {
+                    Some(dot) if dot > 0 && !p.is_dir() => name.split_at(dot),
+                    _ => (name.as_str(), ""),
+                };
+                let name = format!("{}{suffix}{ext}", original_stem(stem));
+                let to = dir.join(&name);
+                (name, vec![to])
+            }
+            Target::Sequence { prefix, padding, ext, .. } => {
+                let stem = prefix.trim_end_matches(['.', '_', '-', ' ']);
+                // Never straight onto the digits: `_copy2` would join them.
+                let sep = if stem.len() < prefix.len() { &prefix[stem.len()..] } else { "_" };
+                let new = format!("{}{suffix}{sep}", original_stem(stem));
+                let landing = files
+                    .iter()
+                    .filter_map(|f| {
+                        Some(dir.join(format!("{new}{}", f.file_name()?.to_str()?.strip_prefix(prefix)?)))
+                    })
+                    .collect();
+                (seq_name(&new, *padding, ext), landing)
+            }
+        };
+        if landing.len() == files.len() && landing.iter().all(|p| free(p)) {
+            return Ok((name, landing));
+        }
+    }
+    Err(format!("No free name for a copy of {}", t.display_name()))
+}
+
+/// `ref_copy2` → `ref`: what a copy was copied from.
+fn original_stem(stem: &str) -> &str {
+    match stem.trim_end_matches(|c: char| c.is_ascii_digit()).strip_suffix("_copy") {
+        Some(s) if !s.is_empty() => s,
+        _ => stem,
+    }
 }
 
 /// Refuse to write in a server share's folder.
@@ -505,12 +698,12 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
 }
 
 #[cfg(windows)]
-fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn copy_link(from: &Path, to: &Path) -> io::Result<()> {
     let target = std::fs::read_link(from)?;
     if std::fs::metadata(from).is_ok_and(|m| m.is_dir()) {
         std::os::windows::fs::symlink_dir(target, to)
@@ -750,6 +943,92 @@ mod tests {
     }
 
     #[test]
+    fn a_new_folder_takes_a_free_name_and_undoes_while_empty() {
+        let dir = temp("newfolder");
+        let ops = Ops::default();
+        assert_eq!(ops.new_folder(&dir).unwrap().select, ["New folder"]);
+        assert_eq!(ops.new_folder(&dir).unwrap().select, ["New folder 2"]);
+        assert_eq!(ops.undo_label().as_deref(), Some("Undo new folder"));
+        ops.undo().unwrap();
+        assert_eq!(names(&dir), ["New folder"]);
+        touch(&dir.join("New folder/kept.txt"));
+        assert!(ops.undo().unwrap_err().contains("isn't empty"));
+        assert!(dir.join("New folder/kept.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn copying() -> (Ops, Arc<Puller>) {
+        let (ops, queue) = (Ops::default(), Arc::new(Puller::start(|_| {})));
+        ops.copy_through(queue.clone());
+        (ops, queue)
+    }
+
+    fn finish(queue: &Puller) {
+        for _ in 0..1000 {
+            if queue.jobs().iter().all(|j| j.status.finished()) {
+                assert!(queue.jobs().iter().all(|j| j.error.is_none()), "{:?}", queue.jobs());
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("copies still running");
+    }
+
+    #[test]
+    fn copies_elsewhere_keep_their_names_and_refuse_clashes() {
+        let root = temp("copyto");
+        let (src, dest) = (root.join("src"), root.join("dest"));
+        std::fs::create_dir_all(src.join("sub/empty")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        for f in [1, 2] {
+            touch(&src.join(format!("p.{f:04}.exr")));
+        }
+        let (ops, queue) = copying();
+        let targets = [Target::Path(src.join("sub")), seq(&src, "p.")];
+        let out = ops.copy_to(&targets, &dest, Verify::Size).unwrap();
+        assert_eq!(out.message, "Copying 2 items to dest");
+        assert_eq!(out.select, ["sub", "p.####.exr"]);
+        // Again at once: the first has the names, whether or not it's done.
+        assert!(ops.copy_to(&targets, &dest, Verify::Size).unwrap_err().contains("already exists"));
+        finish(&queue);
+        assert_eq!(names(&dest), ["p.0001.exr", "p.0002.exr", "sub"]);
+        assert!(dest.join("sub/empty").is_dir());
+        assert_eq!(names(&src), ["p.0001.exr", "p.0002.exr", "sub"]);
+        let err = ops.copy_to(&[Target::Path(src.clone())], &src.join("sub"), Verify::Size).unwrap_err();
+        assert!(err.contains("into itself"), "{err}");
+        assert_eq!(ops.undo_label().as_deref(), Some("Undo copy"));
+        // Deleted by hand since: nothing left to undo.
+        std::fs::remove_dir_all(&dest).unwrap();
+        assert!(ops.undo_label().is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn copies_beside_the_original_get_new_names() {
+        let dir = temp("copyhere");
+        for n in ["ref.mov", "f1001.exr", "f1002.exr", "p.0001.exr", "p.0002.exr"] {
+            touch(&dir.join(n));
+        }
+        std::fs::create_dir(dir.join("v1.2")).unwrap();
+        let (ops, queue) = copying();
+        let copy = |t: Target| ops.copy_to(&[t], &dir, Verify::Size).unwrap().select.remove(0);
+        assert_eq!(copy(Target::Path(dir.join("ref.mov"))), "ref_copy.mov");
+        assert_eq!(copy(Target::Path(dir.join("ref.mov"))), "ref_copy2.mov");
+        assert_eq!(copy(Target::Path(dir.join("v1.2"))), "v1.2_copy");
+        assert_eq!(copy(seq(&dir, "p.")), "p_copy.####.exr");
+        assert_eq!(copy(seq(&dir, "f")), "f_copy_####.exr");
+        finish(&queue);
+        assert_eq!(copy(Target::Path(dir.join("ref_copy.mov"))), "ref_copy3.mov");
+        assert_eq!(copy(seq(&dir, "p_copy.")), "p_copy2.####.exr");
+        finish(&queue);
+        assert_eq!(std::fs::read(dir.join("p_copy2.0002.exr")).unwrap(), b"p.0002.exr");
+        // Each reads back as the sequence it was named as.
+        assert_eq!(seq(&dir, "p_copy2.").frames().unwrap().len(), 2);
+        assert_eq!(seq(&dir, "f_copy_").frames().unwrap().len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn copy_tree_then_remove_is_a_move() {
         // The cross-disk path, exercised on one disk.
         let root = temp("copytree");
@@ -784,6 +1063,18 @@ mod tests {
         let back = ops.undo().unwrap();
         assert_eq!(back.select, ["t.####.exr"]);
         assert_eq!(names(&base), ["keep.txt", "t.0001.exr", "t.0002.exr", "t.0003.exr"]);
+
+        // Undoing a copy trashes the copy, and only that.
+        let (ops, queue) = copying();
+        ops.copy_to(&[seq(&base, "t.")], &base, Verify::Size).unwrap();
+        finish(&queue);
+        assert_eq!(names(&base).len(), 7);
+        ops.undo().unwrap();
+        assert_eq!(names(&base), ["keep.txt", "t.0001.exr", "t.0002.exr", "t.0003.exr"]);
+        // Leave nothing of this test in the trash.
+        let real = std::fs::canonicalize(&base).unwrap();
+        let ours = trash::os_limited::list().unwrap().into_iter().filter(|i| i.original_parent == real);
+        trash::os_limited::purge_all(ours).unwrap();
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

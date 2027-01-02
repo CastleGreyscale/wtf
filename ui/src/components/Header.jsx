@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useState } from 'react';
 import {
-  ArrowUp, Briefcase, ChevronLeft, ChevronRight, Eye, FolderOpen, LayoutGrid, List, ListFilter, RefreshCw, Search,
+  ArrowUp, Briefcase, ChevronLeft, ChevronRight, Eye, FolderOpen, FolderPlus, LayoutGrid, List, ListFilter, RefreshCw, Search,
 } from 'lucide-react';
 
 const ICON = { size: 15, strokeWidth: 1.8, 'aria-hidden': true };
@@ -84,11 +84,11 @@ function SearchField({ cwd, onSearch, searchRef }) {
   );
 }
 
-/** Back / forward / up, the path field, search, the project, then refresh, hidden and view mode. */
+/** Back / forward / up, the path field, search, the project, then new folder, refresh, hidden and view mode. */
 const Header = forwardRef(function Header(
   {
     cwd, canBack, canForward, onBack, onForward, onUp, onPath, onRefresh, showHidden, onToggleHidden, view, onView,
-    project, onProject, onSearch, searchRef, filtering, onFilter,
+    project, onProject, onSearch, searchRef, filtering, onFilter, onNewFolder, noNewFolder,
   },
   pathRef,
 ) {
@@ -155,6 +155,16 @@ const Header = forwardRef(function Header(
         <span>{project ? project.name : 'No project'}</span>
       </button>
 
+      <button
+        type="button"
+        className="wtf-icon-btn"
+        title={noNewFolder ?? 'New folder (Ctrl+Shift+N)'}
+        aria-label="New folder"
+        disabled={!!noNewFolder}
+        onClick={onNewFolder}
+      >
+        <FolderPlus {...ICON} />
+      </button>
       <button type="button" className="wtf-icon-btn" title="Refresh (F5)" onClick={onRefresh}>
         <RefreshCw {...ICON} />
       </button>

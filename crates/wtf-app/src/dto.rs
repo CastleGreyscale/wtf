@@ -926,6 +926,23 @@ impl From<Outcome> for OutcomeDto {
     }
 }
 
+/// What's on the clipboard to paste.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasteDto {
+    /// Items: a sequence copied here is one, another app's files one each.
+    count: usize,
+    cut: bool,
+    /// Put there by this window.
+    ours: bool,
+}
+
+impl From<crate::clip::Held> for PasteDto {
+    fn from(h: crate::clip::Held) -> Self {
+        PasteDto { count: h.targets.len(), cut: h.cut, ours: h.ours }
+    }
+}
+
 /// An app in the Open with menu.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -961,6 +978,8 @@ impl From<wtf_core::project::Project> for ProjectDto {
 #[serde(rename_all = "camelCase")]
 pub struct PullJobDto {
     id: u64,
+    /// "pull" | "copy" (a paste)
+    kind: &'static str,
     name: String,
     source: String,
     dest: String,
@@ -981,6 +1000,7 @@ impl From<&wtf_core::pull::JobView> for PullJobDto {
     fn from(v: &wtf_core::pull::JobView) -> Self {
         PullJobDto {
             id: v.id,
+            kind: v.kind.name(),
             name: v.name.clone(),
             source: v.source.clone(),
             dest: path_str(&v.dest),
@@ -1947,9 +1967,10 @@ mod tests {
 
     #[test]
     fn a_pull_reaches_the_ui_in_its_shape() {
-        use wtf_core::pull::{JobView, Status};
+        use wtf_core::pull::{JobView, Kind, Status};
         let view = JobView {
             id: 7,
+            kind: Kind::Pull,
             name: "plate.####.exr".into(),
             source: "/srv/plate.####.exr".into(),
             dest: "/p/02_assets/02_images/plate".into(),
@@ -1967,6 +1988,7 @@ mod tests {
         // The keys Transfers.jsx reads.
         let keys = [
             "id",
+            "kind",
             "name",
             "source",
             "dest",
@@ -1986,6 +2008,7 @@ mod tests {
             assert!(v.get(k).is_some(), "no {k} in {v}");
         }
         assert_eq!(v["status"], "copying");
+        assert_eq!([Kind::Pull, Kind::Copy].map(Kind::name), ["pull", "copy"]);
         // Every status Transfers.jsx knows.
         let names: Vec<&str> = [
             Status::Queued,

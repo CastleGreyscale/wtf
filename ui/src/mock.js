@@ -122,6 +122,10 @@ export async function call(cmd, args) {
     case 'play_steer': return undefined;
     case 'play_cached': return playCached(args.session);
     case 'play_close': playing = null; return undefined;
+    case 'new_folder': return newFolderOp(args.dir);
+    case 'clip_set': clipboard = { targets: args.targets, cut: args.cut }; return undefined;
+    case 'clip_peek': return clipboard && { count: clipboard.targets.length, cut: clipboard.cut, ours: true };
+    case 'paste': return pasteOp(args.dest);
     case 'rename': return renameOp(args.target, args.newName);
     case 'move_items': return moveOp(args.targets, args.dest);
     case 'trash_items': return trashOp(args.targets);
@@ -752,6 +756,75 @@ function moveOp(targets, dest) {
   return { message: `Moved ${names.length === 1 ? names[0] : `${names.length} items`} to ${dest.split('/').pop()}`, dir: dest, select: names };
 }
 
+let clipboard = null; // { targets, cut }
+
+function newFolderOp(dir) {
+  refuseShare(dir);
+  const list = folderItems(dir);
+  let name = 'New folder';
+  for (let n = 2; list.some((i) => i.name === name); n++) name = `New folder ${n}`;
+  const made = folder(dir, name);
+  list.push(made);
+  disk.set(made.path, []);
+  undoStack.push({ label: 'Undo new folder', undo: () => { list.splice(list.indexOf(made), 1); return [null, []]; } });
+  touched(dir);
+  return { message: '', dir, select: [name] };
+}
+
+function pasteOp(dest) {
+  if (!clipboard) throw new Error('There are no files on the clipboard');
+  const { targets, cut } = clipboard;
+  if (cut) {
+    const out = moveOp(targets, dest);
+    clipboard = null;
+    return { ...out, message: `${out.message} · Ctrl+Z to undo` };
+  }
+  return copyOp(targets, dest);
+}
+
+/** A copy's item at its destination: beside the original, under a new name. */
+function copyOf(item, from, dest, n = 1) {
+  if (from !== dest) return item.remake(dest);
+  const tag = `_copy${n > 1 ? n : ''}`;
+  if (item.kind === 'seq') return item.remake(dest, item.seq.prefix.replace(/[._\- ]*$/, (sep) => `${tag}${sep || '_'}`));
+  const dot = item.kind === 'file' ? item.name.lastIndexOf('.') : -1;
+  return item.remake(dest, dot > 0 ? `${item.name.slice(0, dot)}${tag}${item.name.slice(dot)}` : `${item.name}${tag}`);
+}
+
+function copyOp(targets, dest) {
+  refuseShare(dest);
+  const taken = targets.map(take);
+  const list = folderItems(dest);
+  const there = (i) => list.some((x) => x.name === i.name);
+  const made = taken.map(({ item, dir }) => {
+    let n = 1;
+    let c = copyOf(item, dir, dest);
+    while (dir === dest && there(c)) c = copyOf(item, dir, dest, ++n);
+    if (there(c)) throw new Error(`${dest}/${c.name} already exists`);
+    return c;
+  });
+  const names = taken.map((t) => t.item.name);
+  const name = names.length === 1 ? names[0] : `${names.length} items`;
+  const files = taken.reduce((sum, { item }) => sum + (item.kind === 'seq' ? item.seq.count : 1), 0);
+  const job = {
+    id: nextJob++, kind: 'copy', name, source: taken[0].item.path, dest, project: null,
+    status: 'queued', files, filesDone: 0, filesSkipped: 0, bytes: files * 5e6, bytesDone: 0, rate: 0, error: null,
+    made,
+  };
+  jobs.push(job);
+  emit(job);
+  pump();
+  undoStack.push({
+    label: 'Undo copy',
+    undo: () => {
+      made.forEach((m) => list.includes(m) && list.splice(list.indexOf(m), 1));
+      touched(dest);
+      return [null, []];
+    },
+  });
+  return { message: `Copying ${name} to ${dest.split('/').pop()}`, dir: dest, select: made.map((m) => m.name) };
+}
+
 function trashOp(targets) {
   const taken = targets.map(take);
   taken.forEach((t) => refuseShare(t.dir));
@@ -848,7 +921,7 @@ function pullOp(targets, project, into) {
     const each = SIZES[item.ext] ?? 18_204;
     const files = item.kind === 'seq' ? item.seq.count : item.kind === 'dir' ? 4 : 1;
     const job = {
-      id: nextJob++, name: item.name, source: item.seq ? item.seq.patterns[0].full : item.path, dest, project,
+      id: nextJob++, kind: 'pull', name: item.name, source: item.seq ? item.seq.patterns[0].full : item.path, dest, project,
       status: 'queued', files, filesDone: 0, filesSkipped: 0, bytes: files * each, bytesDone: 0, rate: 0, error: null,
       item, target: t,
     };
@@ -861,7 +934,7 @@ function pullOp(targets, project, into) {
 }
 
 /** What crosses "IPC" for a job. */
-const view = ({ item, target, ...j }) => j;
+const view = ({ item, target, made, ...j }) => j;
 const emit = (job) => pullHandlers.forEach((h) => h(view(job)));
 
 export async function onPull(handler) {
@@ -932,7 +1005,12 @@ function pullControl(action, id) {
 
 /** The pulled item shows up in its destination, folders made on the way. */
 function land(job) {
-  const { item, dest, project } = job;
+  const { item, dest, project, made } = job;
+  if (made) { // a paste
+    folderItems(dest).push(...made);
+    touched(dest);
+    return;
+  }
   const mkdirs = (dir) => {
     if (dir === project) return;
     const parent = dir.slice(0, dir.lastIndexOf('/'));

@@ -174,7 +174,7 @@ function statusLine(j) {
     case 'paused': return `Paused · ${bytesText(j.bytesDone)} of ${bytesText(j.bytes)}`;
     case 'done':
       return `Done · ${files(j.files)}, ${bytesText(j.bytes)}${j.filesSkipped ? ` (${j.filesSkipped} already there)` : ''}`;
-    case 'cancelled': return 'Cancelled · files already copied stay; pulling again resumes';
+    case 'cancelled': return j.kind === 'copy' ? 'Cancelled · files already copied stay' : 'Cancelled · files already copied stay; pulling again resumes';
     case 'failed': return j.error || 'Failed';
     default: return j.status;
   }
@@ -206,13 +206,20 @@ export default function Transfers({ jobs, tasks = [], onClear, onOpenDest, onRev
   const framesDone = running.reduce((n, j) => n + j.framesDone, 0);
   const taskPct = frames ? Math.floor((framesDone / frames) * 100) : 0;
   const parts = [];
-  if (active.length) parts.push(`Pulling ${active.length}${bytes ? ` · ${pct}%` : ''}`);
+  if (active.length) {
+    const copies = active.filter((j) => j.kind === 'copy').length;
+    const doing = copies === active.length ? 'Copying' : copies ? 'Transferring' : 'Pulling';
+    parts.push(`${doing} ${active.length}${bytes ? ` · ${pct}%` : ''}`);
+  }
   if (running.length) parts.push(`${running.length === 1 ? '1 task' : `${running.length} tasks`}${frames ? ` · ${taskPct}%` : ''}`);
   if (!parts.length && failed + failedTasks) parts.push(`${failed + failedTasks} failed`);
   if (!parts.length) {
-    const pulled = jobs.filter((j) => j.status === 'done').length;
+    const done = jobs.filter((j) => j.status === 'done');
+    const copied = done.filter((j) => j.kind === 'copy').length;
+    const pulled = done.length - copied;
     const made = tasks.filter((j) => j.status === 'done').length;
     if (pulled) parts.push(`${pulled} pulled`);
+    if (copied) parts.push(`${copied} copied`);
     if (made) parts.push(`${made} made`);
   }
   const label = parts.join(' · ') || 'Transfers';

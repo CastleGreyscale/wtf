@@ -172,6 +172,14 @@ export const colourSpaces = () => (spaces ??= call('colour_spaces').catch((e) =>
 /** Say what an item's pixels are (a space's name), or null: what it says itself. */
 export const colourSet = (item, space) => call('colour_set', { target: targetOf(item), space });
 
+/** Make a folder in `dir`, under a free name: the one in `select`. */
+export const newFolder = (dir) => call('new_folder', { dir });
+/** Copy (or `cut`) `items` to the system's clipboard, as files. */
+export const clipSet = (items, cut) => call('clip_set', { targets: items.map(targetOf), cut });
+/** What a paste would bring, whoever copied it: { count, cut, ours }, or null. */
+export const clipPeek = () => call('clip_peek');
+/** Paste into `dest`: what was cut moves, a copy joins the transfers. */
+export const paste = (dest) => call('paste', { dest });
 export const rename = (item, newName) => call('rename', { target: targetOf(item), newName });
 export const moveItems = (items, dest) => call('move_items', { targets: items.map(targetOf), dest });
 export const trashItems = (items) => call('trash_items', { targets: items.map(targetOf) });

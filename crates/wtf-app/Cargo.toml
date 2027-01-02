@@ -25,6 +25,14 @@ serde = { version = "1", features = ["derive"] }
 cpal = "0.18.2"
 rtrb = "0.4.1"
 
+# Files on the clipboard, to and from file managers: GTK's on Linux (Tauri's
+# own gtk), Win32's on Windows.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+
+[target.'cfg(windows)'.dependencies]
+clipboard-win = { version = "5.4", features = ["std"] }
+
 [dev-dependencies]
 serde_json = "1"
 
