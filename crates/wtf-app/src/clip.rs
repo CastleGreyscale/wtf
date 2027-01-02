@@ -219,7 +219,7 @@ mod system {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn uris(paths: &[PathBuf]) -> Result<Vec<String>, String> {
     let uri = |p: &PathBuf| match tauri::Url::from_file_path(p) {
         Ok(u) => Ok(u.to_string()),
@@ -230,7 +230,7 @@ fn uris(paths: &[PathBuf]) -> Result<Vec<String>, String> {
 
 /// The local files among `lines`: another machine's (`smb://`) aren't ours
 /// to read.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn local<'a>(lines: impl Iterator<Item = &'a str>, cut: bool) -> Option<Files> {
     let paths: Vec<PathBuf> = lines
         .map(str::trim)
@@ -240,7 +240,7 @@ fn local<'a>(lines: impl Iterator<Item = &'a str>, cut: bool) -> Option<Files> {
     (!paths.is_empty()).then_some(Files { paths, cut })
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn parse_gnome(bytes: &[u8]) -> Option<Files> {
     let text = std::str::from_utf8(bytes).ok()?.trim_end_matches('\0');
     let (verb, rest) = text.split_once('\n')?;
@@ -251,12 +251,12 @@ fn parse_gnome(bytes: &[u8]) -> Option<Files> {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn parse_uris(bytes: &[u8]) -> Option<Files> {
     local(std::str::from_utf8(bytes).ok()?.trim_end_matches('\0').lines(), false)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
