@@ -27,8 +27,10 @@ Footage → Files to leave room for wider scope).
       `cuss/paths.py`.
     - `config`: `config.toml`.
     - `tools`: runs ffmpeg/ffprobe with a timeout.
-  - `ops` (M3): rename, move, trash and the session undo stack (`Ops`),
-    owned by the app. A sequence `Target` is (dir, prefix, padding, ext);
+  - `ops` (M3): new folder, rename, move, copy, trash and the session undo
+    stack (`Ops`), owned by the app. `copy_to` only works out where copies
+    land (`free_name`: `_copy`, `_copy2` beside the original) and gives the
+    job to `pull`; its undo waits for the job, then trashes what it made. A sequence `Target` is (dir, prefix, padding, ext);
     its frames are re-listed from disk when the operation runs. Every
     write checks `storage::classify`. Multi-file renames and moves check
     all destinations first and put back what was done if one fails.
@@ -51,8 +53,10 @@ Footage → Files to leave room for wider scope).
     target lands (`landing`: a sequence in its own folder, a folder as
     itself, a file in the base), and the manifest `.wtf/pulls.toml`
     (`Pulled`, appended as TOML text; `pulls` reads it back).
-  - `pull` (M4): `Puller`, one worker thread, one job at a time; the app
-    owns it and forwards each job change as the `pull` app event. Scan
+  - `pull` (M4): `Puller`, one job at a time per `Kind` (pulls, and pastes'
+    copies, each with a worker thread); the app owns it and forwards each
+    job change as the `pull` app event. A copy refuses anything at its
+    destinations on its first run, and brings empty folders and folder links. Scan
     first: a destination file of the same size is skipped (that's resume),
     a different size fails the job (no overwrite). Copies go through
     `<name>.wtfpart` in 4 MiB chunks, keep the mtime, are checked by size
@@ -284,8 +288,10 @@ Footage → Files to leave room for wider scope).
     acceptance tools.
 - `crates/wtf-app/` — the `wtf` binary: Tauri 2 shell.
   - `main.rs`: the commands `start_dir`, `places`, `open_dir`,
-    `want_thumbs`, `inspect`, `resolve_path`, the file operations `rename`,
-    `move_items`, `trash_items`, `undo`, `undo_label`, and open with:
+    `want_thumbs`, `inspect`, `resolve_path`, the file operations
+    `new_folder`, `rename`, `move_items`, `trash_items`, `undo`,
+    `undo_label`, the clipboard: `clip_set` (targets, cut), `clip_peek`,
+    `paste` (dest), and open with:
     `open_with_list`, `open_with`, `open_item` (double-click), and pulls:
     `project_for`, `project_at`, `pull_preview`, `pull`, `pull_jobs`,
     `pull_control`, `pulled`, `view_frame` (the large view: a
@@ -310,6 +316,12 @@ Footage → Files to leave room for wider scope).
     config.toml each call. It forwards
     core events to the current listing's Channel, and scopes the asset
     protocol to the cache folder.
+  - `clip.rs`: files on the system clipboard, both ways. Linux offers
+    `x-special/gnome-copied-files`, `text/uri-list`, KDE's cut flag and
+    text through GTK; Windows `CF_HDROP` + `Preferred DropEffect`. What WTF
+    copied comes back as its own targets (sequences) only while the
+    clipboard still holds exactly those files. Checked with the real app on
+    Xvfb against a GTK process; not yet on Wayland or Windows.
   - `dto.rs`: what crosses IPC. Display strings, including the metadata
     fact rows, are computed here, with the contract test. `tauri.conf.json`,
   `capabilities/`, `icons/` (generated from `assets/wtf_mark_1024.png` with

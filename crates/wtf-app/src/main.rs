@@ -6,6 +6,7 @@
 //! asks for while it's open. All state and work live in wtf-core.
 
 mod audio;
+mod clip;
 mod dragout;
 mod dto;
 
@@ -22,9 +23,9 @@ use wtf_core::tasks::{self, Tasker};
 use wtf_core::{Config, Core, Ops, RequestId, Target, ThumbSize, paths, places};
 
 use dto::{
-    AiStatusDto, ChoiceDto, JobDto, NukeDto, NukeItemDto, Opened, OutcomeDto, PlaceDto, PlayDto, PresetDto,
-    ProjectDto, PullJobDto, ResultsDto, ScrubDto, SearchDto, SpecDto, TargetDto, TaskJobDto, TaskPreviewDto,
-    UiEvent, path_str,
+    AiStatusDto, ChoiceDto, JobDto, NukeDto, NukeItemDto, Opened, OutcomeDto, PasteDto, PlaceDto, PlayDto,
+    PresetDto, ProjectDto, PullJobDto, ResultsDto, ScrubDto, SearchDto, SpecDto, TargetDto, TaskJobDto,
+    TaskPreviewDto, UiEvent, path_str,
 };
 
 /// The listing the UI is looking at. Events for any other request are from a
@@ -245,7 +246,60 @@ async fn rename(target: TargetDto, new_name: String, app: State<'_, App>) -> Res
     run_op(&app, move |ops| ops.rename(&target, &new_name)).await
 }
 
-/// Move items into the folder `dest` (cut and paste, or a drop on a folder).
+/// Make a folder in `dir`; the UI then has it named.
+#[tauri::command]
+async fn new_folder(dir: String, app: State<'_, App>) -> Result<OutcomeDto, String> {
+    run_op(&app, move |ops| ops.new_folder(Path::new(&dir))).await
+}
+
+/// Put items on the system's clipboard as files, to copy or (`cut`) move.
+#[tauri::command]
+async fn clip_set(
+    targets: Vec<TargetDto>,
+    cut: bool,
+    window: tauri::WebviewWindow,
+    clip: State<'_, Arc<clip::Clip>>,
+) -> Result<(), String> {
+    let targets: Vec<Target> = targets.into_iter().map(Target::from).collect();
+    let clip = clip.inner().clone();
+    blocking(move || clip.set(&window, targets, cut)).await
+}
+
+/// What a paste would bring, from here or another app; None for nothing.
+#[tauri::command]
+async fn clip_peek(
+    window: tauri::WebviewWindow,
+    clip: State<'_, Arc<clip::Clip>>,
+) -> Result<Option<PasteDto>, String> {
+    let clip = clip.inner().clone();
+    blocking(move || Ok(clip.get(&window)?.map(PasteDto::from))).await
+}
+
+/// Paste the clipboard's files into the folder `dest`: what was cut moves,
+/// what was copied goes to the transfer queue.
+#[tauri::command]
+async fn paste(
+    dest: String,
+    window: tauri::WebviewWindow,
+    clip: State<'_, Arc<clip::Clip>>,
+    app: State<'_, App>,
+) -> Result<OutcomeDto, String> {
+    let clip = clip.inner().clone();
+    run_op(&app, move |ops| {
+        let held = clip.get(&window)?.ok_or("There are no files on the clipboard")?;
+        if !held.cut {
+            return ops.copy_to(&held.targets, Path::new(&dest), config_now().pull.verify);
+        }
+        let mut out = ops.move_to(&held.targets, Path::new(&dest))?;
+        out.message += " · Ctrl+Z to undo";
+        // They aren't where the clipboard says any more.
+        clip.clear(&window);
+        Ok(out)
+    })
+    .await
+}
+
+/// Move items into the folder `dest` (a drop on a folder).
 #[tauri::command]
 async fn move_items(
     targets: Vec<TargetDto>,
@@ -432,7 +486,7 @@ async fn open_item(target: TargetDto) -> Result<Option<String>, String> {
 
 /// The transfer queue. Its jobs report through the `pull` app event, not a
 /// listing's channel: they outlive the folder they were started from.
-struct Pulls(Puller);
+struct Pulls(Arc<Puller>);
 
 /// The project `dir` is in, if any (a local folder with the template, or
 /// with a `.wtf` folder).
@@ -1072,9 +1126,11 @@ fn main() {
             // nowhere else on disk.
             app.asset_protocol_scope().allow_directory(&cache_dir, true)?;
             let handle = app.handle().clone();
-            app.manage(Pulls(Puller::start(move |job| {
+            let queue = Arc::new(Puller::start(move |job| {
                 let _ = handle.emit("pull", PullJobDto::from(job));
-            })));
+            }));
+            app.state::<App>().ops.copy_through(queue.clone());
+            app.manage(Pulls(queue));
             let handle = app.handle().clone();
             let tools = app.state::<App>().core.thumbnailer().tools.clone();
             app.manage(Tasks(Tasker::start(tools, config_now().tasks.jobs, move |job| {
@@ -1082,6 +1138,7 @@ fn main() {
             })));
             Ok(())
         })
+        .manage(Arc::new(clip::Clip::default()))
         .manage(AiState(ai))
         .manage(FukState(Arc::new(fuk)))
         .manage(App {
@@ -1114,6 +1171,10 @@ fn main() {
             play_why,
             play_close,
             resolve_path,
+            new_folder,
+            clip_set,
+            clip_peek,
+            paste,
             rename,
             move_items,
             trash_items,

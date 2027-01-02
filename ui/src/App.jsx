@@ -124,7 +124,7 @@ function useProject() {
 export default function App() {
   const { toasts, toast } = useToasts();
   const [sel, setSel] = useState(EMPTY);
-  const pendingSelect = useRef(null); // { names, at }: see afterOp
+  const pendingSelect = useRef(null); // { names, at, rename }: see runOp
   const itemsRef = useRef(null);
 
   // A refresh moved every item to a new slot: the selection follows, or,
@@ -139,6 +139,7 @@ export default function App() {
         pendingSelect.current = null;
         setSel(these(found));
         setReveal(found[0]);
+        setRenaming(want.rename ? found[0] : null);
         return;
       }
     }
@@ -157,8 +158,8 @@ export default function App() {
   const [reveal, setReveal] = useState(null); // a slot to scroll to once it's in `slots`
   const [history, setHistory] = useState(NO_HISTORY);
   const [renaming, setRenaming] = useState(null); // a slot
-  const [menu, setMenu] = useState(null); // { x, y, slot | null, undo }
-  const [clip, setClip] = useState(null); // cut items: { dir, items, names }
+  const [menu, setMenu] = useState(null); // { x, y, slot | null, undo, clip }
+  const [clip, setClip] = useState(null); // what's cut, shown faded: { dir, names }
   const [viewing, setViewing] = useState(false); // the large view (Space)
   // A drag in progress: where it started, what it carries, and whether it
   // has moved far enough to be a drag rather than a click.
@@ -492,7 +493,10 @@ export default function App() {
   };
 
   const copy = useCallback((text, label = text) => {
-    copyText(text).then(() => toast(`Copied ${label}`, 2000), () => toast("Couldn't copy to the clipboard"));
+    copyText(text).then(() => {
+      setClip(null); // what was cut isn't on the clipboard any more
+      toast(`Copied ${label}`, 2000);
+    }, () => toast("Couldn't copy to the clipboard"));
   }, [toast]);
 
   const onPath = async (text, revert) => {
@@ -510,12 +514,12 @@ export default function App() {
 
   const pickedItems = () => inOrder(sel, slots).map((s) => items.current[s]).filter(Boolean);
 
-  const runOp = async (promise, hint = '') => {
+  const runOp = async (promise, { hint = '', rename = false } = {}) => {
     try {
       const out = await promise;
       if (out.message) toast(out.message + hint, 4000);
       if (out.dir && out.dir === cwd?.dir && out.select.length) {
-        pendingSelect.current = { names: new Set(out.select), at: Date.now() };
+        pendingSelect.current = { names: new Set(out.select), at: Date.now(), rename };
       }
       relist();
       return true;
@@ -551,21 +555,46 @@ export default function App() {
   const trash = () => {
     const picked = pickedItems();
     if (!picked.length || refuseReadOnly()) return;
-    runOp(api.trashItems(picked), ' · Ctrl+Z to undo');
+    runOp(api.trashItems(picked), { hint: ' · Ctrl+Z to undo' });
   };
 
-  const cut = () => {
-    const picked = pickedItems();
-    if (!picked.length || refuseReadOnly()) return;
-    setClip({ dir: cwd.dir, items: picked, names: new Set(picked.map((i) => i.name)) });
-    toast(`Cut ${picked.length === 1 ? picked[0].name : plural(picked.length, 'item')}: Ctrl+V pastes it in another folder`);
+  /** A folder made here, its name open to be typed. */
+  const newFolder = () => {
+    if (!cwd || refuseReadOnly()) return;
+    // A filter would hide it from being named.
+    if (isOn(filter)) setFilter(NO_FILTER);
+    runOp(api.newFolder(cwd.dir), { rename: true });
   };
+
+  // Cut and copied files go on the system's clipboard, so they paste into
+  // other apps, and theirs here. Copying only reads: a share's too.
+  const toClipboard = async (cutting) => {
+    const picked = pickedItems();
+    if (!picked.length || (cutting && refuseReadOnly())) return;
+    const [what, it] = picked.length === 1 ? [picked[0].name, 'it'] : [plural(picked.length, 'item'), 'them'];
+    try {
+      await api.clipSet(picked, cutting);
+      setClip(cutting ? { dir: cwd.dir, names: new Set(picked.map((i) => i.name)) } : null);
+      toast(cutting ? `Cut ${what}: Ctrl+V moves ${it} to another folder` : `Copied ${what}: Ctrl+V pastes ${it}`, 3000);
+    } catch (e) {
+      toast(String(e), 7000);
+    }
+  };
+  const cut = () => toClipboard(true);
+  const copyItems = () => toClipboard(false);
 
   const paste = async (dest = cwd?.dir) => {
-    if (!clip || !dest) return;
     if (dest === cwd?.dir && refuseReadOnly()) return;
-    if (await runOp(api.moveItems(clip.items, dest), ' · Ctrl+Z to undo')) setClip(null);
+    if (dest && await runOp(api.paste(dest))) setClip(null);
   };
+
+  // Another app may have copied something since: what's cut here isn't then.
+  useEffect(() => {
+    if (!clip) return undefined;
+    const check = () => api.clipPeek().then((c) => (c?.ours && c.cut) || setClip(null), () => {});
+    window.addEventListener('focus', check);
+    return () => window.removeEventListener('focus', check);
+  }, [clip]);
 
   const undo = () => runOp(api.undo());
 
@@ -767,7 +796,7 @@ export default function App() {
       if (!d) return;
       if (d.active) {
         setDragView(null);
-        if (d.over) runOp(api.moveItems(d.items, d.over), ' · Ctrl+Z to undo');
+        if (d.over) runOp(api.moveItems(d.items, d.over), { hint: ' · Ctrl+Z to undo' });
       } else if (d.narrow) setSel(single(d.slot));
     };
     const onKey = (e) => {
@@ -796,14 +825,15 @@ export default function App() {
     const one = item && (!sel.picked.has(slot) || sel.picked.size <= 1);
     // Where the item would land, for the pull entry's note and "Pull to…".
     const canPull = item && project && !within(cwd?.dir, project.root);
-    const [label, apps, landing] = await Promise.all([
+    const [label, held, apps, landing] = await Promise.all([
       api.undoLabel().catch(() => null),
+      api.clipPeek().catch(() => null),
       one ? api.openWithList(item).catch(() => []) : [],
       canPull ? api.pullPreview([item], project.root).then((l) => l[0], () => null) : null,
       // config.toml's [[task]]s as they are now.
       api.taskPresets().then(setPresets, () => {}),
     ]);
-    setMenu({ ...at, slot, undo: label, apps, landing });
+    setMenu({ ...at, slot, undo: label, clip: held, apps, landing });
   };
   const closeMenu = useCallback(() => setMenu(null), []);
 
@@ -816,7 +846,8 @@ export default function App() {
       const here = { kind: 'dir', name: cwd?.name, path: cwd?.dir };
       const aiOff = ai.status?.state === 'none' ? { disabled: true, title: NO_AI } : {};
       return [
-        { label: clip ? `Paste ${plural(clip.items.length, 'item')}` : 'Paste', keys: 'Ctrl+V', disabled: !clip, onClick: () => paste(), ...ro },
+        { label: 'New folder', keys: 'Ctrl+Shift+N', onClick: newFolder, ...ro },
+        { label: menu.clip ? `Paste ${plural(menu.clip.count, 'item')}` : 'Paste', keys: 'Ctrl+V', disabled: !menu.clip, onClick: () => paste(), ...ro },
         undoEntry,
         '-',
         { label: 'Select all', keys: 'Ctrl+A', onClick: () => setSel((s) => all(slots, s)) },
@@ -897,8 +928,9 @@ export default function App() {
           ? [{ label: 'Group as sequence', title: 'With all that are numbered like it', onClick: () => regroup(pickedItems(), true) }]
           : []),
       { label: many ? `Cut ${n} items` : 'Cut', keys: 'Ctrl+X', onClick: cut, ...ro },
+      { label: many ? `Copy ${n} items` : 'Copy', keys: 'Ctrl+C', onClick: copyItems },
       ...(item?.kind === 'dir' && !many
-        ? [{ label: 'Paste into folder', disabled: !clip, onClick: () => paste(item.path), ...ro }]
+        ? [{ label: 'Paste into folder', disabled: !menu.clip, onClick: () => paste(item.path), ...ro }]
         : []),
       { label: many ? `Copy ${n} paths` : 'Copy path', keys: 'Ctrl+Shift+C', onClick: copyPaths },
       {
@@ -947,6 +979,7 @@ export default function App() {
         searchRef.current?.focus();
         searchRef.current?.select();
       } else if (ctrl && key === 'h') setShowHidden((s) => !s);
+      else if (ctrl && e.shiftKey && key === 'n') newFolder();
       else if (ctrl && key === 'n') newTab();
       else if (ctrl && key === 'w') closeTab(tab);
       // By code: GTK names Shift+Tab's key otherwise.
@@ -962,6 +995,9 @@ export default function App() {
       else if (key === 'F2') startRename();
       else if (key === 'Delete') trash();
       else if (ctrl && e.shiftKey && key === 'c') copyPaths();
+      // Selected text (the details') copies as text.
+      else if (ctrl && key === 'c' && String(window.getSelection())) done = false;
+      else if (ctrl && key === 'c') copyItems();
       else if (ctrl && key === 'x') cut();
       else if (ctrl && key === 'v') paste();
       else if (ctrl && key === 'z') undo();
@@ -1106,6 +1142,8 @@ export default function App() {
         onProject={() => project && go(project.root)}
         onSearch={search}
         searchRef={searchRef}
+        onNewFolder={newFolder}
+        noNewFolder={!cwd || ranked ? 'Open a folder to make one in it' : readOnly ? READ_ONLY : null}
       />
       <div className="wtf-body">
         <Sidebar places={places} cwd={cwd} onNavigate={go} onNewTab={(path) => openTab(path, { behind: true })} dropOver={dragView?.over} />

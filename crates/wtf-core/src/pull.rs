@@ -1,6 +1,8 @@
 //! The transfer queue (spec: pull to project): copies items from the server
-//! (or anywhere) into a project, one job at a time.
+//! (or anywhere) into a project, and what's copied and pasted into a folder.
 //!
+//! - **One at a time, per kind.** Pulls have a worker and pastes another, so
+//!   pasting a small file doesn't wait behind an hour of pulls.
 //! - **Scan, then copy.** A job first lists what it will copy and stats
 //!   both ends. A destination file of the same size counts as done
 //!   (resume); one of a different size stops the job before it copies
@@ -15,9 +17,9 @@
 //! - **Verify.** The size always; with `verify = "xxhash"` the copy is
 //!   also read back and its hash compared with the source's, hashed as it
 //!   was read.
-//! - When a job finishes, it's added to the project's manifest.
+//! - When a pull finishes, it's added to the project's manifest.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -27,7 +29,7 @@ use std::time::{Duration, Instant};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::config::Verify;
-use crate::ops::Target;
+use crate::ops::{Target, copy_link};
 use crate::project::{self, Project, Pulled};
 use crate::storage;
 
@@ -75,10 +77,27 @@ impl Status {
     }
 }
 
+/// What a job is: a pull to a project, or a copy pasted into a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Pull,
+    Copy,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Pull => "pull",
+            Kind::Copy => "copy",
+        }
+    }
+}
+
 /// A job as the UI sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobView {
     pub id: JobId,
+    pub kind: Kind,
     /// The item's name (`plate.####.exr`).
     pub name: String,
     /// The file, folder or `####` path pulled.
@@ -108,9 +127,31 @@ pub struct Request {
     pub verify: Verify,
 }
 
+/// What to copy for a paste: each file or folder and where it goes, none of
+/// them there yet (`Ops::copy_to` works them out).
+#[derive(Debug, Clone)]
+pub struct CopyRequest {
+    /// For the list: `plate.####.exr`, "3 items".
+    pub name: String,
+    pub source: String,
+    /// The folder they land in.
+    pub dest: PathBuf,
+    pub pairs: Vec<(PathBuf, PathBuf)>,
+    pub verify: Verify,
+}
+
+#[derive(Debug, Clone)]
+enum Work {
+    Pull(Request),
+    Copy(CopyRequest),
+}
+
 struct Job {
     view: JobView,
-    req: Request,
+    work: Work,
+    /// A copy that found its destinations free and began: from then on,
+    /// what's there is its own, to be skipped on resume.
+    begun: bool,
     /// Set by pause/cancel; the worker checks it between chunks.
     stop: Option<Status>,
 }
@@ -130,43 +171,85 @@ struct Inner {
     listener: Listener,
 }
 
-/// The queue and its worker. Dropping it stops the worker after its chunk.
+/// The queue and its workers. Dropping it stops them after their chunk.
 pub struct Puller {
     inner: Arc<Inner>,
 }
 
 impl Puller {
-    /// Start the worker. `listener` gets every change to a job (from the
-    /// worker thread, throttled while copying).
+    /// Start the workers. `listener` gets every change to a job (from the
+    /// worker's thread, throttled while copying).
     pub fn start(listener: impl Fn(&JobView) + Send + Sync + 'static) -> Puller {
         let inner = Arc::new(Inner {
             state: Mutex::new(State { jobs: Vec::new(), queue: VecDeque::new(), next: 1, shutdown: false }),
             wake: Condvar::new(),
             listener: Box::new(listener),
         });
-        let worker = inner.clone();
-        std::thread::Builder::new()
-            .name("wtf-pull".into())
-            .spawn(move || worker.work())
-            .expect("spawn pull worker");
+        for kind in [Kind::Pull, Kind::Copy] {
+            let worker = inner.clone();
+            std::thread::Builder::new()
+                .name(format!("wtf-{}", kind.name()))
+                .spawn(move || worker.work(kind))
+                .expect("spawn transfer worker");
+        }
         Puller { inner }
     }
 
     /// Queue a pull. Refuses a destination on a server share up front.
     pub fn add(&self, req: Request) -> Result<JobId, String> {
-        let probe = req.dest.ancestors().find(|a| a.exists()).unwrap_or(&req.dest);
+        let (name, source) = (req.target.display_name(), source_text(&req.target));
+        let (dest, project) = (req.dest.clone(), req.project.as_ref().map(|p| p.root.clone()));
+        self.queue(Kind::Pull, name, source, dest, project, Work::Pull(req))
+    }
+
+    /// Queue a paste's copy. Refuses a server share as `add` does.
+    pub fn copy(&self, req: CopyRequest) -> Result<JobId, String> {
+        let (name, source, dest) = (req.name.clone(), req.source.clone(), req.dest.clone());
+        self.queue(Kind::Copy, name, source, dest, None, Work::Copy(req))
+    }
+
+    /// Where copies still to finish will put things: taken, though nothing
+    /// may be there yet.
+    pub fn claimed(&self) -> HashSet<PathBuf> {
+        let st = self.inner.lock();
+        let unfinished = st.jobs.iter().filter(|j| !j.view.status.finished());
+        unfinished
+            .filter_map(|j| match &j.work {
+                Work::Copy(c) => Some(c.pairs.iter().map(|(_, to)| to.clone())),
+                Work::Pull(_) => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// Is job `id` waiting, copying or paused? Not once it's been cleared.
+    pub fn unfinished(&self, id: JobId) -> bool {
+        self.inner.lock().jobs.iter().any(|j| j.view.id == id && !j.view.status.finished())
+    }
+
+    fn queue(
+        &self,
+        kind: Kind,
+        name: String,
+        source: String,
+        dest: PathBuf,
+        project: Option<PathBuf>,
+        work: Work,
+    ) -> Result<JobId, String> {
+        let probe = dest.ancestors().find(|a| a.exists()).unwrap_or(&dest);
         if storage::classify(probe).is_remote() {
-            return Err(format!("{} is on a server share: WTF never writes there", req.dest.display()));
+            return Err(format!("{} is on a server share: WTF never writes there", dest.display()));
         }
         let mut st = self.inner.lock();
         let id = st.next;
         st.next += 1;
         let view = JobView {
             id,
-            name: req.target.display_name(),
-            source: source_text(&req.target),
-            dest: req.dest.clone(),
-            project: req.project.as_ref().map(|p| p.root.clone()),
+            kind,
+            name,
+            source,
+            dest,
+            project,
             status: Status::Queued,
             files: 0,
             files_done: 0,
@@ -176,7 +259,7 @@ impl Puller {
             rate: 0,
             error: None,
         };
-        st.jobs.push(Job { view: view.clone(), req, stop: None });
+        st.jobs.push(Job { view: view.clone(), work, begun: false, stop: None });
         st.queue.push_back(id);
         drop(st);
         (self.inner.listener)(&view);
@@ -253,7 +336,7 @@ impl Drop for Puller {
 }
 
 /// How the manifest and the UI name a source.
-fn source_text(t: &Target) -> String {
+pub(crate) fn source_text(t: &Target) -> String {
     match t {
         Target::Path(p) => p.to_string_lossy().into_owned(),
         Target::Sequence { dir, .. } => dir.join(t.display_name()).to_string_lossy().into_owned(),
@@ -272,9 +355,14 @@ impl From<String> for Halt {
     }
 }
 
+#[derive(Default)]
 struct Plan {
     /// (source, destination, size)
     files: Vec<(PathBuf, PathBuf, u64)>,
+    /// A copy's folders, parents first, so empty ones come too.
+    dirs: Vec<PathBuf>,
+    /// A copy's links to folders, (source, destination), copied as links.
+    links: Vec<(PathBuf, PathBuf)>,
     frames: Option<String>,
     kind: &'static str,
 }
@@ -284,28 +372,32 @@ impl Inner {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn work(self: Arc<Self>) {
+    fn work(self: Arc<Self>, kind: Kind) {
         loop {
-            let (id, req) = {
+            let (id, work) = {
                 let mut st = self.lock();
                 loop {
                     if st.shutdown {
                         return;
                     }
-                    if let Some(id) = st.queue.pop_front() {
+                    let State { jobs, queue, .. } = &mut *st;
+                    let next = queue
+                        .iter()
+                        .position(|q| jobs.iter().any(|j| j.view.id == *q && j.view.kind == kind));
+                    if let Some(id) = next.and_then(|i| queue.remove(i)) {
                         let job = st.jobs.iter_mut().find(|j| j.view.id == id).expect("queued job exists");
                         job.view.status = Status::Scanning;
                         job.view.files_done = 0;
                         job.view.files_skipped = 0;
                         job.view.bytes_done = 0;
                         job.view.rate = 0;
-                        break (id, job.req.clone());
+                        break (id, job.work.clone());
                     }
                     st = self.wake.wait(st).unwrap_or_else(|e| e.into_inner());
                 }
             };
             self.emit(id);
-            let result = self.run(id, &req);
+            let result = self.run(id, &work);
             let mut st = self.lock();
             if let Some(job) = st.jobs.iter_mut().find(|j| j.view.id == id) {
                 job.stop = None;
@@ -344,8 +436,30 @@ impl Inner {
         }
     }
 
-    fn run(&self, id: JobId, req: &Request) -> Result<(), Halt> {
-        let plan = plan(req)?;
+    /// A copy's destinations were free when it was queued, which may be a
+    /// while ago: check again before its first run.
+    fn begin_copy(&self, id: JobId, req: &CopyRequest) -> Result<(), Halt> {
+        let begun = self.lock().jobs.iter().any(|j| j.view.id == id && j.begun);
+        if begun {
+            return Ok(());
+        }
+        if let Some((_, to)) = req.pairs.iter().find(|(_, to)| to.symlink_metadata().is_ok()) {
+            return Err(Halt::Error(format!("{} already exists", to.display())));
+        }
+        if let Some(job) = self.lock().jobs.iter_mut().find(|j| j.view.id == id) {
+            job.begun = true;
+        }
+        Ok(())
+    }
+
+    fn run(&self, id: JobId, work: &Work) -> Result<(), Halt> {
+        let (plan, verify) = match work {
+            Work::Pull(req) => (plan(req)?, req.verify),
+            Work::Copy(req) => {
+                self.begin_copy(id, req)?;
+                (plan_copy(req)?, req.verify)
+            }
+        };
         let total: u64 = plan.files.iter().map(|f| f.2).sum();
         // Resume: what's already there at the right size counts as done.
         let mut todo = Vec::new();
@@ -358,7 +472,7 @@ impl Inner {
                 }
                 Ok(_) => {
                     return Err(Halt::Error(format!(
-                        "{} is already there and differs from {}: move it away to pull this",
+                        "{} is already there and differs from {}: move it away first",
                         dst.display(),
                         src.display()
                     )));
@@ -376,11 +490,20 @@ impl Inner {
         })?;
         self.emit(id);
 
+        for dir in &plan.dirs {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        for (from, to) in &plan.links {
+            if to.symlink_metadata().is_err() {
+                copy_link(from, to).map_err(|e| format!("{}: {e}", to.display()))?;
+            }
+        }
+
         let started = Instant::now();
         let mut copied = 0u64;
         let mut last = Instant::now();
         for (src, dst, size) in todo {
-            copy_file(src, dst, size, req.verify, &mut |n| {
+            copy_file(src, dst, size, verify, &mut |n| {
                 copied += n;
                 let report = last.elapsed() >= PROGRESS_EVERY;
                 let rate = (copied as f64 / started.elapsed().as_secs_f64().max(0.001)) as u64;
@@ -394,10 +517,13 @@ impl Inner {
                 }
                 Ok(())
             })?;
+            if matches!(work, Work::Copy(_)) {
+                keep_executable(src, dst);
+            }
             self.progress(id, |v| v.files_done += 1)?;
         }
 
-        if let Some(p) = &req.project {
+        if let Work::Pull(req @ Request { project: Some(p), .. }) = work {
             let entry = Pulled {
                 source: source_text(&req.target),
                 dest: req.dest.to_string_lossy().into_owned(),
@@ -418,18 +544,52 @@ impl Inner {
     }
 }
 
+/// What a paste copies. Links to files are followed, as for a pull; links
+/// to folders stay links.
+fn plan_copy(req: &CopyRequest) -> Result<Plan, String> {
+    let mut plan = Plan { kind: "copy", ..Plan::default() };
+    for (from, to) in &req.pairs {
+        let m = std::fs::metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
+        if m.is_dir() {
+            plan.dirs.push(to.clone());
+            walk(from, to, &mut plan)?;
+        } else {
+            plan.files.push((from.clone(), to.clone(), m.len()));
+        }
+    }
+    Ok(plan)
+}
+
+/// A script stays runnable. Nothing else of the mode: a share's read-only
+/// files would make copies that can't be changed.
+#[cfg(unix)]
+fn keep_executable(src: &Path, dst: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let (Ok(from), Ok(to)) = (std::fs::metadata(src), std::fs::metadata(dst))
+        && from.permissions().mode() & 0o111 != 0
+    {
+        let mode = to.permissions().mode() | (from.permissions().mode() & 0o111);
+        let _ = std::fs::set_permissions(dst, std::fs::Permissions::from_mode(mode));
+    }
+}
+
+#[cfg(not(unix))]
+fn keep_executable(_src: &Path, _dst: &Path) {}
+
 /// The files a request copies, with their sizes.
 fn plan(req: &Request) -> Result<Plan, String> {
     let stat = |p: &Path| std::fs::metadata(p).map(|m| m.len()).map_err(|e| format!("{}: {e}", p.display()));
     match &req.target {
         Target::Path(p) if p.is_dir() => {
-            let mut files = Vec::new();
-            walk(p, &req.dest, &mut files)?;
-            Ok(Plan { files, frames: None, kind: "folder" })
+            let mut all = Plan::default();
+            walk(p, &req.dest, &mut all)?;
+            // A pull is of files: empty folders and links stay behind.
+            Ok(Plan { files: all.files, kind: "folder", ..Plan::default() })
         }
         Target::Path(p) => {
             let name = p.file_name().ok_or_else(|| format!("{}: not a file", p.display()))?;
-            Ok(Plan { files: vec![(p.clone(), req.dest.join(name), stat(p)?)], frames: None, kind: "file" })
+            let files = vec![(p.clone(), req.dest.join(name), stat(p)?)];
+            Ok(Plan { files, kind: "file", ..Plan::default() })
         }
         t @ Target::Sequence { dir, .. } => {
             let frames = t.frames()?;
@@ -444,15 +604,15 @@ fn plan(req: &Request) -> Result<Plan, String> {
                     Ok((src.clone(), req.dest.join(name), stat(&src)?))
                 })
                 .collect::<Result<_, String>>()?;
-            Ok(Plan { files, frames: Some(range), kind: "sequence" })
+            Ok(Plan { files, frames: Some(range), kind: "sequence", ..Plan::default() })
         }
     }
 }
 
-/// Every file under `src`, mapped under `dest`. Symlinks are followed for
+/// Everything under `src`, mapped under `dest`. Symlinks are followed for
 /// files (their contents are what's wanted) but not for folders (a link
-/// back up would never end).
-fn walk(src: &Path, dest: &Path, out: &mut Vec<(PathBuf, PathBuf, u64)>) -> Result<(), String> {
+/// back up would never end), which are listed apart.
+fn walk(src: &Path, dest: &Path, out: &mut Plan) -> Result<(), String> {
     let rd = std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))?;
     for entry in rd {
         let entry = entry.map_err(|e| format!("{}: {e}", src.display()))?;
@@ -460,11 +620,14 @@ fn walk(src: &Path, dest: &Path, out: &mut Vec<(PathBuf, PathBuf, u64)>) -> Resu
         let to = dest.join(entry.file_name());
         let ft = entry.file_type().map_err(|e| format!("{}: {e}", path.display()))?;
         if ft.is_dir() {
+            out.dirs.push(to.clone());
             walk(&path, &to, out)?;
-        } else if let Ok(m) = std::fs::metadata(&path)
-            && m.is_file()
-        {
-            out.push((path, to, m.len()));
+        } else if let Ok(m) = std::fs::metadata(&path) {
+            if m.is_file() {
+                out.files.push((path, to, m.len()));
+            } else if m.is_dir() {
+                out.links.push((path, to));
+            }
         }
     }
     Ok(())
@@ -734,6 +897,80 @@ mod tests {
         assert!(!root.join("never").exists());
         pull.clear_finished();
         assert!(pull.jobs().is_empty());
+        drop(pull);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn copy_of(root: &Path, pairs: &[(&str, &str)]) -> CopyRequest {
+        CopyRequest {
+            name: "x".into(),
+            source: root.to_string_lossy().into_owned(),
+            dest: root.to_path_buf(),
+            pairs: pairs.iter().map(|(a, b)| (root.join(a), root.join(b))).collect(),
+            verify: Verify::Size,
+        }
+    }
+
+    #[test]
+    fn a_copy_brings_empty_folders_and_never_lands_on_anything() {
+        let root = temp("copy");
+        std::fs::create_dir_all(root.join("a/empty/deeper")).unwrap();
+        std::fs::write(root.join("a/f.txt"), b"f").unwrap();
+        std::fs::write(root.join("run.sh"), b"#!").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink("empty", root.join("a/link")).unwrap();
+        }
+        let (pull, rx) = puller();
+        let id = pull.copy(copy_of(&root, &[("a", "b"), ("run.sh", "run2.sh")])).unwrap();
+        let done = until(&rx, id, Status::Done);
+        assert_eq!((done.kind, done.files), (Kind::Copy, 2));
+        assert!(!pull.unfinished(id));
+        assert!(root.join("b/empty/deeper").is_dir());
+        assert_eq!(std::fs::read(root.join("b/f.txt")).unwrap(), b"f");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(root.join("run2.sh")).unwrap().permissions().mode() & 0o111, 0o111);
+            assert_eq!(std::fs::read_link(root.join("b/link")).unwrap(), Path::new("empty"));
+        }
+
+        // Something took the name since it was queued: even the same size
+        // isn't "already copied", and Undo mustn't take it for the copy.
+        let id = pull.copy(copy_of(&root, &[("a/f.txt", "b/f.txt")])).unwrap();
+        let failed = loop {
+            let v = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            if v.id == id && v.status.finished() {
+                break v;
+            }
+        };
+        assert!(failed.error.unwrap().contains("already exists"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_paste_does_not_wait_for_a_pull() {
+        let root = temp("lanes");
+        std::fs::write(root.join("big"), vec![1u8; 200 * CHUNK]).unwrap();
+        std::fs::write(root.join("small"), b"s").unwrap();
+        TEST_CHUNK_DELAY_MS.store(10, std::sync::atomic::Ordering::Relaxed);
+        let (pull, rx) = puller();
+        let slow = pull
+            .add(Request {
+                target: Target::Path(root.join("big")),
+                dest: root.join("proj"),
+                project: None,
+                verify: Verify::Size,
+            })
+            .unwrap();
+        until(&rx, slow, Status::Copying);
+        let quick = pull.copy(copy_of(&root, &[("small", "small2")])).unwrap();
+        until(&rx, quick, Status::Done);
+        assert!(pull.unfinished(slow), "the pull is still going");
+        pull.cancel(slow);
+        until(&rx, slow, Status::Cancelled);
         drop(pull);
         std::fs::remove_dir_all(&root).unwrap();
     }
